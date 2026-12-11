@@ -370,6 +370,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
     runs-on: macos-latest
+    timeout-minutes: 45
     strategy:
       matrix:
         arch: [aarch64, x86_64]
@@ -433,11 +434,12 @@ jobs:
             out/ytm-rs-portable-${{ env.VERSION }}-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
 
-  # Waits for the Arch package, but goes ahead without it if it failed.
+  # Attaches every platform that built cleanly (so macOS runner congestion never blocks
+  # Windows and Linux releases from publishing).
   attach:
     if: >-
-      !cancelled() && github.ref_type == 'tag' && needs.prepare.outputs.nightly == '' &&
-      needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success'
+      always() && github.ref_type == 'tag' && needs.prepare.outputs.nightly == '' &&
+      (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success')
     needs: [prepare, windows, linux, arch, macos]
     runs-on: ubuntu-latest
     steps:
