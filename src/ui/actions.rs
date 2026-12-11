@@ -499,6 +499,9 @@ impl App {
             }
             Action::OpenNowPlaying(open) => {
                 if self.current().is_some() {
+                    if open && !self.np_open && self.look().cover.layout_in(self.fullscreen) == crate::preset::Layout::CanvasStage {
+                        self.np_tab = NpTab::Art;
+                    }
                     self.np_open = open;
                 }
             }
@@ -874,7 +877,9 @@ impl App {
         }
         // With a video on show, the mini player is that video (picture in picture).
         let video = on && self.np_open && self.shown_video().is_some();
-        self.mini.toggle(ctx, now, video);
+        // Canvas Stage theme uses a dedicated portrait Canvas Stage mini card.
+        let stage = on && !video && self.look().cover.layout == crate::preset::Layout::CanvasStage;
+        self.mini.toggle(ctx, now, video, stage);
     }
 
     /// Full screen with just the video, as on YouTube. Leaving it is leaving full screen.

@@ -156,6 +156,9 @@ struct Cfg {
     fill: Fill,
     /// Only the row being sung can light, filling word by word (the pill).
     active_row: bool,
+    /// Strict one-line bar: draw only the single active row, hiding past/upcoming lines and
+    /// non-active wrapped rows so nothing is ever cut off at the edges.
+    single_line: bool,
     wave: LetterWave,
     wobble: bool,
     wobble_secs: f64,
@@ -354,6 +357,7 @@ impl Cfg {
             centered,
             fill: s.fill,
             active_row: own.active_row,
+            single_line: own.single_line,
             wave: s.letter_wave,
             wobble: s.wobble,
             wobble_secs: s.wobble_secs.max(0.001) as f64,
@@ -392,13 +396,17 @@ impl Cfg {
             scroll_ease: Bezier(s.scroll_ease[0], s.scroll_ease[1], s.scroll_ease[2], s.scroll_ease[3]),
             scroll_offset: s.scroll_offset as f64,
             early_scroll: s.early_scroll as f64,
-            pad: match (s.fullscreen_inline.filter(|_| fullscreen), s.padding_vw) {
-                (Some([a, b]), _) => (a, b),
-                (None, Some([lo, vw, hi])) => {
-                    let p = (viewport * vw / 100.0).clamp(lo, hi);
-                    (p, p)
+            pad: if own.single_line {
+                (0.0, 0.0)
+            } else {
+                match (s.fullscreen_inline.filter(|_| fullscreen), s.padding_vw) {
+                    (Some([a, b]), _) => (a, b),
+                    (None, Some([lo, vw, hi])) => {
+                        let p = (viewport * vw / 100.0).clamp(lo, hi);
+                        (p, p)
+                    }
+                    _ => (s.padding_inline[0] * rem / 10.0, s.padding_inline[1] * rem / 10.0),
                 }
-                _ => (s.padding_inline[0] * rem / 10.0, s.padding_inline[1] * rem / 10.0),
             },
             glow_alpha: s.glow_alpha,
             long_glow_alpha: s.long_glow_alpha,
@@ -516,7 +524,7 @@ impl Cfg {
         theme::lyric_font_for(&self.font, self.weight, self.size, text)
     }
     fn bg_font(&self, text: &str) -> FontId {
-        theme::lyric_font_for(&self.font, self.bg_weight, self.size * self.bg_em, text)
+        theme::lyric_font_for(&self.font, self.bg_weight, (self.size * self.bg_em).max(11.5), text)
     }
     fn roman_font(&self, text: &str) -> FontId {
         theme::lyric_font_for(&self.font, Weight::Semibold, self.deco_rem() * ROMAN_REM, text)
@@ -970,12 +978,16 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
     let em = cfg.size;
     let rtl = crate::bidi::rtl_base(&l.text);
     let own = if cfg.centered { Align::Center } else { Align::Left };
-    let align = match (cfg.agent_align, agent) {
-        (AgentAlign::Stock, Some("v2" | "v3")) => Align::Right,
-        (AgentAlign::Stock, Some("v1000")) => Align::Center,
-        (AgentAlign::OnlyV1Left, Some("v1") | None) => Align::Left,
-        (AgentAlign::OnlyV1Left, Some(_)) => Align::Right,
-        _ => own,
+    let align = if cfg.single_line {
+        own
+    } else {
+        match (cfg.agent_align, agent) {
+            (AgentAlign::Stock, Some("v2" | "v3")) => Align::Right,
+            (AgentAlign::Stock, Some("v1000")) => Align::Center,
+            (AgentAlign::OnlyV1Left, Some("v1") | None) => Align::Left,
+            (AgentAlign::OnlyV1Left, Some(_)) => Align::Right,
+            _ => own,
+        }
     };
     // Right-to-left lines start on the right (and the second singer's on the left).
     let align = match align {
@@ -1234,6 +1246,7 @@ struct CfgKey {
     line_padding: Option<u32>,
     ink: Option<Color32>,
     active_row: bool,
+    single_line: bool,
     weight: Option<Weight>,
     centered: bool,
     fullscreen: bool,
@@ -1291,11 +1304,13 @@ pub struct Own {
     pub follow: bool,
     /// Light only the row being sung, with its words filling as they are sung (the pill).
     pub active_row: bool,
+    /// Strict one-line bar: hide past/upcoming lines and non-active wrapped rows completely.
+    pub single_line: bool,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false }
+        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, single_line: false }
     }
 }
 
@@ -1307,6 +1322,8 @@ pub struct Out {
     pub user_scrolling: bool,
     /// The line being sung's block height, for a one-line mini viewport.
     pub active_h: f32,
+    /// Animated extra height (px) for a popped-up background vocal row in `single_line` mode.
+    pub bg_extra: f32,
     /// Something was copied from a line's right-click menu.
     pub copied: Option<Copied>,
 }
@@ -1387,6 +1404,7 @@ impl View {
             line_padding: f.own.padding.map(f32::to_bits),
             ink: f.own.ink,
             active_row: f.own.active_row,
+            single_line: f.own.single_line,
             weight: f.own.weight,
             centered: f.centered,
             fullscreen: f.fullscreen,
@@ -1491,6 +1509,39 @@ impl View {
             }
         }
         let active_real = !active.is_empty();
+        let first_active = active.first().copied().filter(|_| active_real);
+        // The latest line being sung: `active` runs ahead of the song for scrolling.
+        let last_sung_now = (0..lines_n).rev().find(|&k| self.states[k].selected && t >= layout.blocks[k].start);
+        let solo_active = last_sung_now.or(first_active).or_else(|| (lines_n > 0).then_some(0));
+        let solo_sel = if cfg.single_line {
+            solo_active.and_then(|i| {
+                let b = &layout.blocks[i];
+                if b.instrumental { None } else { solo_selection(&b.words, b.start, b.dur, t) }
+            })
+        } else {
+            None
+        };
+        let bg_gap = (cfg.size * 0.16).max(2.0);
+        let bg_pop = if cfg.single_line {
+            let p = theme::anim_bool_song(&ctx, ("solo-bg-pop", f.key), solo_sel.is_some_and(|s| s.bg.is_some()), 0.18);
+            if p > 0.001 && p < 0.999 {
+                animating = true;
+            }
+            theme::ease_in_out(p)
+        } else {
+            0.0
+        };
+        let bg_extra = if cfg.single_line {
+            let target_extra = solo_sel.and_then(|s| s.bg).map_or(0.0, |(_, bh)| bg_gap + bh);
+            let dur = if theme::anim_off() { 0.0 } else { theme::secs(0.18) as f32 };
+            let cur = ctx.animate_value_with_time(egui::Id::unique(("solo-bg-extra", f.key)), target_extra, dur);
+            if (cur - target_extra).abs() > 0.05 {
+                animating = true;
+            }
+            cur
+        } else {
+            0.0
+        };
         let last_sung = (0..lines_n).rev().find(|&i| !layout.blocks[i].instrumental);
         let credits = layout.blocks.iter().position(|b| b.credits.is_some());
         let credits_focused = credits.is_some() && last_sung.is_some_and(|i| scroll_time >= layout.blocks[i].start + layout.blocks[i].dur);
@@ -1524,7 +1575,7 @@ impl View {
         let follow_y = |i: usize| row_y(i, t).unwrap_or(0.0);
         // The pill follows the sung row so the active part stays in the middle of its
         // one-line window; the bigger views keep the whole line centred.
-        let follow_line = if f.own.follow { active.iter().copied().rev().find(|&i| layout.blocks[i].start <= scroll_time) } else { None };
+        let follow_line = if f.own.follow && !cfg.single_line { active.iter().copied().rev().find(|&i| layout.blocks[i].start <= scroll_time) } else { None };
         let page = if let Some(i) = follow_line {
             Some((i, (follow_y(i) / line_h) as i32))
         } else {
@@ -1539,7 +1590,29 @@ impl View {
         // The mini card gives the renderer just the line being sung: put it exactly in the
         // middle, whatever anchor the theme uses for its multi-line view.
         let single = f.soft && lines_n == 1 && !credits_focused;
-        if single {
+        if cfg.single_line {
+            // Lock the viewport directly to the active block & row every frame so scroll
+            // lookahead or layout switches (Now Playing <-> mini player) can never leave
+            // the single-line bar blank or misaligned.
+            if let Some(i) = solo_active {
+                let b = &layout.blocks[i];
+                let row_center = if b.instrumental {
+                    b.height * 0.5
+                } else if let Some(sel) = solo_sel {
+                    sel.main.0 + (sel.main.1 + bg_extra) * 0.5
+                } else {
+                    b.height * 0.5
+                };
+                self.scroll_top = pos(i) + row_center - view_h * cfg.target_ratio;
+            } else {
+                self.scroll_top = 0.0;
+            }
+            self.scroll_set = true;
+            self.scrolls.clear();
+            self.coast = 0.0;
+            self.user_until = 0.0;
+            self.last_scroll = active.clone();
+        } else if single {
             let b = &layout.blocks[0];
             let centre = layout.pad_top + b.top + b.height / 2.0;
             self.scroll_top = centre - view_h / 2.0;
@@ -1591,9 +1664,12 @@ impl View {
             } else {
                 top.clamp(0.0, max_scroll)
             };
-            if !self.scroll_set {
+            if !self.scroll_set || cfg.single_line {
                 self.scroll_top = top;
                 self.scroll_set = true;
+                if cfg.single_line {
+                    self.scrolls.clear();
+                }
             } else if (top - self.scroll_top).abs() > 2.0 {
                 self.scrolls.push(ScrollAnim { start: f.now, delta: top - self.scroll_top, active: last });
                 self.scroll_top = top;
@@ -1603,7 +1679,7 @@ impl View {
 
         // Reader scrolling.
         let hovered = ui.rect_contains_pointer(rect);
-        let mut wheel = if hovered && !single { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        let mut wheel = if hovered && !single && !cfg.single_line { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         // Taken here, as a scroll area takes it, so nothing under it scrolls too and a
         // middle-click autoscroll sees it scrolls.
         if wheel != 0.0 && max_scroll > 0.0 {
@@ -1658,9 +1734,6 @@ impl View {
         let mut seek = None;
         let mut copied = None;
         let mut menu_open = false;
-        let first_active = active.first().copied().filter(|_| active_real);
-        // The latest line being sung: `active` runs ahead of the song for scrolling.
-        let last_sung_now = (0..lines_n).rev().find(|&k| self.states[k].selected && t >= layout.blocks[k].start);
         let mut glow_work: Vec<GlowJob> = Vec::new();
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
 
@@ -1689,13 +1762,20 @@ impl View {
                 }
             }
             let top = origin_y + b.top + dy;
-            if top > rect.bottom() + 40.0 || top + b.height < rect.top() - 40.0 {
+            if cfg.single_line {
+                if b.credits.is_some() || solo_active != Some(i) {
+                    continue;
+                }
+            } else if top > rect.bottom() + 40.0 || top + b.height < rect.top() - 40.0 {
                 continue;
             }
             let block_rect = Rect::from_min_size(pos2(x0, top), vec2(line_w, b.height));
             let content = pos2(x0 + cfg.size * 0.25, top);
 
             if let Some((text, font)) = &b.credits {
+                if cfg.single_line {
+                    continue;
+                }
                 let focus = usize::from(credits_focused);
                 let theme_a = cfg.credits_alpha[focus];
                 // A theme can hide the songwriters, never Unison's credit: that dims as the default theme's.
@@ -1749,7 +1829,7 @@ impl View {
             let sung_now = st.selected && t >= b.start;
 
             // Whole-line opacity and blur by state, as the themes' `.blyrics--active` rules.
-            let on = sung_now;
+            let on = if cfg.single_line { solo_active == Some(i) } else { sung_now };
             if on {
                 // The pill's one-line window shows the row being sung, not the whole
                 // block: a line that wraps scrolls through it row by row.
@@ -1762,7 +1842,9 @@ impl View {
             };
             let line_timed = !richsync;
             let pre = cfg.pre_sharp > 0.0 && !on && t < b.start && t >= b.start - cfg.pre_sharp;
-            let target = if on {
+            let target = if cfg.single_line {
+                if on { (if line_timed { cfg.active_op_lines } else { 1.0 }, 0.0) } else { (0.0, 0.0) }
+            } else if on {
                 (if line_timed { cfg.active_op_lines } else { 1.0 }, 0.0)
             } else if (hovered && cfg.hover_reveal) || pre {
                 (1.0, 0.0)
@@ -1780,11 +1862,13 @@ impl View {
             };
             // A hovered line's opacity alone: its blur stays.
             let target = match cfg.hover_op {
-                Some(o) if hovered && !on => (o, target.1),
+                Some(o) if hovered && !on && !cfg.single_line => (o, target.1),
                 _ => target,
             };
             let line_s = b.dur as f32;
-            let (op_t, blur_t) = if hovered && cfg.hover_reveal {
+            let (op_t, blur_t) = if cfg.single_line && !on {
+                ((0.0, 0.0), (0.0, 0.0))
+            } else if hovered && cfg.hover_reveal {
                 // `:hover { transition: all 0.3s ease }`
                 ((0.3, 0.0), (0.3, 0.0))
             } else {
@@ -1817,9 +1901,16 @@ impl View {
             };
             // Fading out toward the view's edges.
             let edge_y = top + b.height * 0.5;
-            let opacity = opacity
-                * if cfg.edge_fade[0] > 0.0 { ((edge_y - rect.top()) / (rect.height() * cfg.edge_fade[0])).clamp(0.0, 1.0) } else { 1.0 }
-                * if cfg.edge_fade[1] > 0.0 { ((rect.bottom() - edge_y) / (rect.height() * cfg.edge_fade[1])).clamp(0.0, 1.0) } else { 1.0 };
+            let opacity = if cfg.single_line {
+                opacity
+            } else {
+                opacity
+                    * if cfg.edge_fade[0] > 0.0 { ((edge_y - rect.top()) / (rect.height() * cfg.edge_fade[0])).clamp(0.0, 1.0) } else { 1.0 }
+                    * if cfg.edge_fade[1] > 0.0 { ((rect.bottom() - edge_y) / (rect.height() * cfg.edge_fade[1])).clamp(0.0, 1.0) } else { 1.0 }
+            };
+            if cfg.single_line && opacity <= 0.005 {
+                continue;
+            }
             let dim = match (cfg.reveal_dim, cfg.past_dim) {
                 _ if hovered && !on && cfg.hover_dim.is_some() => cfg.hover_dim.unwrap_or(cfg.dim_alpha),
                 _ if hovered && on && cfg.hover_unsung.is_some() => cfg.hover_unsung.unwrap_or(cfg.dim_alpha),
@@ -1853,7 +1944,10 @@ impl View {
             if st.selected && t >= b.start && t < b.start + cfg.scale_secs {
                 animating |= f.playing;
             }
-            let origin = transform_origin(block_rect, b.align, content.x);
+            let mut origin = transform_origin(block_rect, b.align, content.x);
+            if cfg.single_line && let Some(sel) = solo_sel {
+                origin.y = content.y + sel.main.0 + (sel.main.1 + bg_extra) * 0.5;
+            }
             // A sung line sliding away.
             let content = match (cfg.line_exit, st.exit) {
                 (Some([rem, secs]), Some(e)) => content + vec2(if cfg.exit_by_side && b.align == Align::Right { -rem } else { rem } * cfg.rem() * EASE.at(((f.now - e) / secs.max(0.01) as f64) as f32), 0.0),
@@ -2039,38 +2133,51 @@ impl View {
                         lit.glow = *c;
                     }
                     let tints = (b.colors.0, dim_tint);
-                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, (f.key, i, 0));
-                    for (k, d) in b.decos.iter().enumerate() {
-                        let born = *self.deco_born.entry(d.id).or_insert(f.now);
-                        let enter = ((f.now - born) / DECO_ENTRY).clamp(0.0, 1.0) as f32;
-                        let e = DECO_EASE.at(enter);
-                        if enter < 1.0 {
-                            animating = true;
-                        }
-                        // `blyrics-decoration-in`: fades in from 0.4em above.
-                        let font_size = match &d.body {
-                            DecoBody::Text(_, f) => f.size,
-                            DecoBody::Timed { words, .. } => words.first().map_or(cfg.deco_rem() * 1.6, |w| w.font.size),
-                        };
-                        let dxf = Xf { content: xf.content + vec2(0.0, -0.4 * font_size * (1.0 - e)), ..xf };
-                        // Unsung words' alpha hides a decoration only on lines not being sung.
-                        let a = e * opacity * if on { 1.0 } else { (dim / 0.05).min(1.0) };
-                        if d.pill {
-                            let r = dxf.rect(d.rect);
-                            let radius = (cfg.deco_rem() * scale).min(255.0) as u8;
-                            painter.rect(r, radius, theme::with_alpha(Color32::WHITE, 0.05 * a), egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.1 * a)), egui::StrokeKind::Inside);
-                        }
-                        match &d.body {
-                            DecoBody::Timed { words, groups } => {
-                                paint_words(&painter, &ctx, &cfg, words, groups, &dxf, &lit, dim, a, tints, atlas, &mut glow_work, (f.key, i, k as u32 + 1));
+                    let solo_paint = if cfg.single_line {
+                        solo_sel.map(|sel| {
+                            let bg = sel.bg.filter(|_| bg_pop > 0.01).map(|(by, _)| {
+                                let target_y = sel.main.0 + sel.main.1 + bg_gap;
+                                (by, target_y - by + (1.0 - bg_pop) * 5.0, bg_pop)
+                            });
+                            SoloPaint { main_y: sel.main.0, bg }
+                        })
+                    } else {
+                        None
+                    };
+                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, (f.key, i, 0), solo_paint);
+                    if !cfg.single_line {
+                        for (k, d) in b.decos.iter().enumerate() {
+                            let born = *self.deco_born.entry(d.id).or_insert(f.now);
+                            let enter = ((f.now - born) / DECO_ENTRY).clamp(0.0, 1.0) as f32;
+                            let e = DECO_EASE.at(enter);
+                            if enter < 1.0 {
+                                animating = true;
                             }
-                            DecoBody::Text(text, font) => {
-                                let g = ctx.fonts_mut(|fv| deco_galley(fv, text.clone(), font.clone(), d.wrap, b.align));
-                                let pad = if d.roman { vec2(cfg.deco_rem() * 0.75 + 1.0, cfg.deco_rem() * 0.25 + 1.0) } else { Vec2::ZERO };
-                                // `--blyrics-translated-color`, in the mini card's own ink (black on a
-                                // light card). Drawn through the line's transform at the one laid-out size.
-                                let ink = cfg.ink.unwrap_or(Color32::WHITE);
-                                paint_galley(&painter, &g, d.rect.min + pad, &dxf, theme::with_alpha(ink, DECO_ALPHA * a), atlas);
+                            // `blyrics-decoration-in`: fades in from 0.4em above.
+                            let font_size = match &d.body {
+                                DecoBody::Text(_, f) => f.size,
+                                DecoBody::Timed { words, .. } => words.first().map_or(cfg.deco_rem() * 1.6, |w| w.font.size),
+                            };
+                            let dxf = Xf { content: xf.content + vec2(0.0, -0.4 * font_size * (1.0 - e)), ..xf };
+                            // Unsung words' alpha hides a decoration only on lines not being sung.
+                            let a = e * opacity * if on { 1.0 } else { (dim / 0.05).min(1.0) };
+                            if d.pill {
+                                let r = dxf.rect(d.rect);
+                                let radius = (cfg.deco_rem() * scale).min(255.0) as u8;
+                                painter.rect(r, radius, theme::with_alpha(Color32::WHITE, 0.05 * a), egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.1 * a)), egui::StrokeKind::Inside);
+                            }
+                            match &d.body {
+                                DecoBody::Timed { words, groups } => {
+                                    paint_words(&painter, &ctx, &cfg, words, groups, &dxf, &lit, dim, a, tints, atlas, &mut glow_work, (f.key, i, k as u32 + 1), None);
+                                }
+                                DecoBody::Text(text, font) => {
+                                    let g = ctx.fonts_mut(|fv| deco_galley(fv, text.clone(), font.clone(), d.wrap, b.align));
+                                    let pad = if d.roman { vec2(cfg.deco_rem() * 0.75 + 1.0, cfg.deco_rem() * 0.25 + 1.0) } else { Vec2::ZERO };
+                                    // `--blyrics-translated-color`, in the mini card's own ink (black on a
+                                    // light card). Drawn through the line's transform at the one laid-out size.
+                                    let ink = cfg.ink.unwrap_or(Color32::WHITE);
+                                    paint_galley(&painter, &g, d.rect.min + pad, &dxf, theme::with_alpha(ink, DECO_ALPHA * a), atlas);
+                                }
                             }
                         }
                     }
@@ -2104,7 +2211,7 @@ impl View {
         self.glow.finish(&ctx, &painter, glow_work, atlas, ppp);
         fade_edges(&ctx, painter.layer_id(), first_shape, rect, cfg.size);
         self.menu_open = menu_open;
-        Out { seek, animating, user_scrolling: user, active_h, copied }
+        Out { seek, animating, user_scrolling: user, active_h, bg_extra, copied }
     }
 
     fn relayout(&mut self, ui: &mut egui::Ui, cfg: &Cfg, f: &Frame, key: u64, rect: Rect) {
@@ -2743,6 +2850,103 @@ fn lit_gradient(q: &Rect, letter: usize, letters: usize, word: Rect, look: &Word
     }
 }
 
+/// Selected visual row(s) for strict single-line mode: the active main row on top, plus an
+/// optional background vocal row that pops up smoothly underneath without displacing main lyrics.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SoloSelection {
+    main: (f32, f32),
+    bg: Option<(f32, f32)>,
+}
+
+/// Paint-time parameters for `single_line` mode: primary row Y plus optional attached bg row
+/// `(source_y, vertical_shift_px, pop_alpha)`.
+#[derive(Clone, Copy)]
+struct SoloPaint {
+    main_y: f32,
+    bg: Option<(f32, f32, f32)>,
+}
+
+/// Picks the active visual row `(y, height)` within a single layer (main-only or bg-only).
+fn pick_layer_row(words: &[&Word], block_start: f64, block_dur: f64, t: f64) -> Option<(f32, f32)> {
+    let mut rows: Vec<(f32, f32)> = Vec::new();
+    for w in words {
+        if let Some(slot) = rows.iter_mut().find(|(y, _)| (*y - w.pos.y).abs() <= 0.5) {
+            slot.1 = slot.1.max(w.h);
+        } else {
+            rows.push((w.pos.y, w.h));
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let span_for = |y: f32| -> (f32, f32) {
+        rows.iter().find(|(ry, _)| (*ry - y).abs() <= 0.5).copied().unwrap_or(rows[0])
+    };
+    if words.iter().any(|w| !w.line_synced) {
+        if let Some(w) = words
+            .iter()
+            .filter(|w| !w.line_synced && w.start <= t && t < w.start + w.dur.max(0.0))
+            .max_by(|a, b| a.start.total_cmp(&b.start))
+        {
+            return Some(span_for(w.pos.y));
+        }
+        if let Some(w) = words
+            .iter()
+            .filter(|w| !w.line_synced && w.start <= t)
+            .max_by(|a, b| a.start.total_cmp(&b.start))
+        {
+            return Some(span_for(w.pos.y));
+        }
+        let earliest = words
+            .iter()
+            .filter(|w| !w.line_synced)
+            .min_by(|a, b| a.start.total_cmp(&b.start));
+        return Some(earliest.map_or(rows[0], |w| span_for(w.pos.y)));
+    }
+    let frac = ((t - block_start) / block_dur.max(0.001)).clamp(0.0, 0.9999);
+    let idx = ((frac * rows.len() as f64) as usize).min(rows.len() - 1);
+    Some(rows[idx])
+}
+
+/// Picks the active main row AND (when background vocals are singing or about to start) the
+/// active background vocal row to pop up right underneath it.
+fn solo_selection(words: &[Word], block_start: f64, block_dur: f64, t: f64) -> Option<SoloSelection> {
+    let main_words: Vec<&Word> = words.iter().filter(|w| !w.bg).collect();
+    let bg_words: Vec<&Word> = words.iter().filter(|w| w.bg).collect();
+
+    if main_words.is_empty() {
+        // Standalone background-vocal-only line renders on the primary row.
+        return pick_layer_row(&bg_words, block_start, block_dur, t).map(|main| SoloSelection { main, bg: None });
+    }
+    let main = pick_layer_row(&main_words, block_start, block_dur, t)?;
+    if bg_words.is_empty() {
+        return Some(SoloSelection { main, bg: None });
+    }
+
+    // Pop the background vocal row smoothly underneath right before it starts singing
+    // (0.35 s lead-in) and keep it visible while active / through the line's tail.
+    let bg_timed_start = bg_words
+        .iter()
+        .filter(|w| !w.line_synced)
+        .map(|w| w.start)
+        .fold(f64::INFINITY, f64::min);
+    let bg_first_start = if bg_timed_start.is_finite() {
+        bg_timed_start
+    } else {
+        bg_words.iter().map(|w| w.start).fold(f64::INFINITY, f64::min)
+    };
+    let show_bg = if bg_first_start.is_finite() { t >= bg_first_start - 0.35 } else { true };
+    let bg = if show_bg {
+        let bg_start = if bg_first_start.is_finite() { bg_first_start } else { block_start };
+        let bg_dur = (block_start + block_dur - bg_start).max(0.5);
+        pick_layer_row(&bg_words, bg_start, bg_dur, t)
+    } else {
+        None
+    };
+    Some(SoloSelection { main, bg })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_words(
     painter: &egui::Painter,
@@ -2758,11 +2962,28 @@ fn paint_words(
     atlas: [usize; 2],
     glow: &mut Vec<GlowJob>,
     key: (u64, usize, u32),
+    solo_paint: Option<SoloPaint>,
 ) {
     let no_cut: [f32; 0] = [];
     let mut base = Mesh::with_texture(TextureId::default());
     let mut per_word = Vec::with_capacity(words.len());
     for w in words {
+        let (row_dy, row_alpha) = match solo_paint {
+            None => (0.0, 1.0),
+            Some(sp) => {
+                if w.bg && let Some((by, dy, alpha)) = sp.bg {
+                    if (w.pos.y - by).abs() <= 0.5 { (dy, alpha) } else {
+                        per_word.push((Vec::new(), None, 0.0, 0.0));
+                        continue;
+                    }
+                } else if (w.pos.y - sp.main_y).abs() <= 0.5 {
+                    (0.0, 1.0)
+                } else {
+                    per_word.push((Vec::new(), None, 0.0, 0.0));
+                    continue;
+                }
+            }
+        };
         let gr = &groups[w.group];
         // Wobble: the group pops with its first word's timing (transform-origin: centre).
         let wob = if cfg.wobble && gr.wobbles && lit.live && lit.exit.is_none() {
@@ -2775,8 +2996,14 @@ fn paint_words(
         } else {
             None
         };
-        let quads = word_glyphs(ctx, w, lit, cfg, wob, atlas);
-        let dim_c = if w.bg { dim * cfg.bg_alpha } else { dim } * opacity;
+        let mut quads = word_glyphs(ctx, w, lit, cfg, wob, atlas);
+        if row_dy.abs() > 1e-4 {
+            for q in &mut quads {
+                q.rect = q.rect.translate(vec2(0.0, row_dy));
+            }
+        }
+        let eff_op = opacity * row_alpha;
+        let dim_c = if w.bg { dim * cfg.bg_alpha } else { dim } * eff_op;
         // A soft shadow: two faint copies, so it's no more than a little extra geometry.
         // On words not yet lit, in a theme that keeps it off lit ones.
         let shadowed = !cfg.shadow_unsung || lit.t < w.start || !lit.live;
@@ -2784,14 +3011,14 @@ fn paint_words(
             let k = cfg.rem() / 10.0;
             for (d, part) in [(down * (1.0 - 0.4 * cfg.shadow_blur), 0.6), (down * (1.0 + 0.2 * cfg.shadow_blur), 0.4)] {
                 for q in &quads {
-                    push_quad(&mut base, xf.rect(q.rect.translate(vec2(0.0, d * k))), q.uv, theme::shade(a * part * opacity), &|_| 1.0, &no_cut);
+                    push_quad(&mut base, xf.rect(q.rect.translate(vec2(0.0, d * k))), q.uv, theme::shade(a * part * eff_op), &|_| 1.0, &no_cut);
                 }
             }
         }
         for q in &quads {
             push_quad(&mut base, xf.rect(q.rect), q.uv, theme::with_alpha(tints.1, dim_c), &|_| 1.0, &no_cut);
         }
-        per_word.push((quads, wob));
+        per_word.push((quads, wob, row_dy, row_alpha));
     }
     // The dim run, then the highlight run over it (`.blyrics-highlight-run`, z-index 1):
     // each word's drop-shadow, then its lit text.
@@ -2799,7 +3026,7 @@ fn paint_words(
     // In the compact pill only the row being sung may light. Its words still fill in
     // turn through the normal sweep; the row it leaves fades out instead of cutting.
     const ROW_FADE: f64 = 0.3;
-    let active_row = if cfg.active_row && key.2 == 0 && lit.exit.is_none() && lit.fill == Fill::Sweep {
+    let active_row = if cfg.active_row && !cfg.single_line && key.2 == 0 && lit.exit.is_none() && lit.fill == Fill::Sweep {
         words
             .iter()
             .filter(|w| !w.line_synced && !w.bg && w.start <= lit.t)
@@ -2813,14 +3040,19 @@ fn paint_words(
             words.iter().filter(|w| !w.line_synced && !w.bg && (w.pos.y - row).abs() <= 0.5).map(|w| w.start).fold(f64::INFINITY, f64::min)
         })
         .filter(|start| start.is_finite());
-    for (wi, (w, (quads, wob))) in words.iter().zip(per_word).enumerate() {
+    for (wi, (w, (quads, wob, row_dy, row_alpha))) in words.iter().zip(per_word).enumerate() {
+        if quads.is_empty() || row_alpha <= 0.005 {
+            continue;
+        }
+        let eff_op = opacity * row_alpha;
         let look = word_look(w, lit, cfg);
         // The pill's background vocals stay on the dim layer for the line's whole life.
         // Gating only the sung rows left them briefly lit while their line exited, which
-        // showed up as a flash as the row scrolled up.
-        let look = if cfg.active_row && w.bg {
+        // showed up as a flash as the row scrolled up. Strict single-line bars pop the
+        // background row cleanly below the main line with full synced highlights.
+        let look = if cfg.active_row && !cfg.single_line && w.bg {
             WordLook { opacity: 0.0, ..look }
-        } else if cfg.active_row && key.2 == 0 && lit.exit.is_none() && lit.fill == Fill::Sweep && !w.line_synced {
+        } else if cfg.active_row && !cfg.single_line && key.2 == 0 && lit.exit.is_none() && lit.fill == Fill::Sweep && !w.line_synced {
             match active_row {
                 Some(row) if (w.pos.y - row).abs() <= 0.5 => look,
                 Some(row) if w.pos.y < row => {
@@ -2840,17 +3072,17 @@ fn paint_words(
         let word_box = {
             let (cx, tx, sx) = wob.unwrap_or((0.0, 0.0, 1.0));
             let f = |x: f32| cx + (x - cx) * sx + tx;
-            xf.rect(Rect::from_min_size(pos2(f(w.pos.x), w.pos.y), vec2(w.w * sx, w.h)))
+            xf.rect(Rect::from_min_size(pos2(f(w.pos.x), w.pos.y + row_dy), vec2(w.w * sx, w.h)))
         };
         let mut m = Mesh::with_texture(TextureId::default());
-        let color = theme::with_alpha(tints.0, look.opacity * opacity);
+        let color = theme::with_alpha(tints.0, look.opacity * eff_op);
         let mut screen_quads = Vec::with_capacity(quads.len());
         for q in &quads {
             let r = xf.rect(q.rect);
             let (alpha, cuts) = lit_gradient(&r, q.letter, q.letters, word_box, &look, w.letters, w.rtl);
             if let Some((width, stroke)) = cfg.stroke {
                 // A text stroke: the lit glyph in the stroke's colour around itself.
-                let c = theme::with_alpha(stroke, look.opacity * opacity);
+                let c = theme::with_alpha(stroke, look.opacity * eff_op);
                 for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
                     push_quad(&mut m, r.translate(d * width), q.uv, c, alpha.as_ref(), &cuts);
                 }
@@ -2865,7 +3097,7 @@ fn paint_words(
                     let hi = lead - step * si as f32;
                     let lo = hi - step;
                     let band = move |x: f32| if x > hi || x < lo { 0.0 } else { 1.0 - (x - (lo + hi) / 2.0).abs() / (step / 2.0).max(1e-3) };
-                    push_quad(&mut m, r, q.uv, theme::with_alpha(*stop, look.opacity * opacity), &band, &[lo, (lo + hi) / 2.0, hi]);
+                    push_quad(&mut m, r, q.uv, theme::with_alpha(*stop, look.opacity * eff_op), &band, &[lo, (lo + hi) / 2.0, hi]);
                 }
             }
             screen_quads.push((r, q.uv, q.letter, q.letters, 1.0));
@@ -2880,7 +3112,7 @@ fn paint_words(
                 // In steps, so a fading glow's image can be kept between them.
                 radius: ((look.glow * xf.scale * 4.0).round() / 4.0).max(0.25),
                 pills: Vec::new(),
-                color: theme::with_alpha(lit.glow, look.glow_alpha * look.opacity * opacity),
+                color: theme::with_alpha(lit.glow, look.glow_alpha * look.opacity * eff_op),
                 look,
                 layer: painter.add(Shape::Noop),
             });
@@ -4283,5 +4515,80 @@ mod tests {
         assert!(p.len() > 20);
         assert!(point_in_polygon(p, pos2(10.0, 17.0)));
         assert!(!point_in_polygon(p, pos2(2.0, 2.0)));
+    }
+
+    fn test_word(text: &str, start: f64, dur: f64, y: f32, h: f32, bg: bool) -> Word {
+        Word {
+            text: text.into(),
+            font: theme::bold(if bg { 12.0 } else { 16.0 }),
+            start,
+            dur,
+            line_synced: dur <= 0.0,
+            bg,
+            long: false,
+            pos: pos2(0.0, y),
+            w: 40.0,
+            h,
+            group: 0,
+            letters: true,
+            rtl: false,
+            spacing: 0.0,
+        }
+    }
+
+    #[test]
+    fn solo_selection_keeps_main_row_and_pops_background_row_below() {
+        let words = vec![
+            test_word("Why", 10.0, 0.5, 0.0, 18.0, false),
+            test_word("jocking", 11.0, 0.8, 22.0, 18.0, false),
+            test_word("(", 11.8, 0.0, 44.0, 14.0, true),
+            test_word("Keep", 12.0, 0.4, 44.0, 14.0, true),
+            test_word("up", 12.4, 0.5, 44.0, 14.0, true),
+            test_word(")", 12.9, 0.0, 44.0, 14.0, true),
+        ];
+        // While main words sing before bg starts: only main row shows, no bg popup yet.
+        assert_eq!(solo_selection(&words, 10.0, 3.0, 10.2), Some(SoloSelection { main: (0.0, 18.0), bg: None }));
+        assert_eq!(solo_selection(&words, 10.0, 3.0, 11.2), Some(SoloSelection { main: (22.0, 18.0), bg: None }));
+        // Once bg vocal enters lead-in / sings: main row stays put on top AND bg row pops up below!
+        assert_eq!(
+            solo_selection(&words, 10.0, 3.0, 11.75),
+            Some(SoloSelection { main: (22.0, 18.0), bg: Some((44.0, 14.0)) })
+        );
+        assert_eq!(
+            solo_selection(&words, 10.0, 3.0, 12.5),
+            Some(SoloSelection { main: (22.0, 18.0), bg: Some((44.0, 14.0)) })
+        );
+    }
+
+    #[test]
+    fn solo_selection_handles_bg_only_overlapping_and_line_synced() {
+        // Standalone background-vocal-only line renders cleanly on the primary row.
+        let bg_only = vec![
+            test_word("(Keep", 5.0, 0.4, 4.0, 13.0, true),
+            test_word("up)", 5.4, 0.5, 4.0, 13.0, true),
+        ];
+        assert_eq!(solo_selection(&bg_only, 5.0, 0.9, 5.2), Some(SoloSelection { main: (4.0, 13.0), bg: None }));
+
+        // Background ad-lib over a held main vocal pops up below while keeping main row steady.
+        let overlap = vec![
+            test_word("aaaah", 10.0, 4.0, 0.0, 18.0, false),
+            test_word("(yeah)", 11.0, 1.0, 22.0, 14.0, true),
+        ];
+        assert_eq!(solo_selection(&overlap, 10.0, 4.0, 10.2), Some(SoloSelection { main: (0.0, 18.0), bg: None }));
+        assert_eq!(
+            solo_selection(&overlap, 10.0, 4.0, 11.5),
+            Some(SoloSelection { main: (0.0, 18.0), bg: Some((22.0, 14.0)) })
+        );
+
+        // Line-synced main + delayed bg pops bg below at bg start.
+        let line_synced = vec![
+            test_word("Hey", 20.0, 0.0, 0.0, 18.0, false),
+            test_word("(hey)", 22.0, 0.0, 22.0, 14.0, true),
+        ];
+        assert_eq!(solo_selection(&line_synced, 20.0, 3.5, 21.0), Some(SoloSelection { main: (0.0, 18.0), bg: None }));
+        assert_eq!(
+            solo_selection(&line_synced, 20.0, 3.5, 22.2),
+            Some(SoloSelection { main: (0.0, 18.0), bg: Some((22.0, 14.0)) })
+        );
     }
 }

@@ -256,10 +256,25 @@ impl App {
                     }
                 }
             }
-            Resp::Canvas { video_id, clip } => {
-                if let Some(c) = self.cover_clip.as_mut().filter(|c| c.id == video_id) {
-                    c.player = clip.clone().map(|url| crate::video::Loop::start(url, self.backend.http(), c.px));
-                    c.url = clip;
+            Resp::Canvas { video_id, source, clip } => {
+                if let Some(c) = self.cover_clip.as_mut().filter(|c| c.id == video_id && c.source == source) {
+                    let data_dir = self.backend.data_dir();
+                    c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, data_dir), self.backend.http(), c.px));
+                    c.clip = clip;
+                    c.resolved = true;
+                }
+            }
+            Resp::PrefetchedCanvas { video_id, source, clip } => {
+                if let Some(c) = self.cover_clip.as_mut().filter(|c| c.id == video_id && c.source == source && !c.resolved) {
+                    let data_dir = self.backend.data_dir();
+                    c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, data_dir), self.backend.http(), c.px));
+                    c.clip = clip;
+                    c.resolved = true;
+                } else if let Some(c) = self.next_cover_clip.as_mut().filter(|c| c.id == video_id && c.source == source) {
+                    // Store only the resolved file path/URL for now; the H.264 decoder is
+                    // pre-warmed just before the transition to keep RAM low.
+                    c.clip = clip;
+                    c.resolved = true;
                 }
             }
             Resp::Search(r) => {

@@ -69,6 +69,11 @@ const CARD_TRAVEL: f32 = CARD_SIZE.y - PILL_HEIGHT;
 const VIDEO_SIZE: Vec2 = vec2(480.0, 270.0);
 const VIDEO_MIN: Vec2 = vec2(240.0, 135.0);
 const VIDEO_MAX: Vec2 = vec2(1280.0, 720.0);
+/// Portrait Canvas Stage mini player card (`Layout::CanvasStage`), freely resizable
+/// within portrait bounds.
+const STAGE_SIZE: Vec2 = vec2(270.0, 430.0);
+const STAGE_MIN: Vec2 = vec2(210.0, 330.0);
+const STAGE_MAX: Vec2 = vec2(440.0, 700.0);
 
 /// How long the window keeps one size before it's put in the video's shape: a resize
 /// the app can't follow (Wayland's, done by the desktop) is over by then. Windows keeps
@@ -242,9 +247,17 @@ pub fn video_active() -> bool {
     VIDEO.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The pill is this mini player: not when it's the video.
+/// The mini player is the Canvas Stage portrait card (`Layout::CanvasStage`).
+static STAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mini player up, or last up, is the Canvas Stage card.
+pub fn stage_active() -> bool {
+    STAGE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The pill is this mini player: not when it's the video or Canvas Stage card.
 fn pill_now() -> bool {
-    pill_active() && !video_active()
+    pill_active() && !video_active() && !stage_active()
 }
 
 static PILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -312,11 +325,14 @@ fn place_key() -> &'static str {
 }
 
 const VIDEO_KEY: &str = "mini_video_window";
+const STAGE_KEY: &str = "mini_stage_window";
 
 /// The mini player's size when first opened.
 fn mini_size() -> Vec2 {
     if video_active() {
         VIDEO_SIZE
+    } else if stage_active() {
+        STAGE_SIZE
     } else if pill_active() {
         PILL_WINDOW
     } else {
@@ -327,6 +343,8 @@ fn mini_size() -> Vec2 {
 fn width_limits() -> (f32, f32) {
     if video_active() {
         (VIDEO_MIN.x, VIDEO_MAX.x)
+    } else if stage_active() {
+        (STAGE_MIN.x, STAGE_MAX.x)
     } else if pill_active() {
         (PILL_WINDOW.x, PILL_WINDOW.x)
     } else {
@@ -440,10 +458,18 @@ struct Screens {
 
 const SYSTEM: Screens = Screens { on_a_monitor: crate::fullscreen::on_a_monitor, work_area: crate::fullscreen::work_area };
 
-/// A remembered strip size, within the limits (they may have changed since).
+/// Clamp a Canvas Stage mini card's remembered place within portrait bounds.
+fn clamp_stage_size(p: Place) -> Place {
+    Place { w: p.w.clamp(STAGE_MIN.x, STAGE_MAX.x), h: p.h.clamp(STAGE_MIN.y, STAGE_MAX.y), ..p }
+}
+
+/// A remembered mini-player size, within the limits (they may have changed since).
 fn clamp_size(p: Place) -> Place {
+    if stage_active() {
+        return clamp_stage_size(p);
+    }
     let (min, max) = width_limits();
-    // The video's is any height in its limits; the others have one.
+    // Video PiP is freely resizable in height; the strip and pill have fixed heights.
     let h = if video_active() { p.h.clamp(VIDEO_MIN.y, VIDEO_MAX.y) } else { mini_size().y };
     Place { w: p.w.clamp(min, max), h, ..p }
 }
@@ -545,6 +571,10 @@ pub struct Mini {
     place: Option<Place>,
     /// Picture in picture's.
     video_place: Option<Place>,
+    /// Portrait Canvas Stage mini card's last place.
+    stage_place: Option<Place>,
+    /// Canvas Stage mini card is flipped to full scrollable karaoke lyrics.
+    stage_lyrics: bool,
     /// The full window's, from before it shrank, and whether it was maximized.
     full: Option<(Place, bool)>,
     was_maximized: bool,
@@ -635,6 +665,8 @@ impl Mini {
                 clamp_size(Place { x, ..p })
             }),
             video_place: get(VIDEO_KEY).and_then(|v| serde_json::from_str::<Place>(&v).ok()),
+            stage_place: get(STAGE_KEY).and_then(|v| serde_json::from_str::<Place>(&v).ok()),
+            stage_lyrics: false,
             full: None,
             was_maximized: false,
             switch: None,
@@ -800,7 +832,7 @@ impl Mini {
         storage.set_string("mini_cover_opacity", self.cover_opacity.to_string());
         storage.set_string("mini_pill_opacity", self.pill_opacity.to_string());
         let strip_key = if pill_active() { "mini_pill_window" } else { "mini_window" };
-        for (key, place) in [(strip_key, &self.place), (VIDEO_KEY, &self.video_place)] {
+        for (key, place) in [(strip_key, &self.place), (VIDEO_KEY, &self.video_place), (STAGE_KEY, &self.stage_place)] {
             if let Some(p) = place {
                 storage.set_string(key, serde_json::to_string(p).unwrap_or_default());
             }
@@ -849,12 +881,20 @@ impl Mini {
 
     /// This mini player's last place.
     fn place(&self) -> Option<Place> {
-        if video_active() { self.video_place } else { self.place }
+        if video_active() {
+            self.video_place
+        } else if stage_active() {
+            self.stage_place
+        } else {
+            self.place
+        }
     }
 
     fn set_place(&mut self, p: Place) {
         if video_active() {
             self.video_place = Some(clamp_size(p));
+        } else if stage_active() {
+            self.stage_place = Some(clamp_size(p));
         } else {
             self.place = Some(p);
         }
@@ -932,13 +972,16 @@ impl Mini {
 
     /// Switch to the strip or back. The full window leaves full screen first (the caller's).
     /// `video`: going to the mini player with a video on show, which it then plays.
-    pub fn toggle(&mut self, ctx: &egui::Context, now: f64, video: bool) {
+    /// `stage`: going to the mini player under `Layout::CanvasStage`, which uses the portrait card.
+    pub fn toggle(&mut self, ctx: &egui::Context, now: f64, video: bool, stage: bool) {
         if self.switch.is_some() {
             return;
         }
         let to_mini = !self.on;
         if to_mini {
             VIDEO.store(video, std::sync::atomic::Ordering::Relaxed);
+            STAGE.store(stage && !video, std::sync::atomic::Ordering::Relaxed);
+            self.stage_lyrics = false;
         }
         // The switch keeps the full window's place from here.
         self.repaired = None;
@@ -1001,7 +1044,7 @@ impl Mini {
         if self.limits_scale.is_some_and(|s| s != ctx.pixels_per_point()) && self.switch.is_none() {
             self.limits(ctx, self.on);
             // Nor through a zoom: the strip is asked for its own size again.
-            if self.on && !video_active() && !pill_active() && !self.tall && let Some(p) = self.place {
+            if self.on && !video_active() && !stage_active() && !pill_active() && !self.tall && let Some(p) = self.place {
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(clamp_size(p).size()));
             }
         }
@@ -1270,6 +1313,9 @@ impl Mini {
         if mini && video_active() {
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(VIDEO_MIN));
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(VIDEO_MAX));
+        } else if mini && stage_active() {
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(STAGE_MIN));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(STAGE_MAX));
         } else if mini {
             let ((min, max), h) = (width_limits(), if self.tall { CARD_WINDOW.y } else { mini_size().y });
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(min, h)));
@@ -1896,6 +1942,7 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
             ink: theme::light().then_some(Color32::BLACK),
             follow: true,
             active_row: true,
+            single_line: false,
         },
         fullscreen: false,
         glass_chip: None,
@@ -2042,6 +2089,7 @@ fn card_lyrics(app: &mut App, ui: &mut Ui, area: Rect, open: f32, now: f64) {
             ink: theme::light().then_some(Color32::BLACK),
             follow: false,
             active_row: false,
+            single_line: false,
         },
         fullscreen: false,
         glass_chip: app.look().app.glass.instrumental,
@@ -2652,6 +2700,460 @@ pub fn video_pip(app: &mut App, ui: &mut Ui, now: f64) {
     seek_line(app, &mut faded, r, track.as_ref());
 }
 
+/// Portrait Canvas Stage mini player card (`Layout::CanvasStage`):
+/// - Resting: full-bleed looping Spotify/Apple Canvas (or blurred album art backdrop + crisp
+///   square art fallback), smooth dark bottom scrim, bold title/artist, live animated karaoke
+///   single-line lyrics bar, and ultra-thin seek hairline along the bottom edge.
+/// - Hover: smoothly reveals top-right Pin / Full window / Close controls, compact transport
+///   row (Like, Previous, Play/Pause, Next, Volume), and interactive seek bar.
+/// - Click lyrics bar: flips the card into full scrollable karaoke lyrics over the live
+///   blurred Canvas, with a Back-to-Canvas button (and Esc) to return.
+pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
+    let ctx = ui.ctx().clone();
+    let r = ctx.content_rect();
+    let track = app.current().cloned();
+
+    if app.mini.stage_lyrics && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.mini.stage_lyrics = false;
+    }
+    let lyrics_open = app.mini.stage_lyrics && track.is_some() && !app.no_lyrics();
+    let lyrics_t = theme::ease_in_out(theme::anim_bool(&ctx, "mini-stage-lyrics", lyrics_open, 0.32));
+
+    // In Canvas mode, drag anywhere on open background; in flipped lyrics mode, drag from
+    // the top header strip so scrolling lyrics never drags the window.
+    let drag_rect = if lyrics_t > 0.5 { Rect::from_min_size(r.min, vec2(r.width(), 44.0)) } else { r };
+    if titlebar::drag_strip(ui, drag_rect, "mini-stage").double_clicked() {
+        app.actions.push(Action::Mini(false));
+    }
+
+    ui.painter().rect_filled(r, 0.0, Color32::from_rgb(10, 10, 14));
+
+    // Live Canvas video or blurred album-art fallback, with organic cover bleed between tracks.
+    let drawn = (r.height() * ctx.pixels_per_point()).clamp(300.0, 960.0) as u32;
+    let clip = track.as_ref().and_then(|t| super::nowplaying::cover_clip(app, &ctx, t, drawn, now, true));
+    let has_canvas = clip.is_some();
+    let canvas_warming = track.as_ref().is_some_and(|t| app.cover_clip.as_ref().is_some_and(|c| c.id == t.id && c.warming()));
+    let live_tex = clip.as_ref().map(|(t, _, _)| t);
+    let live_blur = clip.as_ref().and_then(|(_, b, _)| b.as_ref());
+    let allow_bleed = app.mini_art_transition && app.automix && app.last_change_automix;
+    let active_bleed = track.as_ref().and_then(|t| {
+        super::bleed::step(
+            &ctx,
+            "mini-stage-bleed",
+            &t.id,
+            &t.thumbs,
+            live_tex,
+            live_blur,
+            app.audio.status.mix_progress(),
+            allow_bleed,
+            now,
+        )
+    });
+
+    let blur_luma = (175.0 - 45.0 * lyrics_t) as u8;
+    // Outgoing Canvas/blur underneath while bleeding into the incoming song.
+    if let Some(bleed) = &active_bleed {
+        let fade_out = 1.0 - bleed.progress;
+        let hold_outgoing = has_canvas || canvas_warming;
+        if let Some(prev_blur) = bleed.prev.blur.as_ref().or(bleed.prev.canvas.as_ref()) {
+            let uv = super::nowplaying::center_crop_uv(prev_blur.size_vec2(), r.size());
+            let keep = if hold_outgoing { 1.0 } else { fade_out };
+            ui.painter().image(prev_blur.id(), r, uv, Color32::from_gray(blur_luma).gamma_multiply(keep));
+        }
+        if let Some(prev_canvas) = &bleed.prev.canvas {
+            let uv = super::nowplaying::center_crop_uv(prev_canvas.size_vec2(), r.size());
+            let base = 1.0 - lyrics_t;
+            let alpha = if hold_outgoing { base } else { base * fade_out };
+            if alpha > 0.001 {
+                ui.painter().image(prev_canvas.id(), r, uv, Color32::WHITE.gamma_multiply(alpha));
+            }
+        }
+    }
+
+    if let Some((tex, blurred, shown)) = clip {
+        let blur_tex = blurred.as_ref().unwrap_or(&tex);
+        let blur_uv = super::nowplaying::center_crop_uv(blur_tex.size_vec2(), r.size());
+        let blur_tint = Color32::from_gray(blur_luma);
+        if let Some(bleed) = &active_bleed {
+            let p = (bleed.progress * shown).clamp(0.0, 1.0);
+            super::bleed::paint_bleed_mesh(ui.painter(), r, blur_tex.id(), blur_uv, p, bleed.seed, blur_tint, 0.0, false);
+        } else {
+            ui.painter().image(blur_tex.id(), r, blur_uv, blur_tint.gamma_multiply(shown));
+        }
+
+        let crisp_alpha = 1.0 - lyrics_t;
+        if crisp_alpha > 0.001 {
+            let uv = super::nowplaying::center_crop_uv(tex.size_vec2(), r.size());
+            if let Some(bleed) = &active_bleed {
+                let p = (bleed.progress * shown).clamp(0.0, 1.0);
+                super::bleed::paint_bleed_mesh(
+                    ui.painter(),
+                    r,
+                    tex.id(),
+                    uv,
+                    p,
+                    bleed.seed,
+                    Color32::WHITE.gamma_multiply(crisp_alpha),
+                    0.0,
+                    false,
+                );
+            } else {
+                ui.painter().image(tex.id(), r, uv, Color32::WHITE.gamma_multiply(crisp_alpha * shown));
+            }
+        }
+    } else if track.is_some() {
+        // Sync blurred cover art texture for the full-bleed ambient backdrop.
+        let covered = app.art_key.as_deref().filter(|id| Some(*id) == app.current_id()).zip(app.track_art.as_ref());
+        match covered {
+            Some((id, art)) if app.mini.cover_tex.as_ref().is_none_or(|(key, _)| key != id) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([crate::art::SIZE as usize; 2], &art.rgba);
+                let tex = ctx.load_texture("mini-cover-blur", image, egui::TextureOptions::LINEAR);
+                app.mini.cover_tex = Some((id.to_owned(), tex));
+            }
+            None => app.mini.cover_changed(),
+            _ => {}
+        }
+        if let Some((_, tex)) = &app.mini.cover_tex {
+            let uv = super::nowplaying::center_crop_uv(tex.size_vec2(), r.size());
+            let luma = (155.0 - 40.0 * lyrics_t) as u8;
+            if let Some(bleed) = &active_bleed {
+                super::bleed::paint_bleed_mesh(ui.painter(), r, tex.id(), uv, bleed.progress, bleed.seed, Color32::from_gray(luma), 0.0, false);
+            } else {
+                ui.painter().image(tex.id(), r, uv, Color32::from_gray(luma));
+            }
+        } else {
+            ui.painter().rect_filled(r, 0.0, theme::lerp_color(Color32::from_rgb(14, 14, 20), app.accent_color(), 0.22));
+        }
+    } else {
+        icon_at(ui, r.center(), icon::MUSIC, 34.0, theme::text_faint());
+    }
+
+    // Hover state drives top window controls, compact playback row, and seek bar thickening.
+    let btn_id = |key: &str| egui::Id::unique(("mini-stage-btn", key));
+    let keys = ["pin", "full", "close", "like", "prev", "play", "next", "vol", "back"];
+    let focused = ctx.memory(|m| m.focused()).is_some_and(|f| keys.iter().any(|k| btn_id(k) == f));
+    let over = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p));
+    let reveal = theme::anim_bool(&ctx, "mini-stage-hover", over || focused || app.seek_drag.is_some(), 0.16);
+
+    // Cinematic dark scrim (deepens gently when flipped to full karaoke lyrics).
+    super::nowplaying::paint_stage_scrim(ui.painter(), r, lyrics_t, false);
+
+    let pad = (r.width() * 0.058).clamp(12.0, 18.0);
+    let inner_w = (r.width() - pad * 2.0).max(120.0);
+
+    // --------------------------------------------------------- Canvas view (1.0 - lyrics_t)
+    let stage_vis = 1.0 - lyrics_t;
+    if stage_vis > 0.001 {
+        let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(r));
+        sui.multiply_opacity(stage_vis);
+
+        let has_lyric_bar = track.as_ref().is_some_and(|t| !matches!(super::nowplaying::stage_lyric_kind(app, &t.id), super::nowplaying::StageLyricKind::None));
+        if !has_lyric_bar {
+            app.stage_lyric_extra = 0.0;
+        }
+        let extra_h = app.stage_lyric_extra;
+        let title_px = (r.width() * 0.068).clamp(15.5, 20.5);
+        let artist_px = (r.width() * 0.048).clamp(12.0, 14.0);
+        let title_block_h = title_px * 1.32 + artist_px * 1.35 + 6.0;
+        let lyric_h = if has_lyric_bar { 32.0 + extra_h } else { 0.0 };
+        let ctl_h = 46.0 * reveal;
+        let bottom_pad = 10.0;
+        let stack_top = (r.bottom() - bottom_pad - ctl_h - lyric_h - title_block_h).max(r.top() + 44.0);
+
+        // When no Canvas clip is playing, show a large crisp rounded square cover centered in
+        // the upper stage over the blurred backdrop, with organic bleed between tracks.
+        let art_pad = (pad * 0.55).clamp(8.0, 12.0);
+        let upper = Rect::from_min_max(pos2(r.left() + art_pad, r.top() + 16.0), pos2(r.right() - art_pad, stack_top - 8.0));
+        let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
+        if !has_canvas && !hold_canvas_bleed && let Some(t) = &track {
+            let side = upper.width().min(upper.height()).clamp(112.0, 380.0);
+            if upper.height() >= 80.0 {
+                let art = Rect::from_center_size(upper.center(), Vec2::splat(side));
+                let radius = (app.look().cover.radius + 2.0).min(side * 0.2);
+                widgets::soft_shadow(&sui, art, radius, 44.0, 0.56 * stage_vis);
+                let px = (side * ctx.pixels_per_point()) as u32;
+                if let Some(bleed) = &active_bleed {
+                    if !bleed.prev.thumbs.is_empty() && bleed.prev.canvas.is_none() {
+                        widgets::paint_cover_px(&sui, art, &bleed.prev.thumbs, radius, 1.0, px);
+                    }
+                    if let Some((tex_id, uv)) = super::bleed::cover_texture(&ctx, &t.thumbs, art.size(), px) {
+                        super::bleed::paint_bleed_mesh(
+                            sui.painter(),
+                            art,
+                            tex_id,
+                            uv,
+                            bleed.progress,
+                            bleed.seed,
+                            Color32::WHITE.gamma_multiply(stage_vis),
+                            radius,
+                            false,
+                        );
+                    } else {
+                        widgets::paint_cover_px(&sui, art, &t.thumbs, radius, bleed.progress, px);
+                    }
+                } else {
+                    widgets::paint_cover_px(&sui, art, &t.thumbs, radius, 1.0, px);
+                }
+            }
+        }
+        // Scroll wheel over the open upper stage adjusts volume smoothly.
+        if !lyrics_open && upper.height() > 20.0 && ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| upper.contains(p)) {
+            app.volume_wheel.pointed(upper, None);
+        }
+
+        // Bold title + dimmed artist.
+        let col_x = r.left() + pad;
+        let mut y = stack_top;
+        let (title, artists) = match &track {
+            Some(t) => (t.title.clone(), t.artist_line()),
+            None => (crate::tr!("player-nothing-playing").to_owned(), String::new()),
+        };
+        let explicit = track.as_ref().is_some_and(|t| t.explicit);
+        let tr = widgets::title_at(&sui, pos2(col_x, y), &title, explicit, theme::bold(title_px), Color32::WHITE, inner_w);
+        if let Some(t) = &track {
+            named(sui.interact(tr, sui.scope_id().with("stage-mini-title"), Sense::hover()), &widgets::song_name(&t.title, t.explicit)).on_hover_text(&t.title);
+        }
+        text_at(&sui, pos2(col_x, y + title_px * 1.28), &artists, theme::regular(artist_px), theme::with_alpha(Color32::WHITE, 0.72), inner_w);
+        y += title_block_h;
+
+        // Animated single-line karaoke lyrics bar (expands smoothly for background vocals below).
+        if has_lyric_bar && let Some(t) = &track {
+            let bar = Rect::from_min_size(pos2(col_x - 6.0, y), vec2(inner_w + 12.0, 30.0 + extra_h));
+            if super::nowplaying::stage_karaoke_bar(app, &mut sui, &t.id, col_x, bar, inner_w, now, 13.5) {
+                app.mini.stage_lyrics = true;
+            }
+            y += lyric_h;
+        }
+
+        // Hover-reveal compact playback controls: Like, Prev, Play/Pause, Next, Volume.
+        if reveal > 0.01 {
+            let cy = y + 22.0;
+            let cx = r.center().x;
+            let gap = ((inner_w - 36.0) / 4.2).clamp(34.0, 56.0);
+            let enabled = track.is_some();
+            let live = |resp: &egui::Response| resp.clicked() && (reveal > 0.35 || resp.has_focus());
+
+            let mut cui = sui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(pos2(cx, cy), vec2(r.width(), 44.0))));
+            cui.multiply_opacity(reveal);
+
+            let ctl_btn = |ui: &mut Ui, c: Pos2, side: f32, key: &str, name: &str| -> egui::Response {
+                let b = Rect::from_center_size(c, Vec2::splat(side));
+                let resp = named(ui.interact(b, btn_id(key), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+                if h > 0.0 {
+                    ui.painter().circle_filled(c, side / 2.0, Color32::WHITE.gamma_multiply(0.14 * h));
+                }
+                if resp.has_focus() {
+                    ui.painter().circle_stroke(c, side / 2.0 - 1.0, egui::Stroke::new(1.5, Color32::WHITE));
+                }
+                resp
+            };
+
+            // Like
+            if let Some(t) = &track {
+                let t = app.playing_track().cloned().unwrap_or_else(|| t.clone());
+                let liked = app.heard_liked();
+                let lpos = pos2(cx - 2.0 * gap, cy);
+                let name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") };
+                let lresp = ctl_btn(&mut cui, lpos, 32.0, "like", name);
+                let gesture = super::ratings::like_gesture(&cui, &lresp, (), liked, None);
+                let lh = theme::anim_bool(&ctx, lresp.id.with("lh"), lresp.hovered(), 0.15);
+                let pop = theme::anim_bool(&ctx, ("liked", &t.id), liked, 0.3);
+                let size = 16.0 * (1.0 + 0.22 * (pop * std::f32::consts::PI).sin());
+                let outline = theme::lerp_color(theme::with_alpha(Color32::WHITE, 0.72 + 0.28 * lh), theme::RED, pop);
+                super::ratings::unlike_heart(&cui, lpos, size, pop, outline, theme::RED, gesture.progress);
+                if gesture.hint {
+                    super::ratings::unlike_hint(&cui, &lresp);
+                }
+                if gesture.activate && (reveal > 0.35 || lresp.has_focus()) && let Some(action) = app.heard_like_action(!liked) {
+                    app.actions.push(action);
+                }
+            }
+
+            // Previous
+            let ppos = pos2(cx - gap, cy);
+            let prev = ctl_btn(&mut cui, ppos, 34.0, "prev", crate::tr!("ui-previous"));
+            icon_at(&cui, ppos, icon::SKIP_BACK, 18.0, theme::with_alpha(Color32::WHITE, if enabled { 0.9 } else { 0.35 }));
+            if live(&prev) && enabled {
+                app.prev();
+            }
+
+            // Play / Pause disc
+            let pr = Rect::from_center_size(pos2(cx, cy), Vec2::splat(36.0));
+            let play = named(
+                cui.interact(pr, btn_id("play"), Sense::click()),
+                if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") },
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let ph = theme::anim_bool(&ctx, play.id.with("h"), play.hovered(), 0.14);
+            let scale = if play.is_pointer_button_down_on() { 0.92 } else { 1.0 + 0.05 * ph };
+            cui.painter().circle_filled(pr.center(), 18.0 * scale, Color32::WHITE);
+            play_glyph(app, &cui, pr.center(), 1.0, Color32::from_gray(16), now);
+            if play.has_focus() {
+                cui.painter().circle_stroke(pr.center(), 19.0, egui::Stroke::new(1.5, Color32::WHITE));
+            }
+            if live(&play) && enabled {
+                app.toggle();
+            }
+
+            // Next
+            let npos = pos2(cx + gap, cy);
+            let next = ctl_btn(&mut cui, npos, 34.0, "next", crate::tr!("ui-next"));
+            icon_at(&cui, npos, icon::SKIP_FORWARD, 18.0, theme::with_alpha(Color32::WHITE, if enabled { 0.9 } else { 0.35 }));
+            if live(&next) && enabled {
+                app.next();
+            }
+
+            // Volume (click mute / scroll wheel adjust)
+            let vol = app.audio.volume();
+            let vpos = pos2(cx + 2.0 * gap, cy);
+            let pct = crate::tr!("player-volume-level", percent = (vol * 100.0).round());
+            let vresp = ctl_btn(&mut cui, vpos, 32.0, "vol", &pct);
+            let vglyph = if vol == 0.0 { icon::VOLUME_X } else if vol < 0.5 { icon::VOLUME_1 } else { icon::VOLUME_2 };
+            icon_at(&cui, vpos, vglyph, 16.5, theme::with_alpha(Color32::WHITE, 0.85));
+            if vresp.hovered() {
+                let scroll = super::autoscroll::wheel_y(&cui);
+                if scroll != 0.0 {
+                    app.audio.set_volume((vol + scroll * app.volume_per_px()).clamp(0.0, 1.0));
+                }
+            }
+            if live(&vresp) {
+                toggle_mute(app, &cui);
+            }
+        }
+    }
+
+    // --------------------------------------------------- Flipped full karaoke lyrics view
+    if lyrics_t > 0.001 && let Some(t) = &track {
+        let rise = 16.0 * (1.0 - lyrics_t);
+        let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(r.translate(vec2(0.0, rise))));
+        lui.set_clip_rect(r.intersect(ui.clip_rect()));
+        lui.multiply_opacity(lyrics_t);
+
+        // Compact header: Back-to-Canvas button + track title/artist.
+        let top_h = 44.0;
+        let back_c = pos2(r.left() + pad + 14.0, r.top() + rise + 22.0);
+        let back_r = Rect::from_center_size(back_c, Vec2::splat(28.0));
+        let back = named(lui.interact(back_r, btn_id("back"), Sense::click()), crate::tr!("player-back-to-canvas"))
+            .on_hover_text(crate::tr!("player-back-to-canvas"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let bh = theme::anim_bool(&ctx, back.id.with("h"), back.hovered(), 0.12);
+        lui.painter().circle_filled(back_c, 14.0, Color32::WHITE.gamma_multiply(0.14 + 0.12 * bh));
+        icon_at(&lui, back_c, icon::CHEVRON_LEFT, 16.0, Color32::WHITE);
+        if back.has_focus() {
+            lui.painter().circle_stroke(back_c, 14.0, egui::Stroke::new(1.5, Color32::WHITE));
+        }
+        if back.clicked() {
+            app.mini.stage_lyrics = false;
+        }
+
+        let top_btn_count = if own_close_button() { 3.0 } else { 2.0 };
+        let reserve_r = (top_btn_count * 28.0 + 18.0) * reveal;
+        let info_x = back_r.right() + 8.0;
+        let info_w = (r.right() - pad - reserve_r - info_x).max(40.0);
+        text_at(&lui, pos2(info_x, r.top() + rise + 8.0), &t.title, theme::semibold(13.0), Color32::WHITE, info_w);
+        text_at(&lui, pos2(info_x, r.top() + rise + 24.0), &t.artist_line(), theme::regular(11.5), theme::with_alpha(Color32::WHITE, 0.65), info_w);
+
+        let body_rect = Rect::from_min_max(
+            pos2(r.left() + pad * 0.75, r.top() + rise + top_h + 2.0),
+            pos2(r.right() - pad * 0.75, r.bottom() - 10.0),
+        );
+        let mut body_ui = lui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+        body_ui.set_clip_rect(body_rect.intersect(r).intersect(ui.clip_rect()));
+        let lyric_px = (r.width() * 0.068).clamp(15.0, 21.0);
+        super::nowplaying::lyrics_panel_sized(app, &mut body_ui, body_rect, now, true, Some(lyric_px));
+    }
+
+    // --------------------------------------------------- Hover-reveal top window controls
+    if reveal > 0.001 {
+        let count = if own_close_button() { 3.0 } else { 2.0 };
+        let pill_w = count * 28.0 + 8.0;
+        let pill_r = Rect::from_min_size(pos2(r.right() - 8.0 - pill_w, r.top() + 8.0), vec2(pill_w, 28.0));
+        ui.painter().rect_filled(pill_r, 14.0, Color32::from_black_alpha((128.0 * reveal) as u8));
+        ui.painter().rect_stroke(pill_r, 14.0, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.12 * reveal)), egui::StrokeKind::Inside);
+
+        let mut x = pill_r.right() - 18.0;
+        let cy = pill_r.center().y;
+        let mut corner = |ui: &mut Ui, glyph: char, key: &str, name: &str, close: bool, on: bool| -> bool {
+            let b = Rect::from_center_size(pos2(x, cy), Vec2::splat(26.0));
+            x -= 28.0;
+            let resp = named(ui.interact(b, btn_id(key), Sense::click()), name)
+                .on_hover_text(name)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+            if h > 0.0 {
+                let fill = if close { Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { Color32::WHITE.gamma_multiply(0.18) };
+                ui.painter().circle_filled(b.center(), 12.0, fill.gamma_multiply(h * reveal));
+            }
+            let base_alpha = if on || close { 0.96 } else { 0.78 };
+            icon_at(ui, b.center(), glyph, 13.5, Color32::WHITE.gamma_multiply((base_alpha + (1.0 - base_alpha) * h) * reveal));
+            if resp.has_focus() {
+                ui.painter().circle_stroke(b.center(), 12.0, egui::Stroke::new(1.5, Color32::WHITE));
+            }
+            resp.clicked() && (reveal > 0.4 || resp.has_focus())
+        };
+        if own_close_button() && corner(ui, icon::X, "close", crate::tr!("ui-close"), true, false) {
+            close_window(app, &ctx);
+        }
+        if corner(ui, icon::MAXIMIZE_2, "full", &crate::tr!("player-with-shortcut", action = crate::tr!("player-full-window"), key = "Ctrl+M"), false, false) {
+            app.actions.push(Action::Mini(false));
+        }
+        let pinned = app.mini.pinned;
+        if corner(ui, if pinned { icon::PIN } else { icon::PIN_OFF }, "pin", if pinned { crate::tr!("ui-unpin-window") } else { crate::tr!("settings-keep-on-top") }, false, pinned) {
+            app.mini.set_pinned(&ctx, !pinned);
+        }
+    }
+
+    // Ultra-thin bottom edge seek hairline (thickens & becomes click/drag seekable on hover).
+    stage_seek_line(app, ui, r, track.as_ref(), reveal);
+}
+
+/// Hairline seek bar flush along the bottom edge of the Canvas Stage mini card: ultra-thin
+/// at rest, thicker and interactive with a floating timestamp tooltip on hover.
+fn stage_seek_line(app: &mut App, ui: &mut Ui, r: Rect, track: Option<&crate::model::Track>, reveal: f32) {
+    let status = app.audio.status.clone();
+    let total = song_length(app, track);
+    let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
+    let hit = Rect::from_min_max(pos2(r.left(), r.bottom() - 12.0), r.max);
+    let resp = ui.interact(hit, ui.scope_id().with("stage-mini-seek"), Sense::click_and_drag());
+    let resp = if total > 0.0 { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    resp.widget_info(|| egui::WidgetInfo::slider(total > 0.0, pos as f64, crate::tr!("ui-seek")));
+    app.seek_wheel.hover(&resp);
+    let h = theme::anim_bool(ui.ctx(), "stage-mini-seek-h", total > 0.0 && (resp.hovered() || resp.dragged()), 0.15);
+    let thick = 2.5 + 1.0 * reveal + 2.0 * h;
+    let line = Rect::from_min_max(pos2(r.left(), r.bottom() - thick), r.max);
+    ui.painter().rect_filled(line, 0.0, theme::with_alpha(Color32::WHITE, 0.18 + 0.08 * reveal));
+    let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
+    let fill_col = theme::lerp_color(theme::with_alpha(Color32::WHITE, 0.84), app.accent_color(), h);
+    ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac, thick)), 0.0, fill_col);
+    super::ab_loop::paint_loop(app, ui, line, total, pos, 0.0, Color32::WHITE);
+    super::automix_card::paint_seek_zone(app, ui, line, total, 0.0);
+    super::ab_loop::loop_menu(app, ui, &resp, line, total, pos);
+    let at = |p: Pos2| ((p.x - r.left()) / r.width()).clamp(0.0, 1.0) * total;
+    if h > 0.0
+        && let Some(p) = resp.hover_pos().or(resp.interact_pointer_pos())
+    {
+        let txt = super::fmt_running(at(p), total, app.time_left);
+        let g = widgets::time_galley(ui, &txt, theme::semibold(11.0), Color32::WHITE);
+        let half = g.size().x / 2.0 + 6.0;
+        let x = p.x.clamp(r.left() + half + 2.0, r.right() - half - 2.0);
+        let bg = Rect::from_center_size(pos2(x, line.top() - 13.0), g.size() + vec2(12.0, 5.0));
+        ui.painter().rect_filled(bg, theme::menu_radius() as f32, Color32::from_black_alpha((200.0 * h) as u8));
+        ui.painter().galley(bg.min + vec2(6.0, 2.5), g, Color32::WHITE.gamma_multiply(h));
+    }
+    if total > 0.0
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            app.seek_drag = Some(at(p));
+        }
+        if resp.drag_stopped_by(egui::PointerButton::Primary) || resp.clicked() {
+            app.seek_drag = None;
+            app.actions.push(Action::Seek(at(p)));
+        }
+    }
+}
+
 fn own_close_button() -> bool {
     cfg!(target_os = "macos") || titlebar::custom()
 }
@@ -2936,5 +3438,19 @@ mod tests {
         save_pill(&dir, false).unwrap();
         assert!(!pill_saved(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canvas_stage_mini_card_bounds_and_place_persist_separately() {
+        let too_big = Place { x: 100.0, y: 200.0, w: 900.0, h: 1200.0, scale: 1.0, zoom: 1.0 };
+        assert_eq!(clamp_stage_size(too_big), Place { w: STAGE_MAX.x, h: STAGE_MAX.y, ..too_big });
+        let too_small = Place { w: 50.0, h: 50.0, ..too_big };
+        assert_eq!(clamp_stage_size(too_small), Place { w: STAGE_MIN.x, h: STAGE_MIN.y, ..too_big });
+        let normal = Place { x: 320.0, y: 140.0, w: STAGE_SIZE.x, h: STAGE_SIZE.y, scale: 1.25, zoom: 1.0 };
+        assert_eq!(clamp_stage_size(normal), normal);
+        let m = Mini::load(|k| (k == STAGE_KEY).then(|| serde_json::to_string(&normal).unwrap()));
+        assert_eq!(m.stage_place, Some(normal));
+        assert_eq!(m.place, None);
+        assert!(!m.stage_lyrics);
     }
 }

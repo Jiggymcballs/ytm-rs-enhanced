@@ -126,7 +126,10 @@ pub enum Req {
     /// A song's music video, for Now playing's Song/Video switch.
     MusicVideo(Track),
     /// The animated cover standing in for a song's cover, if it has one.
-    Canvas(Track),
+    Canvas { track: Track, source: crate::canvas::Source },
+    /// Pre-cache the upcoming track's animated cover (Spotify Canvas / Apple Music) ahead of time
+    /// so transitions blend Canvas -> Canvas without flashing the static album cover.
+    PrefetchCanvas { track: Track, source: crate::canvas::Source },
     /// Resolve and download a track ahead of time so skipping to it is instant.
     Prefetch { video_id: String, song_of: Option<Track> },
     /// Open and queue the next track's decoder ahead of the current song's end for gapless playback.
@@ -209,7 +212,7 @@ impl Req {
             Req::Play { .. } => crate::tr!("settings-playback"),
             Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } => crate::tr!("settings-playback"),
             Req::VideoStream { .. } | Req::MusicVideo(_) => crate::tr!("ui-video"),
-            Req::Canvas(_) => crate::tr!("settings-animated-covers"),
+            Req::Canvas { .. } | Req::PrefetchCanvas { .. } => crate::tr!("settings-animated-covers"),
             Req::Like { .. } | Req::LikeMany { .. } | Req::UnlikeBoth { .. } => crate::tr!("ui-like"),
             Req::Dislike { .. } => crate::tr!("ui-dislike-song"),
             Req::RemoveRating { .. } => crate::tr!("backend-rating"),
@@ -237,7 +240,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::PrefetchCanvas { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
     }
 }
 
@@ -528,8 +531,10 @@ pub enum Resp {
     SearchMore { query: String, scope: ytm::Scope, section: SearchSection, token: String, tracks: Vec<Track>, continuation: Option<String> },
     /// `None`: this video can't be shown; the picture stays.
     VideoStream { video_id: String, max_height: u32, stream: Option<innertube::VideoStream> },
-    /// `clip`: the HLS playlist of the song's animated cover; `None`: it has none.
-    Canvas { video_id: String, clip: Option<String> },
+    /// `clip`: the song's animated cover (Spotify Canvas or Apple Music); `None`: it has none.
+    Canvas { video_id: String, source: crate::canvas::Source, clip: Option<crate::canvas::Found> },
+    /// Pre-cached animated cover for the upcoming track.
+    PrefetchedCanvas { video_id: String, source: crate::canvas::Source, clip: Option<crate::canvas::Found> },
     Suggest { query: String, round: u64, terms: Vec<ytm::Suggestion>, hits: Vec<Card> },
     /// An album or playlist; `more`: the rest of its songs follow in `CollectionMore`.
     Collection { load: u64, c: Collection, more: bool },
@@ -1224,6 +1229,10 @@ pub struct Backend {
     songs: Arc<std::sync::Mutex<std::collections::HashMap<String, SongCell>>>,
     /// Albums and playlists being downloaded.
     batch: Arc<std::sync::Mutex<DownloadQueue>>,
+    /// In-flight animated cover lookup, aborted on track skip so stale requests don't pile up.
+    canvas_task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
+    /// In-flight upcoming track Canvas pre-cache lookup (separate from current track's lookup).
+    canvas_prefetch_task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
     new_playlists: Arc<NewPlaylists>,
 }
 
@@ -1252,7 +1261,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), canvas_task: Default::default(), canvas_prefetch_task: Default::default(), new_playlists: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1426,6 +1435,8 @@ impl Backend {
             Req::Subscribe { channel_id, on } => Some((channel_id.clone(), *on)),
             _ => None,
         };
+        let is_canvas = matches!(req, Req::Canvas { .. });
+        let is_canvas_prefetch = matches!(req, Req::PrefetchCanvas { .. });
         let this = self.clone();
         let t0 = std::time::Instant::now();
         let epoch = self.api.epoch();
@@ -1434,6 +1445,16 @@ impl Backend {
             log::debug!("{what}: done in {:?}", t0.elapsed());
             r
         });
+        if is_canvas
+            && let Some(prev) = self.canvas_task.lock().unwrap().replace(task.abort_handle())
+        {
+            prev.abort();
+        }
+        if is_canvas_prefetch
+            && let Some(prev) = self.canvas_prefetch_task.lock().unwrap().replace(task.abort_handle())
+        {
+            prev.abort();
+        }
         let this = self.clone();
         self.rt.spawn(async move {
             // A panic in a handler (or a library it calls) fails just this request,
@@ -1815,7 +1836,18 @@ impl Backend {
                     Resp::VideoStream { video_id, max_height, stream: found.ok() }
                 }
                 Req::MusicVideo(song) => Resp::MusicVideo { video: self.music_video(&song).await?, song: song.id },
-                Req::Canvas(track) => Resp::Canvas { clip: crate::canvas::find(&self.http(), &self.data_dir, &track).await, video_id: track.id },
+                Req::Canvas { track, source } => {
+                    // Brief debounce so rapid track skips abort before issuing network lookups.
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    let clip = crate::canvas::resolve(&self.http(), &self.data_dir, &track, source).await;
+                    Resp::Canvas { video_id: track.id, source, clip }
+                }
+                Req::PrefetchCanvas { track, source } => {
+                    // Slight delay so current track lookups finish first and rapid queue edits coalesce.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    let clip = crate::canvas::resolve(&self.http(), &self.data_dir, &track, source).await;
+                    Resp::PrefetchedCanvas { video_id: track.id, source, clip }
+                }
                 Req::Prefetch { video_id, song_of } => {
                     self.prefetch(video_id, song_of).await?;
                     return Ok(None);
@@ -3432,6 +3464,13 @@ impl Backend {
 
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
+    }
+
+    /// Clones `(current_stream, prefetched_next_stream)` for background AutoMix AI analysis.
+    pub fn automix_streams(&self) -> [Option<(String, Arc<crate::stream::Shared>)>; 2] {
+        let cur = self.current.lock().unwrap().clone();
+        let next = self.prefetched.lock().unwrap().clone();
+        [cur, next]
     }
 
     pub fn set_high_quality(&self, on: bool) {

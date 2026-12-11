@@ -742,6 +742,9 @@ pub enum Layout {
     CoverHero,
     /// A small cover in the bottom corner with the title beside it, lyrics above.
     Corner,
+    /// Full-height animated Canvas stage with a bottom single-line lyrics bar and focused
+    /// lyrics over the blurred video.
+    CanvasStage,
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Deserialize)]
@@ -2187,5 +2190,13 @@ mod tests {
         let l = derived_light(Color32::from_rgb(0, 0, 0));
         assert!(l.r() >= 243 && l.g() >= 243 && l.b() >= 243);
         assert_eq!(hex("#ff0000"), Some(Color32::from_rgb(255, 0, 0)));
+    }
+
+    #[test]
+    fn canvas_stage_preset_uses_canvas_stage_layout() {
+        let p = get("canvas-stage");
+        assert_eq!(p.id, "canvas-stage");
+        assert!(p.cover.layout == Layout::CanvasStage);
+        assert_eq!(p.source, "ytm-rs");
     }
 }

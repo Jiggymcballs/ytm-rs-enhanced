@@ -316,6 +316,7 @@ impl Transfer {
 
     /// Sign the Spotify side in or out; `None` signs out.
     pub fn set_cookie(self: &Arc<Self>, sp_dc: Option<String>, rt: &crate::backend::Backend) {
+        crate::spotify_canvas::invalidate_session();
         match sp_dc {
             Some(c) => {
                 if let Err(e) = crate::vault::set(VAULT, &self.data_dir, c.as_bytes()) {
@@ -341,6 +342,11 @@ impl Transfer {
 
     fn cookie(&self) -> Option<String> {
         crate::vault::get(VAULT, &self.data_dir).and_then(|b| String::from_utf8(b).ok())
+    }
+
+    /// Whether a Spotify sign-in (`sp_dc`) is currently active or being verified.
+    pub fn has_spotify_session(&self) -> bool {
+        matches!(*self.account.lock().unwrap(), Account::SignedIn { .. } | Account::Unknown | Account::Loading)
     }
 
     /// Read the signed-in Spotify account and its playlists.

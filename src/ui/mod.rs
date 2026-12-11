@@ -7,8 +7,10 @@ mod ab_loop;
 mod account;
 mod actions;
 mod arrive;
+mod automix_card;
 mod autoscroll;
 mod bar_swipe;
+mod bleed;
 mod collections;
 mod colorpick;
 mod comments;
@@ -739,10 +741,15 @@ pub struct App {
     /// The glow around a video, from its colours.
     ambient_light: bool,
     glow: Option<nowplaying::Glow>,
-    /// Animated covers in Now playing, where Apple Music has one for the song.
+    /// Animated covers in Now playing (Spotify Canvas and/or Apple Music).
     animated_covers: bool,
+    /// Which animated cover service is prioritized and whether fallback is enabled.
+    animated_covers_source: crate::canvas::Source,
     /// The song's animated cover: looked up, then playing.
     cover_clip: Option<nowplaying::CoverClip>,
+    /// Pre-cached (and just-in-time pre-warmed) Canvas for the upcoming track so Canvas-to-Canvas
+    /// transitions blend cleanly without flashing the static album cover in between.
+    next_cover_clip: Option<nowplaying::CoverClip>,
     /// The colours of the animated cover's first frame (and its song's): the accent and
     /// background while it's on screen.
     clip_art: Option<(String, crate::art::Art)>,
@@ -846,6 +853,18 @@ pub struct App {
     /// Play consecutive songs without a pause between them (Settings › Playback).
     gapless: bool,
     /// Crossfade between songs, and over how many seconds.
+    automix: bool,
+    /// Also blend with AutoMix when skipping ahead manually (off by default).
+    automix_skips: bool,
+    automix_perf: crate::audio::automix_models::AutomixPerf,
+    /// `(generation, cur_id, analyzed_next_id, used_neural)` last analyzed by background AutoMix AI.
+    automix_analyzed: Option<(u64, String, Option<String>, bool)>,
+    automix_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the most recent track switch was an AutoMix blend (gates cover/Canvas bleed
+    /// so manual skips and non-AutoMix playback switch cleanly without bleeding covers).
+    last_change_automix: bool,
+    art_transition: bool,
+    mini_art_transition: bool,
     crossfade: bool,
     crossfade_secs: u32,
     crossfade_style: crate::audio::CrossfadeStyle,
@@ -944,6 +963,11 @@ pub struct App {
     full_rate_frame: bool,
     lyric_prefs: lyric_prefs::Prefs,
     lyric_view: karaoke::View,
+    /// Single-line karaoke view for `Layout::CanvasStage`'s bottom lyrics bar.
+    stage_lyric_view: karaoke::View,
+    /// Animated extra vertical height (px) for the Canvas Stage lyrics bar when a
+    /// background vocal row pops up underneath the active line.
+    stage_lyric_extra: f32,
     lyric_clock: lyric_prefs::Clock,
     /// Rotation of a "record" cover (radians); advances only while playing.
     record_angle: f64,
@@ -1296,8 +1320,10 @@ impl App {
             video_content_at: 0.0,
             ambient_light: get("ambient_light").is_none_or(|v| v == "1"),
             glow: None,
-            animated_covers: std::env::var_os("YTM_CANVAS").is_some() || get("animated_covers").is_some_and(|v| v == "1"),
+            animated_covers: std::env::var_os("YTM_CANVAS").is_some() || std::env::var_os("YTM_SPOTIFY_CANVAS").is_some() || get("animated_covers").is_some_and(|v| v == "1"),
+            animated_covers_source: get("animated_covers_source").map(|s| crate::canvas::Source::parse(&s)).unwrap_or_default(),
             cover_clip: None,
+            next_cover_clip: None,
             clip_art: None,
             hide_search_videos: get("hide_search_videos").is_some_and(|v| v == "1"),
             hide_explicit,
@@ -1408,6 +1434,14 @@ impl App {
             time_left: get("time_left").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             gapless: get("gapless").is_none_or(|v| v == "1"),
+            automix: get("automix").is_some_and(|v| v == "1"),
+            automix_skips: get("automix_skips").is_some_and(|v| v == "1"),
+            automix_perf: get("automix_perf").as_deref().map(crate::audio::automix_models::AutomixPerf::from_key).unwrap_or_default(),
+            automix_analyzed: None,
+            automix_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            last_change_automix: false,
+            art_transition: get("art_transition").is_none_or(|v| v == "1"),
+            mini_art_transition: get("mini_art_transition").is_none_or(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
             handoff: false,
             sleep: None,
@@ -1475,6 +1509,8 @@ impl App {
                 p
             },
             lyric_view: Default::default(),
+            stage_lyric_view: Default::default(),
+            stage_lyric_extra: 0.0,
             lyric_clock: Default::default(),
             record_angle: 0.0,
             logged_in,
@@ -1602,11 +1638,12 @@ impl App {
             app.queue_open = true;
         }
         jam::dev_hooks(&mut app);
+        crate::audio::automix_models::init(app.backend.data_dir());
+        app.audio.set_automix_perf(app.automix_perf);
         app.audio.set_normalize(app.normalize);
         app.set_gapless();
         app.audio.set_spectrum(app.visualizer);
         app.set_crossfade();
-        app.audio.set_crossfade_style(app.crossfade_style);
         app.audio.set_pause_fade(app.pause_fade);
         app.audio.set_skip_silence(app.skip_silence);
         app.set_eq();
@@ -1946,7 +1983,7 @@ impl App {
         let id = self.current_id()?;
         self.cover_clip
             .as_ref()
-            .filter(|c| c.id == id && c.showing())
+            .filter(|c| c.id == id && c.uses_clip_colours())
             .and(self.clip_art.as_ref())
             .filter(|(clip, _)| clip == id)
             .map(|(_, art)| art)
@@ -1967,6 +2004,9 @@ impl App {
     /// The animated cover stops (Now playing closed, the window hidden): the colours go
     /// back to the still cover's if they were its.
     fn drop_cover_clip(&mut self, now: f64) {
+        if let Some(next) = &mut self.next_cover_clip {
+            next.release_decoder();
+        }
         if self.cover_clip.take().is_some_and(|c| c.showing() && self.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id)) {
             self.show_cover_colours(now);
         }
@@ -2119,6 +2159,7 @@ impl eframe::App for App {
         theme::set_anim_speed(ctx, self.anim_speed);
         theme::set_rubber_band(ctx, self.rubber_band);
         self.lyric_view.release_hidden(ctx.cumulative_pass_nr());
+        self.stage_lyric_view.release_hidden(ctx.cumulative_pass_nr());
         let now = ctx.input(|i| i.time);
         let focused = ctx.input(|i| i.focused);
         let lost_focus = self.was_focused && !focused;
@@ -2281,7 +2322,8 @@ impl eframe::App for App {
         self.sync_title(ctx);
         self.window_hidden = self.in_tray || ctx.input(|i| i.viewport().minimized == Some(true));
         // Nothing takes a video's frames now, while its decoder would go on working in bursts.
-        if self.window_hidden || self.mini.busy() {
+        // Canvas Stage's mini player keeps its animated Canvas clip playing live.
+        if self.window_hidden || (self.mini.busy() && !mini::stage_active()) {
             self.drop_cover_clip(now);
         }
         // Picture in picture goes on with the video, on the way there and back included.
@@ -2296,6 +2338,8 @@ impl eframe::App for App {
         self.sync_song_notification(ctx);
         self.sync_scrobbles();
         self.sync_server_queue(refocused, now);
+        self.tick_automix_ai();
+        self.tick_prefetch_canvas();
         self.tick_updates(ctx, now);
         let np = widgets::NowPlaying {
             song: self.playing_song(),
@@ -2441,6 +2485,16 @@ impl eframe::App for App {
             titlebar::resize_edges(&ctx);
             shell::toast(self, &ctx, now);
             self.mini.fade_in(&ctx, now, Color32::BLACK);
+            dev_screenshot(&ctx, now);
+            self.autoscroll.after_frame(&ctx);
+            return;
+        }
+        if layout == mini::Layout::Mini && mini::stage_active() {
+            mini::canvas_stage(self, ui, now);
+            // Freely resizable portrait card: every edge and corner.
+            titlebar::resize_edges(&ctx);
+            shell::toast(self, &ctx, now);
+            self.mini.fade_in(&ctx, now, Color32::from_rgb(10, 10, 14));
             dev_screenshot(&ctx, now);
             self.autoscroll.after_frame(&ctx);
             return;
@@ -2805,6 +2859,7 @@ impl eframe::App for App {
         storage.set_string("video_fill", b(self.video_fill));
         storage.set_string("ambient_light", b(self.ambient_light));
         storage.set_string("animated_covers", b(self.animated_covers));
+        storage.set_string("animated_covers_source", self.animated_covers_source.as_str().to_owned());
         storage.set_string("hide_search_videos", b(self.hide_search_videos));
         storage.set_string("hide_explicit", b(self.hide_explicit));
         self.rating_settings.save(storage);
@@ -2902,6 +2957,11 @@ impl eframe::App for App {
         storage.set_string("kept_cleanup", b(crate::downloads::cleanup()));
         storage.set_string("kept_downloaded", serde_json::to_string(&self.kept_downloaded).unwrap_or_default());
         storage.set_string("gapless", b(self.gapless));
+        storage.set_string("automix", b(self.automix));
+        storage.set_string("automix_skips", b(self.automix_skips));
+        storage.set_string("automix_perf", self.automix_perf.key().to_owned());
+        storage.set_string("art_transition", b(self.art_transition));
+        storage.set_string("mini_art_transition", b(self.mini_art_transition));
         storage.set_string("crossfade", b(self.crossfade));
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
         storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());

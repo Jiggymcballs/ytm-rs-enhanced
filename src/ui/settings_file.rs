@@ -20,7 +20,7 @@ pub const KEYS: &[&str] = &[
     // Playback
     "autoplay", "smart_shuffle", "shuffle_unplayed_albums", "normalize", "log_volume", "volume_step", "pause_fade", "skip_silence",
     "pick_up_queue", "resume_on_open", "keep_screen_on", "high_quality", "backup_stream", "play_songs", "show_video", "video_quality",
-    "video_fill", "ambient_light", "animated_covers", "sponsorblock", "gapless", "crossfade", "crossfade_secs", "crossfade_style",
+    "video_fill", "ambient_light", "animated_covers", "animated_covers_source", "sponsorblock", "gapless", "automix", "automix_skips", "automix_perf", "art_transition", "mini_art_transition", "crossfade", "crossfade_secs", "crossfade_style",
     "crossfade_skips", "eq", "eq_gains", "eq_no_clip", "crossfeed", "mono", "balance", "tempo", "keep_pitch", "reverb_room",
     // Content
     "hide_search_videos", "hide_explicit", "podcasts", "comments", "restricted_mode", "content_language", "content_country",
@@ -54,7 +54,7 @@ const NUMBERS: &[&str] = &[
 ];
 /// The preferences saved as a word or a short line of text.
 const TEXT: &[&str] = &[
-    "normalize", "crossfade_style", "crossfeed", "reverb_room", "content_language", "content_country", "start_page", "download_lyrics",
+    "normalize", "crossfade_style", "crossfeed", "reverb_room", "animated_covers_source", "content_language", "content_country", "start_page", "download_lyrics",
     "download_format", "language", "appearance", "custom_accent", "theme", "font", "lyric_providers", "lyric_lang", "lyric_weight",
     "lyric_look", "update_channel",
 ];

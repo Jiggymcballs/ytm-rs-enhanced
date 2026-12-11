@@ -2015,6 +2015,16 @@ fn ttml_parts(node: roxmltree::Node, line_start: i32) -> (Vec<Part>, String, boo
     let mut timed = false;
     for u in node.children() {
         let bg = u.is_element() && attr(u, "role") == Some("x-bg");
+        let bg_span_time = if bg {
+            attr(u, "begin").map(|b| {
+                let start = ttml_time(b);
+                let end = attr(u, "end").map_or(start, ttml_time);
+                (start, (end - start).max(0))
+            })
+        } else {
+            None
+        };
+        let bg_has_child_spans = bg && u.children().any(|c| c.is_element() && c.tag_name().name() == "span");
         let group: Vec<roxmltree::Node> = if bg { u.children().collect() } else { vec![u] };
         for m in group {
             if m.is_text() {
@@ -2023,8 +2033,13 @@ fn ttml_parts(node: roxmltree::Node, line_start: i32) -> (Vec<Part>, String, boo
                     continue;
                 }
                 s.push_str(t);
-                let start = e.last().map_or(line_start, |p| p.start + p.dur);
-                e.push(Part { start, dur: 0, text: t.to_owned(), bg });
+                if let Some((b, d)) = bg_span_time.filter(|_| !bg_has_child_spans) {
+                    e.push(Part { start: b, dur: d, text: t.to_owned(), bg });
+                    timed = true;
+                } else {
+                    let start = e.last().map_or(line_start, |p| p.start + p.dur);
+                    e.push(Part { start, dur: 0, text: t.to_owned(), bg });
+                }
             } else if m.is_element() && m.tag_name().name() == "span" {
                 let p = span_text(m);
                 if p.is_empty() {
@@ -2569,6 +2584,15 @@ Two");
         assert_eq!(line_words(l), "こんに ちは (yeah)");
         let lyrics = Lyrics::new(Provider::UnisonRich, t.lines, None, vec![]).unwrap();
         assert_eq!(copy_text(&lyrics), "こんに ちは (yeah)\nLine two");
+        // A `<span ttm:role="x-bg" begin="..." end="...">` without nested word spans keeps its timing.
+        let bg_xml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body dur="10.0"><div>
+<p begin="1.0" end="4.0"><span begin="1.0" end="2.5">Main line</span><span ttm:role="x-bg" begin="2.6" end="3.8">(Keep up)</span></p>
+</div></body></tt>"#;
+        let bg_t = parse_ttml(bg_xml, 0);
+        assert!(bg_t.word_synced);
+        let bg_part = bg_t.lines[0].parts.iter().find(|p| p.bg).expect("bg part");
+        assert_eq!(bg_part.start, 2600);
+        assert_eq!(bg_part.dur, 1200);
     }
 
     #[test]

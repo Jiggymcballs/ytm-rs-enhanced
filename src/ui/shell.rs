@@ -2027,6 +2027,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         ui.painter().rect_filled(filled, progress_r, progress_color);
     }
     super::ab_loop::paint_loop(app, ui, line, total, pos, progress_r, theme::text());
+    super::automix_card::paint_seek_zone(app, ui, line, total, progress_r);
     if (h > 0.0 || always) && total > 0.0 {
         if progress_thumb {
             // It sticks out above the bar, over now playing (a higher layer than the bar), so
@@ -2579,6 +2580,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let lyrics_on = app.np_open && app.np_tab == NpTab::Lyrics && !app.no_lyrics();
     if fold < 3 && right_btn(ui, icon::MIC_VOCAL, crate::tr!("settings-lyrics"), lyrics_on).clicked() {
         app.toggle_lyrics();
+    }
+    if fold < 4 {
+        let am_btn = right_btn(ui, icon::SPARKLES, crate::tr!("player-automix-preview"), app.automix);
+        super::automix_card::popup(app, &am_btn);
     }
     // Where the music plays: network speakers' kind, its name saying which, lit only while
     // the music goes (or is on its way) to them. Not found yet, or let go of while nothing

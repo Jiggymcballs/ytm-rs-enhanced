@@ -89,6 +89,9 @@ plist = "1.10.4"
 realfft = "3.5"
 crc32fast = "1.5.2"
 uuid = { version = "1.27", features = ["v4"] }
+# Optional on-demand ONNX Runtime for AutoMix neural beat & vocal analysis (loaded dynamically
+# only when AutoMix is enabled, keeping baseline RAM and binary size untouched).
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 
 [target.'cfg(windows)'.dependencies]
 # Windows Credential Manager, for the Google and Spotify sign-ins.

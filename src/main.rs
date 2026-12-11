@@ -55,6 +55,7 @@ mod recognize;
 mod remote;
 mod shader;
 mod sponsorblock;
+mod spotify_canvas;
 mod stream;
 mod theme;
 mod transfer;

@@ -1,0 +1,27 @@
+{
+  "id": "canvas-stage",
+  "name": "Canvas Stage",
+  "creators": ["ytm-rs"],
+  "blurb": "Full-height Canvas stage with a live single-line lyrics bar at the bottom and focused lyrics over the blurred video.",
+  "source": "ytm-rs",
+  "accent": "cover",
+  "background": { "mode": "kawarp", "solid": "#09080c", "np_dim": 0.78, "scrim": 0.22 },
+  "lyrics": {
+    "rem": 16,
+    "opacity_transition": { "secs": 0.195 },
+    "blur_transition": { "secs": 0.35 }
+  },
+  "cover": { "layout": "canvas_stage", "radius": 14, "shadow": 0.55, "shadow_blur": 56 },
+  "now_playing": { "title_align": "left", "title_px": 26, "artist_px": 16, "header_autohide": true },
+  "chrome": { "player_bar": "floating", "bar_height": 84, "bar_radius": 20, "bar_margin": [14, 14] },
+  "app": {
+    "page_bg": "same",
+    "sidebar": "glass",
+    "bar_alpha": 0.52,
+    "card_radius": 10,
+    "thumb_radius": 6,
+    "panel_radius": 14,
+    "search_radius": 21,
+    "text_dim": "#b8b3c2"
+  }
+}

@@ -17,10 +17,62 @@ use crate::model::Track;
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const DAY: u64 = 86_400;
 
+// ---------------------------------------------------------------------------- source priority
+
+/// Which service to ask for animated covers, and in what order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// Spotify Canvas first, falling back to Apple Music when unavailable or signed out.
+    #[default]
+    SpotifyFirst,
+    /// Apple Music first, falling back to Spotify Canvas when unavailable.
+    AppleFirst,
+    /// Spotify Canvas only.
+    SpotifyOnly,
+    /// Apple Music only.
+    AppleOnly,
+}
+
+impl Source {
+    pub const ALL: [Self; 4] = [Self::SpotifyFirst, Self::AppleFirst, Self::SpotifyOnly, Self::AppleOnly];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SpotifyFirst => "spotify_first",
+            Self::AppleFirst => "apple_first",
+            Self::SpotifyOnly => "spotify_only",
+            Self::AppleOnly => "apple_only",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "apple_first" => Self::AppleFirst,
+            "spotify_only" => Self::SpotifyOnly,
+            "apple_only" => Self::AppleOnly,
+            _ => Self::SpotifyFirst,
+        }
+    }
+
+    /// Whether this source may query Spotify Canvas.
+    pub fn uses_spotify(self) -> bool {
+        !matches!(self, Self::AppleOnly)
+    }
+}
+
+/// An animated cover clip found for a song, tagged with its origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Apple Music HLS fragmented-MP4 playlist URL (updates cover colors from first frame).
+    Apple(String),
+    /// Spotify Canvas progressive MP4 URL or local path (keeps album-art colors).
+    Spotify(String),
+}
+
 // ---------------------------------------------------------------------------- matching
 
 /// Letters and digits of every script, lowercase, without accents, single-spaced.
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     use unicode_normalization::char::is_combining_mark;
     let plain: String = s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
@@ -28,7 +80,7 @@ fn normalize(s: &str) -> String {
 }
 
 /// The artists credited in one line ("A, B & C feat. D").
-fn split_artists(line: &str) -> Vec<String> {
+pub(crate) fn split_artists(line: &str) -> Vec<String> {
     let mut s = format!(" {} ", line.to_lowercase());
     for sep in [",", "&", " × ", " x ", " feat. ", " feat ", " ft. ", " ft ", " featuring ", " with "] {
         s = s.replace(sep, "\u{1}");
@@ -37,7 +89,7 @@ fn split_artists(line: &str) -> Vec<String> {
 }
 
 /// The title without "(feat. …)", "[Live]", " - Remastered 2011" and the like.
-fn clean_title(title: &str) -> String {
+pub(crate) fn clean_title(title: &str) -> String {
     let title = title.split(" - ").next().unwrap_or(title);
     let mut out = String::new();
     let mut depth = 0;
@@ -55,13 +107,13 @@ fn clean_title(title: &str) -> String {
 
 /// The same song, give or take what [`clean_title`] leaves out. Not a prefix: "Love" isn't
 /// "Love Is Lonely".
-fn same_title(a: &str, b: &str) -> bool {
+pub(crate) fn same_title(a: &str, b: &str) -> bool {
     let (a, b) = (normalize(&clean_title(a)), normalize(&clean_title(b)));
     !a.is_empty() && a == b
 }
 
 /// Every artist asked for is credited on the hit. A wrong clip is worse than none.
-fn same_artists(wanted: &[String], credited: &str) -> bool {
+pub(crate) fn same_artists(wanted: &[String], credited: &str) -> bool {
     let credited = split_artists(credited);
     !wanted.is_empty() && wanted.iter().all(|w| credited.contains(w))
 }
@@ -85,7 +137,7 @@ fn clean_album(album: &str) -> String {
 
 /// The same album, in whichever edition. An animated cover from the right artist's other
 /// album would be the wrong cover.
-fn same_album(a: &str, b: &str) -> bool {
+pub(crate) fn same_album(a: &str, b: &str) -> bool {
     let (a, b) = (clean_album(a), clean_album(b));
     !a.is_empty() && a == b
 }
@@ -97,7 +149,7 @@ fn own_album(hit_album: &str, hit_title: &str, album: &str, title: &str) -> bool
     same_album(hit_album, album) || normalize(album) == normalize(title) && !title.is_empty() && normalize(hit_title) == normalize(title)
 }
 
-fn compilation(album: &str) -> bool {
+pub(crate) fn compilation(album: &str) -> bool {
     let a = album.to_lowercase();
     ["playlist", "essentials", "dj mix", "mixed", "apple music", "today's hits", "set list"].iter().any(|w| a.contains(w))
 }
@@ -287,6 +339,33 @@ pub async fn find(http: &reqwest::Client, data_dir: &Path, track: &Track) -> Opt
         }
     }
     clip.or_else(|| with_index(data_dir, |i| i.songs.get(&track.id).and_then(|e| e.clip.clone())))
+}
+
+/// Finds an animated cover for `track` honoring the listener's [`Source`] priority and fallback.
+pub async fn resolve(http: &reqwest::Client, data_dir: &Path, track: &Track, source: Source) -> Option<Found> {
+    if let Ok(src) = std::env::var("YTM_SPOTIFY_CANVAS")
+        && !src.trim().is_empty()
+    {
+        return Some(Found::Spotify(src.trim().to_owned()));
+    }
+    match source {
+        Source::SpotifyFirst => {
+            if let Some(url) = crate::spotify_canvas::find(data_dir, track).await {
+                Some(Found::Spotify(url))
+            } else {
+                find(http, data_dir, track).await.map(Found::Apple)
+            }
+        }
+        Source::AppleFirst => {
+            if let Some(url) = find(http, data_dir, track).await {
+                Some(Found::Apple(url))
+            } else {
+                crate::spotify_canvas::find(data_dir, track).await.map(Found::Spotify)
+            }
+        }
+        Source::SpotifyOnly => crate::spotify_canvas::find(data_dir, track).await.map(Found::Spotify),
+        Source::AppleOnly => find(http, data_dir, track).await.map(Found::Apple),
+    }
 }
 
 // ---------------------------------------------------------------------------- the clip
@@ -572,5 +651,17 @@ hi.m3u8
         assert_eq!(attr("AVERAGE-BANDWIDTH=2", "BANDWIDTH"), None);
         assert_eq!(album_id("https://music.apple.com/us/album/espresso/1739079974?i=1739079976").as_deref(), Some("1739079974"));
         assert_eq!(album_id("https://music.apple.com/us/song/espresso/1739079976"), None);
+    }
+
+    #[test]
+    fn source_keys_round_trip_and_flag_spotify_usage() {
+        for s in Source::ALL {
+            assert_eq!(Source::parse(s.as_str()), s);
+        }
+        assert_eq!(Source::parse("unknown"), Source::SpotifyFirst);
+        assert!(Source::SpotifyFirst.uses_spotify());
+        assert!(Source::AppleFirst.uses_spotify());
+        assert!(Source::SpotifyOnly.uses_spotify());
+        assert!(!Source::AppleOnly.uses_spotify());
     }
 }

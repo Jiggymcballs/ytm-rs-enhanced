@@ -241,11 +241,18 @@ impl Bits<'_> {
     }
 }
 
+/// The first `trak` in `moov` that holds an H.264 (`avcC`) video track.
+fn video_trak(moov: &[u8]) -> Option<&[u8]> {
+    boxes(moov).filter(|(kind, _)| *kind == b"trak").map(|(_, body)| body).find(|trak| {
+        find(trak, &["mdia", "minf", "stbl", "stsd"]).is_some_and(|stsd| stsd.windows(4).any(|w| w == b"avcC"))
+    })
+}
+
 fn parse_track(moov: &[u8]) -> Option<Track> {
-    let mdia = ["trak", "mdia"];
-    let mdhd = find(moov, &[mdia[0], mdia[1], "mdhd"])?;
+    let trak = video_trak(moov)?;
+    let mdhd = find(trak, &["mdia", "mdhd"])?;
     let timescale = if mdhd[0] == 1 { be32(mdhd, 20)? } else { be32(mdhd, 12)? };
-    let stsd = find(moov, &["trak", "mdia", "minf", "stbl", "stsd"])?;
+    let stsd = find(trak, &["mdia", "minf", "stbl", "stsd"])?;
     let at = stsd.windows(4).position(|w| w == b"avcC")? + 4;
     let c = stsd.get(at..)?;
     let nal_len = (*c.get(4)? & 3) as usize + 1;
@@ -268,8 +275,138 @@ fn parse_track(moov: &[u8]) -> Option<Track> {
     copy(pps, &mut o)?;
     let default_duration = find(moov, &["mvex", "trex"]).and_then(|t| be32(t, 12)).unwrap_or(0);
     // With B-frames the first frame shows late; the edit list takes that back out.
-    let start = find(moov, &["trak", "edts", "elst"]).and_then(|e| if e[0] == 1 { be64(e, 16).map(|v| v as i64) } else { be32(e, 12).map(|v| v as i32 as i64) }).filter(|v| *v > 0).unwrap_or(0);
+    let start = find(trak, &["edts", "elst"]).and_then(|e| if e[0] == 1 { be64(e, 16).map(|v| v as i64) } else { be32(e, 12).map(|v| v as i32 as i64) }).filter(|v| *v > 0).unwrap_or(0);
     Some(Track { params, nal_len, timescale, default_duration, start, colors })
+}
+
+/// Samples of a progressive (non-fragmented) MP4, read from its video track's `stbl`
+/// (`stsz`, `stco`/`co64`, `stsc`, `stts`, and optional `ctts`), in decode order.
+fn parse_mp4_samples(file: &[u8], moov: &[u8], track: &Track) -> Option<Vec<Sample>> {
+    let trak = video_trak(moov)?;
+    let stbl = find(trak, &["mdia", "minf", "stbl"])?;
+
+    // Sample sizes (`stsz`).
+    let stsz = find(stbl, &["stsz"])?;
+    let fixed_size = be32(stsz, 4)?;
+    let sample_count = be32(stsz, 8)? as usize;
+    if sample_count == 0 || sample_count > 100_000 {
+        return None;
+    }
+    let mut sizes = Vec::with_capacity(sample_count);
+    if fixed_size != 0 {
+        sizes.resize(sample_count, fixed_size as usize);
+    } else {
+        for i in 0..sample_count {
+            sizes.push(be32(stsz, 12 + i * 4)? as usize);
+        }
+    }
+
+    // Chunk offsets (`stco` 32-bit or `co64` 64-bit).
+    let chunk_offsets: Vec<usize> = if let Some(stco) = find(stbl, &["stco"]) {
+        let count = be32(stco, 4)? as usize;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            out.push(be32(stco, 8 + i * 4)? as usize);
+        }
+        out
+    } else {
+        let co64 = find(stbl, &["co64"])?;
+        let count = be32(co64, 4)? as usize;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            out.push(usize::try_from(be64(co64, 8 + i * 8)?).ok()?);
+        }
+        out
+    };
+    if chunk_offsets.is_empty() {
+        return None;
+    }
+
+    // Sample-to-chunk runs (`stsc`).
+    let stsc = find(stbl, &["stsc"])?;
+    let stsc_count = be32(stsc, 4)? as usize;
+    if stsc_count == 0 {
+        return None;
+    }
+    let mut runs = Vec::with_capacity(stsc_count);
+    for i in 0..stsc_count {
+        let base = 8 + i * 12;
+        runs.push((be32(stsc, base)? as usize, be32(stsc, base + 4)? as usize));
+    }
+
+    // Byte offset of every sample.
+    let mut offsets = Vec::with_capacity(sample_count);
+    let mut run_idx = 0usize;
+    'chunks: for (chunk_i, &chunk_off) in chunk_offsets.iter().enumerate() {
+        let chunk_num = chunk_i + 1; // ISO BMFF chunk indices are 1-based.
+        while run_idx + 1 < runs.len() && runs[run_idx + 1].0 <= chunk_num {
+            run_idx += 1;
+        }
+        let samples_in_chunk = runs[run_idx].1;
+        let mut at = chunk_off;
+        for _ in 0..samples_in_chunk {
+            let idx = offsets.len();
+            if idx >= sample_count {
+                break 'chunks;
+            }
+            let size = sizes[idx];
+            if at.checked_add(size).is_none_or(|end| end > file.len()) {
+                return None;
+            }
+            offsets.push(at);
+            at += size;
+        }
+    }
+    if offsets.len() != sample_count {
+        return None;
+    }
+
+    // Decoding timestamps (`stts`).
+    let stts = find(stbl, &["stts"])?;
+    let stts_count = be32(stts, 4)? as usize;
+    let mut dts = Vec::with_capacity(sample_count);
+    let mut time = 0i64;
+    for i in 0..stts_count {
+        let count = be32(stts, 8 + i * 8)? as usize;
+        let delta = i64::from(be32(stts, 12 + i * 8)?);
+        for _ in 0..count {
+            if dts.len() >= sample_count {
+                break;
+            }
+            dts.push(time);
+            time += delta;
+        }
+    }
+    if dts.len() < sample_count {
+        let last = dts.last().copied().unwrap_or(0);
+        dts.resize(sample_count, last);
+    }
+
+    // Optional composition time offsets (`ctts`, for B-frame reordering).
+    let mut cto = vec![0i64; sample_count];
+    if let Some(ctts) = find(stbl, &["ctts"]) {
+        let v1 = *ctts.first()? == 1;
+        let ctts_count = be32(ctts, 4)? as usize;
+        let mut idx = 0usize;
+        for i in 0..ctts_count {
+            let count = be32(ctts, 8 + i * 8)? as usize;
+            let raw = be32(ctts, 12 + i * 8)?;
+            let offset = if v1 { i64::from(raw as i32) } else { i64::from(raw) };
+            for _ in 0..count {
+                if idx >= sample_count {
+                    break;
+                }
+                cto[idx] = offset;
+                idx += 1;
+            }
+        }
+    }
+
+    let scale = track.timescale.max(1) as f64;
+    let samples = (0..sample_count)
+        .map(|i| Sample { at: offsets[i], size: sizes[i], pts: (dts[i] + cto[i] - track.start) as f64 / scale })
+        .collect();
+    Some(samples)
 }
 
 /// One piece of the file, from its index.
@@ -770,9 +907,9 @@ fn unresponsive(e: &anyhow::Error) -> bool {
 
 // ---------------------------------------------------------------------------- looping clips
 
-/// Frames of an animated cover kept ready: it needn't keep time with anything, and each is
-/// a few MB.
-const LOOP_READY: usize = 3;
+/// Frames of an animated cover kept ready: enough headroom across lap wrap-arounds while
+/// keeping memory small (~8 MB).
+const LOOP_READY: usize = 5;
 
 /// `yuv` at 1/`step` of its size, as [`to_image`] has its colours. Smaller in the
 /// conversion itself: it costs as much as decoding at full size, and the cover shows no
@@ -785,18 +922,122 @@ fn scaled_image(yuv: &openh264::decoder::DecodedYUV, step: usize, colors: Colors
     let (ys, us, vs) = yuv.strides();
     let (y, u, v) = (yuv.y(), yuv.u(), yuv.v());
     let mut pixels = Vec::with_capacity(ow * oh);
-    for oy in 0..oh {
-        let sy = oy * step;
-        let (row, below) = (&y[sy * ys..], &y[(sy + (step > 1) as usize) * ys..]);
-        let (ur, vr) = (&u[sy / 2 * us..], &v[sy / 2 * vs..]);
-        for ox in 0..ow {
-            let sx = ox * step;
-            let l = if step > 1 { (row[sx] as i32 + row[sx + 1] as i32 + below[sx] as i32 + below[sx + 1] as i32 + 2) >> 2 } else { row[sx] as i32 };
-            pixels.push(m.rgb(l, ur[sx / 2], vr[sx / 2]));
+    if step == 1 {
+        let pairs = ow / 2;
+        for row in 0..oh {
+            let yr = &y[row * ys..row * ys + ow];
+            let ur = &u[(row / 2) * us..(row / 2) * us + ow.div_ceil(2)];
+            let vr = &v[(row / 2) * vs..(row / 2) * vs + ow.div_ceil(2)];
+            for px in 0..pairs {
+                let u_off = ur[px] as i32 - 128;
+                let v_off = vr[px] as i32 - 128;
+                let rv = m.rv * v_off;
+                let g_uv = m.gu * u_off + m.gv * v_off;
+                let bu = m.bu * u_off;
+                let y0 = (yr[px * 2] as i32 - m.black) * m.y + 32768;
+                let y1 = (yr[px * 2 + 1] as i32 - m.black) * m.y + 32768;
+                pixels.push(egui::Color32::from_rgb(
+                    ((y0 + rv) >> 16).clamp(0, 255) as u8,
+                    ((y0 - g_uv) >> 16).clamp(0, 255) as u8,
+                    ((y0 + bu) >> 16).clamp(0, 255) as u8,
+                ));
+                pixels.push(egui::Color32::from_rgb(
+                    ((y1 + rv) >> 16).clamp(0, 255) as u8,
+                    ((y1 - g_uv) >> 16).clamp(0, 255) as u8,
+                    ((y1 + bu) >> 16).clamp(0, 255) as u8,
+                ));
+            }
+            if ow & 1 == 1 {
+                pixels.push(m.rgb(yr[ow - 1] as i32, ur[pairs], vr[pairs]));
+            }
+        }
+    } else {
+        for oy in 0..oh {
+            let sy = oy * step;
+            let row = &y[sy * ys..sy * ys + ow * step];
+            let below = &y[(sy + 1) * ys..(sy + 1) * ys + ow * step];
+            let ur = &u[sy / 2 * us..];
+            let vr = &v[sy / 2 * vs..];
+            for ox in 0..ow {
+                let sx = ox * step;
+                let l = (row[sx] as i32 + row[sx + 1] as i32 + below[sx] as i32 + below[sx + 1] as i32 + 2) >> 2;
+                pixels.push(m.rgb(l, ur[sx / 2], vr[sx / 2]));
+            }
         }
     }
     egui::ColorImage { size: [ow, oh], source_size: egui::vec2(ow as f32, oh as f32), pixels }
 }
+
+/// Fast downsampled, box-blurred copy of a Canvas frame for painting live blurred video
+/// behind focused lyrics with negligible CPU/GPU cost.
+pub fn blur_frame(frame: &egui::ColorImage) -> egui::ColorImage {
+    let [sw, sh] = frame.size;
+    if sw == 0 || sh == 0 || frame.pixels.is_empty() {
+        return egui::ColorImage::filled([2, 2], egui::Color32::BLACK);
+    }
+    let max_side = 112usize;
+    let (dw, dh) = if sw >= sh {
+        (max_side, ((sh * max_side) / sw).max(8))
+    } else {
+        (((sw * max_side) / sh).max(8), max_side)
+    };
+    let mut buf: Vec<[u32; 3]> = Vec::with_capacity(dw * dh);
+    for y in 0..dh {
+        let sy = (y * sh + sh / 2) / dh;
+        let row = sy.min(sh - 1) * sw;
+        for x in 0..dw {
+            let sx = ((x * sw + sw / 2) / dw).min(sw - 1);
+            let c = frame.pixels[row + sx];
+            buf.push([u32::from(c.r()), u32::from(c.g()), u32::from(c.b())]);
+        }
+    }
+    let mut tmp = vec![[0u32; 3]; dw * dh];
+    for _ in 0..2 {
+        // Horizontal 5-tap box blur.
+        for y in 0..dh {
+            let base = y * dw;
+            for x in 0..dw {
+                let mut s = [0u32; 3];
+                for dx in -2isize..=2 {
+                    let nx = (x as isize + dx).clamp(0, dw as isize - 1) as usize;
+                    let p = buf[base + nx];
+                    s[0] += p[0];
+                    s[1] += p[1];
+                    s[2] += p[2];
+                }
+                tmp[base + x] = [s[0] / 5, s[1] / 5, s[2] / 5];
+            }
+        }
+        // Vertical 5-tap box blur.
+        for y in 0..dh {
+            for x in 0..dw {
+                let mut s = [0u32; 3];
+                for dy in -2isize..=2 {
+                    let ny = (y as isize + dy).clamp(0, dh as isize - 1) as usize;
+                    let p = tmp[ny * dw + x];
+                    s[0] += p[0];
+                    s[1] += p[1];
+                    s[2] += p[2];
+                }
+                buf[y * dw + x] = [s[0] / 5, s[1] / 5, s[2] / 5];
+            }
+        }
+    }
+    let pixels = buf.into_iter().map(|p| egui::Color32::from_rgb(p[0] as u8, p[1] as u8, p[2] as u8)).collect();
+    egui::ColorImage { size: [dw, dh], source_size: egui::vec2(dw as f32, dh as f32), pixels }
+}
+
+/// Where a [`Loop`] fetches its H.264 clip from.
+#[derive(Clone, Debug)]
+pub enum LoopSource {
+    /// Apple Music's HLS fragmented-MP4 playlist URL.
+    AppleHls(String),
+    /// Spotify Canvas's progressive `.mp4` URL (or local file path), backed by the disk LRU cache.
+    SpotifyMp4 { source: String, data_dir: std::path::PathBuf },
+}
+
+/// Minimum gap between emitted looping-clip frames (~30 FPS cap).
+const LOOP_MIN_FRAME_GAP: f64 = 1.0 / 31.0;
 
 /// An animated cover: a clip looping on its own clock, which only runs while the music
 /// plays. Stops when dropped.
@@ -810,13 +1051,13 @@ pub struct Loop {
 
 impl Loop {
     /// `side`: the cover's size in px, which picks the rendition and the frames' size.
-    pub fn start(url: String, http: reqwest::Client, side: u32) -> Self {
+    pub fn start(source: LoopSource, http: reqwest::Client, side: u32) -> Self {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         std::thread::Builder::new()
             .name("cover clip".into())
             .spawn(move || {
-                if let Err(e) = run_loop(&url, &http, side.max(64), &s) {
+                if let Err(e) = run_loop(&source, &http, side.max(64), &s) {
                     log::warn!("animated cover: {e:#}");
                     s.failed.store(true, Ordering::Relaxed);
                 }
@@ -850,6 +1091,16 @@ impl Loop {
         self.shared.failed.load(Ordering::Relaxed)
     }
 
+    /// Time until the next buffered frame becomes due, so the UI schedules repaints right on
+    /// native clip cadence instead of jittering against a fixed timer.
+    pub fn next_frame_wait(&self) -> Duration {
+        let frames = self.shared.frames.lock().unwrap();
+        frames
+            .front()
+            .map(|f| Duration::from_secs_f64((f.pts - self.clock).clamp(0.004, 0.033)))
+            .unwrap_or(Duration::from_millis(16))
+    }
+
 }
 
 impl Drop for Loop {
@@ -878,17 +1129,37 @@ fn loop_times(pts: &[f64]) -> (Vec<f64>, f64) {
     (pts.iter().map(|p| p - first).collect(), last - first + step)
 }
 
-fn run_loop(url: &str, http: &reqwest::Client, side: u32, shared: &Shared) -> anyhow::Result<()> {
+type LoopSamples = Vec<(Vec<u8>, f64)>;
+
+fn load_loop_samples(source: &LoopSource, http: &reqwest::Client, side: u32) -> anyhow::Result<(Track, LoopSamples)> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let clip = rt.block_on(crate::canvas::load(http, url, side))?;
-    let track = parse_track(find(&clip.init, &["moov"]).ok_or_else(|| anyhow::anyhow!("no moov"))?).ok_or_else(|| anyhow::anyhow!("not H.264 in MP4"))?;
-    // Every frame of the clip, as the decoder takes it: a cover's clip is short, and this
-    // is a few MB at most.
-    let samples: Vec<(Vec<u8>, f64)> = clip
-        .segments
-        .iter()
-        .flat_map(|seg| parse_fragment(seg, &track).into_iter().filter_map(move |s| Some((annex_b(seg.get(s.at..s.at + s.size)?, track.nal_len), s.pts))))
-        .collect();
+    match source {
+        LoopSource::AppleHls(url) => {
+            let clip = rt.block_on(crate::canvas::load(http, url, side))?;
+            let track = parse_track(find(&clip.init, &["moov"]).ok_or_else(|| anyhow::anyhow!("no moov"))?).ok_or_else(|| anyhow::anyhow!("not H.264 in MP4"))?;
+            let samples = clip
+                .segments
+                .iter()
+                .flat_map(|seg| parse_fragment(seg, &track).into_iter().filter_map(move |s| Some((annex_b(seg.get(s.at..s.at + s.size)?, track.nal_len), s.pts))))
+                .collect();
+            Ok((track, samples))
+        }
+        LoopSource::SpotifyMp4 { source, data_dir } => {
+            let bytes = rt.block_on(crate::spotify_canvas::load_mp4(http, data_dir, source))?;
+            let moov = find(&bytes, &["moov"]).ok_or_else(|| anyhow::anyhow!("no moov in mp4"))?;
+            let track = parse_track(moov).ok_or_else(|| anyhow::anyhow!("not H.264 in MP4"))?;
+            let parsed = parse_mp4_samples(&bytes, moov, &track).unwrap_or_else(|| parse_fragment(&bytes, &track));
+            let samples = parsed
+                .into_iter()
+                .filter_map(|s| Some((annex_b(bytes.get(s.at..s.at + s.size)?, track.nal_len), s.pts)))
+                .collect();
+            Ok((track, samples))
+        }
+    }
+}
+
+fn run_loop(source: &LoopSource, http: &reqwest::Client, side: u32, shared: &Shared) -> anyhow::Result<()> {
+    let (track, samples) = load_loop_samples(source, http, side)?;
     if samples.is_empty() {
         anyhow::bail!("no frames");
     }
@@ -905,29 +1176,48 @@ fn run_loop(url: &str, http: &reqwest::Client, side: u32, shared: &Shared) -> an
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    let step_for = |yuv: &openh264::decoder::DecodedYUV| {
+        let (w, h) = yuv.dimensions();
+        (w.min(h) / side as usize).max(1)
+    };
+    let mut last_emitted = f64::NEG_INFINITY;
     for lap in 0u64.. {
         // A fresh decoder each lap: the clip starts on a key frame, with nothing held over.
         let mut decoder = new_decoder(&track)?;
         let mut pending: BinaryHeap<Pts> = BinaryHeap::new();
         let at = |pts: f64| lap as f64 * length + pts;
         for (data, pts) in &samples {
+            if shared.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             pending.push(Pts(*pts));
             let Ok(Some(yuv)) = decoder.decode(data) else { continue };
             let Some(Pts(pts)) = pending.pop() else { continue };
-            let image = scaled_image(&yuv, (yuv.dimensions().0 / side as usize).max(1), track.colors);
+            let frame_pts = at(pts);
+            if frame_pts - last_emitted < LOOP_MIN_FRAME_GAP {
+                continue;
+            }
+            let image = scaled_image(&yuv, step_for(&yuv), track.colors);
             if !room() {
                 return Ok(());
             }
-            shared.frames.lock().unwrap().push_back(Frame { pts: at(pts), image });
+            last_emitted = frame_pts;
+            shared.frames.lock().unwrap().push_back(Frame { pts: frame_pts, image });
         }
         // The last few, which the decoder holds back for reordering.
-        let rest: Vec<egui::ColorImage> = decoder.flush_remaining().unwrap_or_default().iter().map(|yuv| scaled_image(yuv, (yuv.dimensions().0 / side as usize).max(1), track.colors)).collect();
-        for image in rest {
+        let rest = decoder.flush_remaining().unwrap_or_default();
+        for yuv in &rest {
             let Some(Pts(pts)) = pending.pop() else { break };
+            let frame_pts = at(pts);
+            if frame_pts - last_emitted < LOOP_MIN_FRAME_GAP {
+                continue;
+            }
+            let image = scaled_image(yuv, step_for(yuv), track.colors);
             if !room() {
                 return Ok(());
             }
-            shared.frames.lock().unwrap().push_back(Frame { pts: at(pts), image });
+            last_emitted = frame_pts;
+            shared.frames.lock().unwrap().push_back(Frame { pts: frame_pts, image });
         }
     }
     Ok(())
@@ -1275,5 +1565,54 @@ mod tests {
         assert_eq!(uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
         // All black: can't tell.
         assert_eq!(content_uv(&framed(egui::Rect::NOTHING)), None);
+    }
+
+    #[test]
+    fn progressive_mp4_sample_table_reads_offsets_and_bframe_pts() {
+        // Minimal `avcC` (1 SPS of 2 bytes, 1 PPS of 2 bytes, 4-byte NAL length).
+        let avcc = boxed(b"avcC", &[1, 0x42, 0x00, 0x1e, 0xff, 0xe1, 0, 2, 0x67, 0x42, 1, 0, 2, 0x68, 0xce]);
+        let stsd = boxed(b"stsd", &[&u32s(&[0, 1])[..], &avcc].concat());
+        // 3 samples: sizes 10, 20, 15.
+        let stsz = boxed(b"stsz", &u32s(&[0, 0, 3, 10, 20, 15]));
+        // Chunk 1 holds 2 samples (at byte 500), chunk 2 holds 1 sample (at byte 600).
+        let stsc = boxed(b"stsc", &u32s(&[0, 2, 1, 2, 1, 2, 1, 1]));
+        let stco = boxed(b"stco", &u32s(&[0, 2, 500, 600]));
+        // 3 samples at 1000/30 timescale (delta 40 @ 1000 Hz = 25 fps).
+        let stts = boxed(b"stts", &u32s(&[0, 1, 3, 40]));
+        // B-frame composition offsets: +40, +80, 0 (v0).
+        let ctts = boxed(b"ctts", &u32s(&[0, 3, 1, 40, 1, 80, 1, 0]));
+        let stbl = boxed(b"stbl", &[stsd, stsz, stsc, stco, stts, ctts].concat());
+        let minf = boxed(b"minf", &stbl);
+        // mdhd v0: version/flags(0), creation(0), mod(0), timescale(1000), duration(120).
+        let mdhd = boxed(b"mdhd", &u32s(&[0, 0, 0, 1000, 120]));
+        let mdia = boxed(b"mdia", &[mdhd, minf].concat());
+        let video_trak = boxed(b"trak", &mdia);
+        // Put a dummy non-H.264 audio track first to make sure we pick the video track.
+        let audio_trak = boxed(b"trak", &boxed(b"mdia", &boxed(b"mdhd", &u32s(&[0, 0, 0, 44100, 100]))));
+        let moov = boxed(b"moov", &[audio_trak, video_trak].concat());
+        let mut file = moov.clone();
+        file.resize(700, 0);
+
+        let moov_body = find(&file, &["moov"]).expect("moov box found");
+        let track = parse_track(moov_body).expect("video track parsed");
+        assert_eq!(track.timescale, 1000);
+        let samples = parse_mp4_samples(&file, moov_body, &track).expect("stbl parsed");
+        assert_eq!(samples, [
+            Sample { at: 500, size: 10, pts: 0.04 },
+            Sample { at: 510, size: 20, pts: 0.12 },
+            Sample { at: 600, size: 15, pts: 0.08 },
+        ]);
+    }
+
+    #[test]
+    fn blur_frame_downscales_and_handles_empty_frames() {
+        let portrait = egui::ColorImage::filled([720, 1280], egui::Color32::from_rgb(40, 120, 200));
+        let blurred = blur_frame(&portrait);
+        assert_eq!(blurred.size[1], 112);
+        assert_eq!(blurred.size[0], 63);
+        assert_eq!(blurred.pixels[0], egui::Color32::from_rgb(40, 120, 200));
+
+        let empty = egui::ColorImage { size: [0, 0], source_size: egui::Vec2::ZERO, pixels: Vec::new() };
+        assert_eq!(blur_frame(&empty).size, [2, 2]);
     }
 }

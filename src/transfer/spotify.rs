@@ -32,8 +32,16 @@ const LIBRARY_PAGE: usize = 50;
 const CDN: &str = "https://open.spotifycdn.com/cdn/build/web-player/";
 /// The persisted queries this reads, found in the web player's bundle.
 const OPERATIONS: [&str; 4] = ["fetchPlaylist", "fetchLibraryTracks", "libraryV3", "profileAttributes"];
+/// Optional queries picked up from the bundle when present, without crawling extra chunks.
+const EXTRA_OPERATIONS: [&str; 3] = ["searchTracks", "searchDesktop", "canvas"];
 /// Where the query hashes are cached, so a new bundle (several MB) is read once per web-player release.
 const HASH_CACHE: &str = "spotify_queries.json";
+const HASH_CACHE_VERSION: u32 = 3;
+/// Known working Pathfinder hashes used as fallbacks if the web-player chunk layout changes.
+const KNOWN_CANVAS_HASH: &str = "575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f";
+const KNOWN_SEARCH_TRACKS_HASH: &str = "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751";
+/// `spclient` rejects web-player UAs on `canvaz-cache`; a mobile client UA is accepted.
+const SPOTIFY_APP_UA: &str = "Spotify/9.0.34.593 iOS/18.4 (iPhone15,3)";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Track {
@@ -135,8 +143,20 @@ pub struct Client {
     hashes: Hashes,
 }
 
+/// A track returned by Spotify's search, for Canvas matching.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub uri: String,
+    pub name: String,
+    pub artists: Vec<String>,
+    pub album: String,
+    pub duration_secs: Option<u32>,
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Hashes {
+    #[serde(default)]
+    version: u32,
     /// The bundle they were read from.
     bundle: String,
     ops: std::collections::BTreeMap<String, String>,
@@ -364,6 +384,186 @@ impl Client {
         items.extend(pages.into_iter().flat_map(|(_, page)| page));
         to_playlist(name, cover, &items)
     }
+
+    /// One Pathfinder v2 persisted GraphQL query (JSON POST body), used by current web-player
+    /// `searchTracks` and `canvas` operations.
+    async fn query_v2(&self, operation: &str, hash: &str, variables: Value) -> Result<Value> {
+        let body = json!({
+            "operationName": operation,
+            "variables": variables,
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash}},
+        });
+        let mut tries = 0;
+        loop {
+            let resp = self
+                .http
+                .post("https://api-partner.spotify.com/pathfinder/v2/query")
+                .bearer_auth(&self.access_token)
+                .header("Client-Token", &self.client_token)
+                .header("Spotify-App-Version", &self.client_version)
+                .header("App-Platform", "WebPlayer")
+                .header("Accept", "application/json")
+                .header("Accept-Language", "en")
+                .header("Content-Type", "application/json;charset=UTF-8")
+                .json(&body)
+                .send()
+                .await;
+            tries += 1;
+            match resp.and_then(|r| r.error_for_status()) {
+                Ok(r) => return Ok(r.json().await?),
+                Err(e) if tries < 3 && e.status().is_none_or(|s| s.is_server_error() || s.as_u16() == 429) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(500 * tries)).await;
+                }
+                Err(e) => return Err(e).with_context(|| format!("Spotify's {operation} v2 query failed")),
+            }
+        }
+    }
+
+    /// Tracks matching `query`: Pathfinder v2 `searchTracks` first (reliable with web-player
+    /// tokens), REST `/v1/search` (with `Client-Token`) as a fallback.
+    pub async fn search_tracks(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        match self.pathfinder_search_tracks(query, limit).await {
+            Ok(hits) if !hits.is_empty() => Ok(hits),
+            first => {
+                if let Err(e) = &first {
+                    log::debug!("spotify pathfinder searchTracks failed: {e:#}; trying REST search");
+                }
+                match self.web_api_search_tracks(query, limit).await {
+                    Ok(hits) => Ok(hits),
+                    Err(_) => first,
+                }
+            }
+        }
+    }
+
+    async fn web_api_search_tracks(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let limit = limit.clamp(1, 20).to_string();
+        let body: Value = self
+            .http
+            .get("https://api.spotify.com/v1/search")
+            .query(&[("q", query), ("type", "track"), ("limit", &limit)])
+            .bearer_auth(&self.access_token)
+            .header("Client-Token", &self.client_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let mut hits = Vec::new();
+        for item in body["tracks"]["items"].as_array().into_iter().flatten() {
+            let Some(uri) = item["uri"].as_str().filter(|u| u.starts_with("spotify:track:")) else { continue };
+            let Some(name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            let artists: Vec<String> = item["artists"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                .collect();
+            if artists.is_empty() {
+                continue;
+            }
+            let album = item["album"]["name"].as_str().map(str::trim).unwrap_or_default().to_owned();
+            let duration_secs = item["duration_ms"].as_u64().map(|ms| ((ms + 500) / 1000) as u32);
+            hits.push(SearchHit { uri: uri.to_owned(), name: name.to_owned(), artists, album, duration_secs });
+        }
+        Ok(hits)
+    }
+
+    async fn pathfinder_search_tracks(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let hash = self.hashes.ops.get("searchTracks").map(String::as_str).unwrap_or(KNOWN_SEARCH_TRACKS_HASH);
+        let variables = json!({
+            "searchTerm": query,
+            "offset": 0,
+            "limit": limit.clamp(1, 20),
+            "numberOfTopResults": 5,
+            "includeAudiobooks": false,
+            "includePreReleases": false,
+            "includeAuthors": false,
+        });
+        let body = self.query_v2("searchTracks", hash, variables).await?;
+        if body["data"].is_null()
+            && let Some(errs) = body["errors"].as_array()
+        {
+            let msg: Vec<&str> = errs.iter().filter_map(|e| e["message"].as_str()).collect();
+            bail!("Spotify searchTracks error: {}", msg.join("; "));
+        }
+        let mut hits = Vec::new();
+        for entry in body["data"]["searchV2"]["tracksV2"]["items"].as_array().into_iter().flatten() {
+            let data = &entry["item"]["data"];
+            let uri = data["uri"]
+                .as_str()
+                .filter(|u| u.starts_with("spotify:track:"))
+                .map(str::to_owned)
+                .or_else(|| data["id"].as_str().filter(|id| !id.is_empty()).map(|id| format!("spotify:track:{id}")));
+            let Some(uri) = uri else { continue };
+            let Some(name) = data["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            let artists: Vec<String> = data["artists"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["profile"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                .collect();
+            if artists.is_empty() {
+                continue;
+            }
+            let album = data["albumOfTrack"]["name"].as_str().map(str::trim).unwrap_or_default().to_owned();
+            let duration_secs = data["duration"]["totalMilliseconds"]
+                .as_u64()
+                .or_else(|| data["trackDuration"]["totalMilliseconds"].as_u64())
+                .map(|ms| ((ms + 500) / 1000) as u32);
+            hits.push(SearchHit { uri, name: name.to_owned(), artists, album, duration_secs });
+        }
+        Ok(hits)
+    }
+
+    /// The looping Canvas `.mp4` URL for `track_uri` (`spotify:track:<id>`), if Spotify has one.
+    pub async fn canvas_url(&self, track_uri: &str) -> Result<Option<String>> {
+        let hash = self.hashes.ops.get("canvas").map(String::as_str).unwrap_or(KNOWN_CANVAS_HASH);
+        match self.query_v2("canvas", hash, json!({"trackUri": track_uri})).await {
+            Ok(body) => {
+                if let Some(url) = body["data"]["trackUnion"]["canvas"]["url"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|u| {
+                        u.starts_with("https://")
+                            && u.split(['?', '#']).next().is_some_and(|p| p.to_ascii_lowercase().ends_with(".mp4"))
+                    })
+                {
+                    return Ok(Some(url.to_owned()));
+                }
+            }
+            Err(e) => {
+                if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.status().is_some_and(|s| s.as_u16() == 401)) {
+                    return Err(e);
+                }
+                log::debug!("spotify pathfinder v2 canvas failed: {e:#}; trying spclient");
+            }
+        }
+        // Fallback: spclient protobuf endpoint (requires mobile client UA + application/protobuf).
+        let payload = crate::spotify_canvas::encode_canvaz_request(track_uri);
+        let resp = self
+            .http
+            .post("https://spclient.wg.spotify.com/canvaz-cache/v0/canvases")
+            .header("User-Agent", SPOTIFY_APP_UA)
+            .bearer_auth(&self.access_token)
+            .header("Client-Token", &self.client_token)
+            .header("Content-Type", "application/protobuf")
+            .header("Accept", "application/protobuf")
+            .header("Accept-Language", "en")
+            .body(payload)
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.as_u16() == 401 {
+            return Err(resp.error_for_status().unwrap_err().into());
+        }
+        if !status.is_success() {
+            log::debug!("spotify canvaz-cache http {status} for {track_uri}");
+            return Ok(None);
+        }
+        let bytes = resp.bytes().await?;
+        Ok(crate::spotify_canvas::decode_canvaz_response(&bytes, track_uri))
+    }
 }
 
 fn library_entry(item: &Value) -> Option<Entry> {
@@ -570,6 +770,7 @@ async fn client_token(http: &reqwest::Client, client_version: &str, client_id: &
 async fn query_hashes(http: &reqwest::Client, bundle: &str, data_dir: &Path) -> Result<Hashes> {
     let cache = data_dir.join(HASH_CACHE);
     if let Some(h) = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice::<Hashes>(&b).ok())
+        && h.version == HASH_CACHE_VERSION
         && h.bundle == bundle
         && h.ops.contains_key("fetchPlaylist")
     {
@@ -578,28 +779,43 @@ async fn query_hashes(http: &reqwest::Client, bundle: &str, data_dir: &Path) -> 
     let js = http.get(bundle).send().await?.error_for_status()?.text().await?;
     let mut ops = std::collections::BTreeMap::new();
     let scan = |ops: &mut std::collections::BTreeMap<String, String>, text: &str| {
-        for op in OPERATIONS {
-            if !ops.contains_key(op)
+        for op in OPERATIONS.iter().chain(EXTRA_OPERATIONS.iter()) {
+            if !ops.contains_key(*op)
                 && let Some(h) = find_hash(text, op)
             {
-                ops.insert(op.to_owned(), h);
+                ops.insert((*op).to_owned(), h);
             }
         }
     };
+    let core_found = |ops: &std::collections::BTreeMap<String, String>| OPERATIONS.iter().all(|op| ops.contains_key(*op));
     scan(&mut ops, &js);
-    if ops.len() < OPERATIONS.len() {
-        let mut chunks = stream::iter(chunk_urls(&js)).map(|url| async move { http.get(url).send().await.ok()?.text().await.ok() }).buffer_unordered(8);
+    // `searchTracks` lives in the search route's lazy chunk; fetch just that chunk when missing.
+    let all_chunks = chunk_urls(&js);
+    if !ops.contains_key("searchTracks") {
+        for url in all_chunks.iter().filter(|u| u.contains("xpui-routes-search.")) {
+            if let Ok(resp) = http.get(url).send().await
+                && let Ok(chunk) = resp.text().await
+            {
+                scan(&mut ops, &chunk);
+                if ops.contains_key("searchTracks") {
+                    break;
+                }
+            }
+        }
+    }
+    if !core_found(&ops) {
+        let mut chunks = stream::iter(all_chunks).map(|url| async move { http.get(url).send().await.ok()?.text().await.ok() }).buffer_unordered(8);
         while let Some(chunk) = chunks.next().await {
             if let Some(chunk) = chunk {
                 scan(&mut ops, &chunk);
             }
-            if ops.len() == OPERATIONS.len() {
+            if core_found(&ops) {
                 break;
             }
         }
     }
     ensure!(ops.contains_key("fetchPlaylist"), "couldn't find Spotify's fetchPlaylist query");
-    let hashes = Hashes { bundle: bundle.to_owned(), ops };
+    let hashes = Hashes { version: HASH_CACHE_VERSION, bundle: bundle.to_owned(), ops };
     let _ = std::fs::write(&cache, serde_json::to_vec(&hashes).unwrap_or_default());
     Ok(hashes)
 }

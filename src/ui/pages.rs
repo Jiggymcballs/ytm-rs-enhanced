@@ -2743,10 +2743,10 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        // Off (and shown off) while crossfade is on: songs overlap rather than chaining end to end.
-        ui.add_enabled_ui(!app.crossfade, |ui| {
+        // Off (and shown off) while AutoMix or crossfade is on: songs overlap rather than chaining end to end.
+        ui.add_enabled_ui(!app.crossfade && !app.automix, |ui| {
             setting_row(ui, tr!("settings-gapless-playback"), Some(tr!("settings-gapless-playback-desc")), |ui| {
-                let mut on = !app.crossfade && app.gapless;
+                let mut on = !app.crossfade && !app.automix && app.gapless;
                 if toggle(ui, &mut on, tr!("settings-gapless-playback")).changed() {
                     app.gapless = on;
                     app.set_gapless();
@@ -2754,38 +2754,119 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, tr!("settings-crossfade-songs"), Some(tr!("settings-crossfade-songs-desc")), |ui| {
-            if toggle(ui, &mut app.crossfade, tr!("settings-crossfade-songs")).changed() {
+        setting_row(ui, tr!("settings-automix"), Some(tr!("settings-automix-desc")), |ui| {
+            if toggle(ui, &mut app.automix, tr!("settings-automix")).changed() {
                 app.set_crossfade();
             }
         });
-        if app.crossfade {
+        if app.automix {
             divider(ui);
-            setting_row_wide(ui, tr!("settings-crossfade-length"), None, SLIDER_W, |ui| {
-                if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, tr!("settings-crossfade-length")).changed() {
-                    app.set_crossfade();
+            setting_row(ui, tr!("settings-automix-when-skipping"), Some(tr!("settings-automix-when-skipping-desc")), |ui| {
+                toggle(ui, &mut app.automix_skips, tr!("settings-automix-when-skipping"));
+            });
+        }
+        divider(ui);
+        setting_row(ui, tr!("settings-art-transition"), Some(tr!("settings-art-transition-desc")), |ui| {
+            toggle(ui, &mut app.art_transition, tr!("settings-art-transition"));
+        });
+        divider(ui);
+        setting_row(ui, tr!("settings-mini-art-transition"), Some(tr!("settings-mini-art-transition-desc")), |ui| {
+            toggle(ui, &mut app.mini_art_transition, tr!("settings-mini-art-transition"));
+        });
+        divider(ui);
+        {
+            use crate::audio::automix_models::{self, AutomixPerf, ModelStatus};
+            let st = automix_models::status();
+            let desc = match &st {
+                ModelStatus::Ready { bytes } => tr!("settings-automix-model-ready", mb = ((*bytes as f64) / 1_048_576.0).round() as u64),
+                ModelStatus::Missing => tr!("settings-automix-model-missing").to_owned(),
+                ModelStatus::Downloading(p) => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+                    tr!("settings-automix-model-downloading", percent = (p * 100.0).round() as u32)
+                }
+                ModelStatus::Failed(_) => tr!("settings-automix-model-failed").to_owned(),
+            };
+            setting_row(ui, tr!("settings-automix-model"), Some(desc.as_str()), |ui| {
+                match st {
+                    ModelStatus::Ready { .. } => {
+                        if pill(ui, tr!("settings-automix-model-delete"), None, false).clicked() {
+                            if app.automix {
+                                app.automix = false;
+                                app.set_crossfade();
+                            }
+                            automix_models::delete();
+                        }
+                    }
+                    ModelStatus::Missing => {
+                        if pill(ui, tr!("settings-automix-model-download"), None, false).clicked() {
+                            automix_models::start_download();
+                        }
+                    }
+                    ModelStatus::Failed(_) => {
+                        if pill(ui, tr!("settings-automix-model-retry"), None, false).clicked() {
+                            automix_models::start_download();
+                        }
+                    }
+                    ModelStatus::Downloading(p) => {
+                        let bar = ui.allocate_exact_size(vec2(110.0, 6.0), Sense::hover()).0;
+                        ui.painter().rect_filled(bar, 3.0, theme::glass(0.18));
+                        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * p.clamp(0.0, 1.0), bar.height()));
+                        ui.painter().rect_filled(fill, 3.0, app.accent_color());
+                    }
                 }
             });
             divider(ui);
-            let title = tr!("settings-crossfade-style");
-            setting_row(ui, title, Some(tr!("settings-crossfade-style-desc")), |ui| {
-                let btn = dropdown_button(ui, app.crossfade_style.label(), 160.0, title);
+            let perf_title = tr!("settings-automix-perf");
+            setting_row(ui, perf_title, Some(tr!("settings-automix-perf-desc")), |ui| {
+                let btn = dropdown_button(ui, app.automix_perf.label(), 180.0, perf_title);
                 widgets::menu_popup(&btn).show(|ui| {
-                    widgets::menu_body(ui, 160.0);
-                    for style in crate::audio::CrossfadeStyle::ALL {
-                        if option_row(ui, style.label(), style == app.crossfade_style).clicked() {
-                            app.crossfade_style = style;
-                            app.audio.set_crossfade_style(style);
+                    widgets::menu_body(ui, 180.0);
+                    for mode in AutomixPerf::ALL {
+                        if option_row(ui, mode.label(), mode == app.automix_perf).clicked() {
+                            app.automix_perf = mode;
+                            app.audio.set_automix_perf(mode);
                             ui.close();
                         }
                     }
                 });
             });
-            divider(ui);
-            setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
-                toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
-            });
         }
+        divider(ui);
+        // Manual crossfade controls (including manual crossfade duration) are disabled while AutoMix is active.
+        ui.add_enabled_ui(!app.automix, |ui| {
+            setting_row(ui, tr!("settings-crossfade-songs"), Some(tr!("settings-crossfade-songs-desc")), |ui| {
+                if toggle(ui, &mut app.crossfade, tr!("settings-crossfade-songs")).changed() {
+                    app.set_crossfade();
+                }
+            });
+            if app.crossfade {
+                divider(ui);
+                setting_row_wide(ui, tr!("settings-crossfade-length"), None, SLIDER_W, |ui| {
+                    if seconds_slider(ui, &mut app.crossfade_secs, 1..=super::CROSSFADE_MAX, tr!("settings-crossfade-length")).changed() {
+                        app.set_crossfade();
+                    }
+                });
+                divider(ui);
+                let title = tr!("settings-crossfade-style");
+                setting_row(ui, title, Some(tr!("settings-crossfade-style-desc")), |ui| {
+                    let btn = dropdown_button(ui, app.crossfade_style.label(), 160.0, title);
+                    widgets::menu_popup(&btn).show(|ui| {
+                        widgets::menu_body(ui, 160.0);
+                        for style in crate::audio::CrossfadeStyle::ALL {
+                            if option_row(ui, style.label(), style == app.crossfade_style).clicked() {
+                                app.crossfade_style = style;
+                                app.audio.set_crossfade_style(style);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                divider(ui);
+                setting_row(ui, tr!("settings-crossfade-when-skipping"), Some(tr!("settings-crossfade-when-skipping-desc")), |ui| {
+                    toggle(ui, &mut app.crossfade_skips, tr!("settings-crossfade-when-skipping"));
+                });
+            }
+        });
         divider(ui);
         setting_row(ui, tr!("settings-skip-silence"), Some(tr!("settings-skip-silence-desc")), |ui| {
             if toggle(ui, &mut app.skip_silence, tr!("settings-skip-silence")).changed() {
@@ -2964,6 +3045,41 @@ fn settings_videos(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-animated-covers"), Some(tr!("settings-animated-covers-desc")), |ui| {
             toggle(ui, &mut app.animated_covers, tr!("settings-animated-covers"));
         });
+        if app.animated_covers {
+            divider(ui);
+            let source_label = |s: crate::canvas::Source| match s {
+                crate::canvas::Source::SpotifyFirst => tr!("settings-animated-covers-spotify-first"),
+                crate::canvas::Source::AppleFirst => tr!("settings-animated-covers-apple-first"),
+                crate::canvas::Source::SpotifyOnly => tr!("settings-animated-covers-spotify-only"),
+                crate::canvas::Source::AppleOnly => tr!("settings-animated-covers-apple-only"),
+            };
+            setting_row(ui, tr!("settings-animated-covers-source"), Some(tr!("settings-animated-covers-source-desc")), |ui| {
+                let btn = dropdown_button(ui, source_label(app.animated_covers_source), 260.0, tr!("settings-animated-covers-source"));
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 260.0);
+                    for s in crate::canvas::Source::ALL {
+                        if option_row(ui, source_label(s), s == app.animated_covers_source).clicked() {
+                            app.animated_covers_source = s;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if app.animated_covers_source.uses_spotify() {
+                let busy = app.transfer.signing_in.load(std::sync::atomic::Ordering::Relaxed);
+                let signed_in = app.transfer.has_spotify_session();
+                if !signed_in || busy {
+                    divider(ui);
+                    setting_row(ui, tr!("settings-animated-covers-spotify-account"), Some(tr!("settings-animated-covers-spotify-signin-desc")), |ui| {
+                        if busy {
+                            widgets::loader(ui);
+                        } else if pill(ui, tr!("transfer-sign-in-spotify"), None, true).clicked() {
+                            app.start_spotify_sign_in(ui.ctx());
+                        }
+                    });
+                }
+            }
+        }
         divider(ui);
         setting_row(ui, tr!("settings-hide-videos-in-search"), Some(tr!("settings-hide-videos-in-search-desc")), |ui| {
             toggle(ui, &mut app.hide_search_videos, tr!("settings-hide-videos-in-search"));
@@ -5324,6 +5440,9 @@ fn themes(app: &mut App, ui: &mut Ui, shown: &[&crate::preset::Preset]) {
         });
     });
     if let Some(id) = picked {
+        if crate::preset::get(&id).cover.layout == crate::preset::Layout::CanvasStage {
+            app.np_tab = super::NpTab::Art;
+        }
         app.theme_id = id;
     }
 }
@@ -5352,11 +5471,20 @@ fn theme_card(ui: &mut Ui, p: &crate::preset::Preset, w: f32, selected: bool, ac
             let c = img.center();
             painter.circle_filled(c - vec2(w * 0.18, 0.0), img_h * 0.42, theme::with_alpha(accent, 0.35));
             painter.circle_filled(c + vec2(w * 0.2, img_h * 0.1), img_h * 0.36, theme::with_alpha(Color32::from_rgb(110, 80, 200), 0.3));
-            painter.rect_filled(Rect::from_center_size(c - vec2(w * 0.22, 0.0), Vec2::splat(img_h * 0.42)), 6.0, theme::glass_panel(0.25));
-            for (i, len) in [0.34f32, 0.42, 0.28].iter().enumerate() {
-                let y = c.y - img_h * 0.12 + i as f32 * img_h * 0.13;
-                let a = if i == 1 { 0.9 } else { 0.35 };
-                painter.rect_filled(Rect::from_min_size(pos2(c.x - w * 0.02, y), vec2(w * len, img_h * 0.07)), 4.0, theme::with_alpha(Color32::WHITE, a));
+            if p.cover.layout == crate::preset::Layout::CanvasStage {
+                // Full-height centered vertical Canvas stage + bottom fade & single-line lyrics bar.
+                let stage = Rect::from_center_size(c, vec2(img_h * 0.56, img_h * 0.88));
+                painter.rect_filled(stage, 6.0, theme::with_alpha(accent, 0.28));
+                painter.rect_filled(Rect::from_min_max(pos2(stage.left(), stage.center().y), stage.max), 6.0, theme::shade(0.55));
+                painter.rect_filled(Rect::from_min_size(pos2(stage.left() + 8.0, stage.bottom() - 26.0), vec2(stage.width() * 0.58, 6.0)), 3.0, Color32::WHITE);
+                painter.rect_filled(Rect::from_min_size(pos2(stage.left() + 8.0, stage.bottom() - 15.0), vec2(stage.width() * 0.78, 5.0)), 3.0, theme::with_alpha(Color32::WHITE, 0.55));
+            } else {
+                painter.rect_filled(Rect::from_center_size(c - vec2(w * 0.22, 0.0), Vec2::splat(img_h * 0.42)), 6.0, theme::glass_panel(0.25));
+                for (i, len) in [0.34f32, 0.42, 0.28].iter().enumerate() {
+                    let y = c.y - img_h * 0.12 + i as f32 * img_h * 0.13;
+                    let a = if i == 1 { 0.9 } else { 0.35 };
+                    painter.rect_filled(Rect::from_min_size(pos2(c.x - w * 0.02, y), vec2(w * len, img_h * 0.07)), 4.0, theme::with_alpha(Color32::WHITE, a));
+                }
             }
         }
     }

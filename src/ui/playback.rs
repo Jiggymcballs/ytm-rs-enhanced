@@ -691,7 +691,8 @@ impl App {
         let shown = carried.clone().unwrap_or_else(|| track.clone());
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
-        // on); going back or picking a song cuts over.
+        // on); going back or picking a song cuts over. Cover bleed only triggers for AutoMix.
+        self.last_change_automix = self.automix && self.handoff && from.is_zero();
         self.audio.send(if self.handoff && from.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
@@ -795,10 +796,151 @@ impl App {
     }
 
     pub(crate) fn set_crossfade(&mut self) {
-        if self.crossfade {
+        if self.automix {
             self.clear_staged();
+            self.automix_analyzed = None;
+            crate::audio::automix_models::start_download();
+            self.audio.set_automix_perf(self.automix_perf);
+            self.audio.set_automix(true);
+            self.audio.set_crossfade(0);
+            self.audio.set_crossfade_style(crate::audio::CrossfadeStyle::AutoMix);
+        } else {
+            self.automix_analyzed = None;
+            self.audio.set_automix(false);
+            if self.crossfade {
+                self.clear_staged();
+            }
+            self.audio.set_crossfade(if self.crossfade { self.crossfade_secs } else { 0 });
+            self.audio.set_crossfade_style(self.crossfade_style);
         }
-        self.audio.set_crossfade(if self.crossfade { self.crossfade_secs } else { 0 });
+    }
+
+    /// Runs on-demand background AI analysis (`Beat This!` + `UMX-HQ Vocals` + Camelot key)
+    /// for `(current, upcoming)` when AutoMix is enabled. Opens ONNX sessions only for the
+    /// active analysis pass and drops them immediately afterward so idle RAM stays near baseline.
+    pub(super) fn tick_automix_ai(&mut self) {
+        use std::sync::atomic::Ordering;
+        if !self.automix {
+            return;
+        }
+        if self.automix_busy.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(cur_track) = self.current().cloned() else { return };
+        let next_track = self.queue.upcoming().cloned();
+        let [cur_slot, next_slot] = self.backend.automix_streams();
+        let Some((_, cur_shared)) = cur_slot.filter(|(id, s)| *id == cur_track.id && s.is_complete() && !s.feed) else {
+            return;
+        };
+        let next_ready = next_track.as_ref().and_then(|nt| {
+            next_slot
+                .as_ref()
+                .filter(|(id, s)| *id == nt.id && s.is_complete() && !s.feed)
+                .map(|(_, s)| (nt.id.clone(), nt.duration.map_or(0.0, |d| d as f32), s.clone()))
+        });
+        let models = crate::audio::automix_models::paths();
+        let want_neural = models.is_some();
+        let next_id = next_ready.as_ref().map(|(id, _, _)| id.clone());
+        let key = (self.generation, cur_track.id.clone(), next_id, want_neural);
+        if self.automix_analyzed.as_ref() == Some(&key) {
+            return;
+        }
+        self.automix_analyzed = Some(key);
+        self.automix_busy.store(true, Ordering::Release);
+
+        let cur_dur = self
+            .audio
+            .status
+            .duration()
+            .map(|d| d.as_secs_f32())
+            .or_else(|| cur_track.duration.map(|d| d as f32))
+            .unwrap_or(0.0);
+        let skip_mix = crate::audio::automix_plan::should_skip_automix(
+            &cur_track.title,
+            cur_track.album.as_ref().map(|a| a.name.as_str()),
+        ) || next_track.as_ref().is_some_and(|nt| {
+            crate::audio::automix_plan::should_skip_automix(&nt.title, nt.album.as_ref().map(|a| a.name.as_str()))
+        });
+        let cur_id = cur_track.id;
+        let generation = self.generation;
+        let perf = self.automix_perf;
+        let status = self.audio.status.clone();
+        let busy = self.automix_busy.clone();
+
+        std::thread::Builder::new()
+            .name("automix-ai".into())
+            .spawn(move || {
+                struct BusyReset(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for BusyReset {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _guard = BusyReset(busy);
+
+                // Check disk cache first so already-analyzed tracks skip loading ONNX entirely.
+                let need_out_neural = crate::audio::automix_ai::load_cached(&cur_id, want_neural)
+                    .and_then(|a| a.outro)
+                    .is_none();
+                let need_in_neural = next_ready.as_ref().is_some_and(|(nid, _, _)| {
+                    crate::audio::automix_ai::load_cached(nid, want_neural)
+                        .and_then(|a| a.intro)
+                        .is_none()
+                });
+
+                let mut sessions = if need_out_neural || need_in_neural {
+                    models.as_ref().and_then(|p| crate::audio::automix_ai::NeuralSessions::open(p, perf))
+                } else {
+                    None
+                };
+
+                let out_a = crate::audio::automix_ai::analyze_section(
+                    &cur_id,
+                    cur_dur,
+                    cur_shared,
+                    true,
+                    sessions.as_mut(),
+                );
+                let inc_a = next_ready.and_then(|(nid, ndur, nshared)| {
+                    let eff_dur = if nshared.duration_ms > 0 { nshared.duration_ms as f32 / 1000.0 } else { ndur };
+                    crate::audio::automix_ai::analyze_section(&nid, eff_dur, nshared, false, sessions.as_mut())
+                });
+
+                // Immediately drop ONNX sessions so native inference RAM returns to baseline.
+                drop(sessions);
+
+                if let Some(outgoing) = out_a
+                    && status.wanted_gen.load(Ordering::Relaxed) == generation
+                {
+                    let mut plan = crate::audio::automix_plan::plan_transition(&outgoing, inc_a.as_ref());
+                    if skip_mix {
+                        plan.fade_secs = 0.0;
+                        plan.transition_beats = 0;
+                        plan.transition_start = outgoing.duration_secs;
+                        plan.style = crate::audio::automix_plan::PlanStyle::EqualPower;
+                    }
+                    log::info!(
+                        "automix: planned {:?} {:.1}s ({} beats) at {:.1}s -> cue {:.1}s [out {}bpm/{} in {}bpm/{}] neural={}",
+                        plan.style,
+                        plan.fade_secs,
+                        plan.transition_beats,
+                        plan.transition_start,
+                        plan.incoming_cue_secs,
+                        outgoing.bpm.round(),
+                        if outgoing.camelot.is_empty() { "-" } else { &outgoing.camelot },
+                        inc_a.as_ref().map_or(0.0, |i| i.bpm.round()),
+                        inc_a.as_ref().and_then(|i| (!i.camelot.is_empty()).then_some(i.camelot.as_str())).unwrap_or("-"),
+                        plan.neural,
+                    );
+                    status.set_mix_snapshot(Some(crate::audio::automix_plan::MixSnapshot {
+                        generation,
+                        outgoing,
+                        incoming: inc_a,
+                        plan,
+                    }));
+                }
+            })
+            .ok();
     }
 
     pub(crate) fn set_gapless(&mut self) {
@@ -829,7 +971,7 @@ impl App {
 
     /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
     pub(super) fn stage_next(&mut self, after: u64) {
-        if after != self.generation || !self.gapless || self.crossfade || self.jam.guest() || !self.audio.status.started(after) {
+        if after != self.generation || !self.gapless || self.crossfade || self.automix || self.jam.guest() || !self.audio.status.started(after) {
             return;
         }
         // A-B repeat goes back before the end: no next song to fetch on every pass.
@@ -862,6 +1004,7 @@ impl App {
         let expected = self.gapless_next(repeat_one);
         let matches = self.gapless
             && !self.crossfade
+            && !self.automix
             && !self.jam.guest()
             && staged.after == self.generation
             && staged.repeat_one == repeat_one
@@ -927,6 +1070,7 @@ impl App {
         self.ended = false;
         self.buffering = false;
         self.seek_drag = None;
+        self.last_change_automix = false;
         let track = self.current().cloned().unwrap_or(staged.track);
         // Gapless is on by default: most songs of a playlist played through start here.
         self.note_list_place(&track.id);
@@ -1077,6 +1221,40 @@ impl App {
         }
     }
 
+    /// Pre-caches the upcoming track's Spotify/Apple Canvas metadata and `.mp4` on disk
+    /// (zero decoded video RAM) so the next track's Canvas is ready immediately on transition.
+    pub(super) fn tick_prefetch_canvas(&mut self) {
+        if !self.animated_covers || self.window_hidden {
+            if !self.animated_covers {
+                self.next_cover_clip = None;
+            }
+            return;
+        }
+        let Some(next) = self.queue.upcoming().cloned() else {
+            self.next_cover_clip = None;
+            return;
+        };
+        if self.current().is_some_and(|c| c.id == next.id) {
+            return;
+        }
+        let source = self.animated_covers_source;
+        let spotify_signed_in = self.transfer.has_spotify_session();
+        let matches = self.next_cover_clip.as_ref().is_some_and(|c| {
+            c.id == next.id
+                && c.source == source
+                && (!source.uses_spotify() || c.spotify_signed_in == spotify_signed_in)
+        });
+        if !matches {
+            self.next_cover_clip = Some(super::nowplaying::CoverClip::pending(
+                next.id.clone(),
+                source,
+                spotify_signed_in,
+                720,
+            ));
+            self.backend.request(Req::PrefetchCanvas { track: next, source });
+        }
+    }
+
     /// Fetch whatever plays after the current track so skipping is instant.
     pub(super) fn prefetch_next(&self) {
         if let Some(t) = self.queue.upcoming()
@@ -1094,7 +1272,7 @@ impl App {
             return;
         }
         let ending = self.handoff;
-        self.handoff = ending || self.crossfade_skips;
+        self.handoff = ending || if self.automix { self.automix_skips } else { self.crossfade_skips };
         self.play_current();
         self.handoff = ending;
     }

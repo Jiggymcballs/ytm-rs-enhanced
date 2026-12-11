@@ -15,6 +15,8 @@ const DIRS: &[&str] = &[
     "lyrics_cache",
     // The browser profile the lyrics check runs in (its token, `lyrics_jwt`, stays).
     "webview-lyrics",
+    // Downloaded Spotify Canvas clips (bounded 50 MB LRU cache).
+    crate::spotify_canvas::CACHE_DIR,
     // Downloaded updates: an installer, an unpacked build, the last install's log.
     "updates",
     // Error reports from versions up to 0.2.11.

@@ -89,6 +89,9 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             let area = rect.shrink2(vec2(pad_x, pad_y));
             let behind = behind_panel(app, ui.ctx(), area, now);
             backdrop(app, ui, sheet, shown, now, behind);
+            if look.cover.layout_in(app.fullscreen) == crate::preset::Layout::CanvasStage && app.shown_video().is_none() {
+                canvas_stage_backdrop(app, ui, sheet, shown, now);
+            }
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
             body(app, &mut child, now);
             // A finger swiping down it closes it, as on the bar; not one dragging the
@@ -316,6 +319,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     let area = ui.max_rect();
     let video = app.shown_video().cloned();
     let video_mode = video.is_some();
+    if video_mode {
+        app.drop_cover_clip(now);
+    }
     let (header, content) = np_rects(area, app.fullscreen);
     // Decided every frame, a video's too, so what it was is never one from before a resize.
     let wide = content_wide(ui.ctx(), content);
@@ -643,6 +649,10 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         app.video_frame = None;
         app.glow = None;
         app.restore_art();
+    }
+    if layout == Layout::CanvasStage {
+        canvas_stage_content(app, ui, content, track, no_lyrics, now);
+        return;
     }
     let PanelMotion { tab: panel_tab, p, panel_vis, art_vis } = panel_motion(app, ui.ctx(), &track.id, no_lyrics, now);
     let ppp = ui.ctx().pixels_per_point();
@@ -1309,16 +1319,48 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             p.circle_filled(art.center(), side * 0.022, Color32::from_rgb(10, 10, 12));
         }
     } else {
-        if top_only {
+        // Organic mottled cover bleed on AutoMix transitions only (manual skips switch cleanly).
+        let drawn = (side * ui.ctx().pixels_per_point()) as u32;
+        let clip = cover_clip(app, ui.ctx(), track, drawn, now, false);
+        let live_tex = clip.as_ref().map(|(t, _, _)| t);
+        let allow_bleed = app.art_transition && app.automix && app.last_change_automix;
+        let active_bleed = super::bleed::step(
+            ui.ctx(),
+            "np-cover-bleed",
+            &track.id,
+            &track.thumbs,
+            live_tex,
+            None,
+            app.audio.status.mix_progress(),
+            allow_bleed,
+            now,
+        );
+        if let Some(bleed) = &active_bleed && !top_only {
+            if let Some(prev_canvas) = &bleed.prev.canvas {
+                let puv = center_crop_uv(prev_canvas.size_vec2(), art.size());
+                egui::Image::from_texture(prev_canvas).uv(puv).corner_radius(cr).paint_at(ui, art);
+            } else {
+                widgets::paint_cover_px(ui, art, &bleed.prev.thumbs, radius, 1.0, px);
+            }
+            if let Some((tex_id, uv)) = super::bleed::cover_texture(ui.ctx(), &track.thumbs, art.size(), px) {
+                super::bleed::paint_bleed_mesh(ui.painter(), art, tex_id, uv, bleed.progress, bleed.seed, Color32::WHITE, radius, false);
+            } else {
+                widgets::paint_cover_px(ui, art, &track.thumbs, radius, bleed.progress, px);
+            }
+        } else if top_only {
             widgets::paint_cover_corners(ui, art, &track.thumbs, cr, px);
         } else {
             widgets::paint_cover_px(ui, art, &track.thumbs, radius, 1.0, px);
         }
-        // The animated cover over the still one, faded in once it's moving. Sized to the
-        // cover as drawn: `px` is the biggest it may glide to, which can be twice that.
-        let drawn = (side * ui.ctx().pixels_per_point()) as u32;
-        if let Some((tex, shown)) = cover_clip(app, ui.ctx(), track, drawn, now) {
-            egui::Image::from_texture(&tex).corner_radius(cr).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui, art);
+        // The animated cover over the still one (mottled bleed only during AutoMix; clean fade otherwise).
+        if let Some((tex, _, shown)) = clip {
+            let uv = center_crop_uv(tex.size_vec2(), art.size());
+            if let Some(bleed) = &active_bleed {
+                let p = (bleed.progress * shown).clamp(0.0, 1.0);
+                super::bleed::paint_bleed_mesh(ui.painter(), art, tex.id(), uv, p, bleed.seed, Color32::WHITE, radius, false);
+            } else {
+                egui::Image::from_texture(&tex).uv(uv).corner_radius(cr).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui, art);
+            }
         }
         if brightness < 0.99 {
             ui.painter().rect_filled(art, cr, theme::shade(1.0 - brightness));
@@ -1980,49 +2022,219 @@ fn paint_glow(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect) {
     painter.rect_filled(rect, 0.0, theme::shade(0.25));
 }
 
+/// Center-crop UVs so portrait clips (9:16 Spotify Canvas, 3:4 Apple Music) and
+/// landscape clips fill a target rect without stretching.
+pub(super) fn center_crop_uv(tex: Vec2, target: Vec2) -> Rect {
+    if tex.x <= 0.0 || tex.y <= 0.0 || target.x <= 0.0 || target.y <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let src_ar = tex.x / tex.y;
+    let dst_ar = target.x / target.y;
+    if (src_ar - dst_ar).abs() < 0.01 {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    } else if src_ar < dst_ar {
+        let h = src_ar / dst_ar;
+        let pad = (1.0 - h) * 0.5;
+        Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
+    } else {
+        let w = dst_ar / src_ar;
+        let pad = (1.0 - w) * 0.5;
+        Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
+    }
+}
+
+pub(super) fn loop_source(clip: &crate::canvas::Found, data_dir: &std::path::Path) -> crate::video::LoopSource {
+    match clip {
+        crate::canvas::Found::Apple(url) => crate::video::LoopSource::AppleHls(url.clone()),
+        crate::canvas::Found::Spotify(source) => crate::video::LoopSource::SpotifyMp4 { source: source.clone(), data_dir: data_dir.to_path_buf() },
+    }
+}
+
 /// A song's animated cover: asked for, then playing once found.
 pub(super) struct CoverClip {
     pub id: String,
+    /// Which source priority this lookup was issued with.
+    pub source: crate::canvas::Source,
+    /// Whether Spotify was signed in when this lookup was issued.
+    pub spotify_signed_in: bool,
     /// The cover's size the clip plays at, which picks its rendition.
     pub px: u32,
-    /// The clip's playlist, once found.
-    pub url: Option<String>,
+    /// Whether the backend Canvas lookup has returned (distinguishes "none found" from "in flight").
+    pub resolved: bool,
+    /// The clip, once found.
+    pub clip: Option<crate::canvas::Found>,
     pub player: Option<crate::video::Loop>,
     frame: Option<(egui::TextureHandle, f64)>,
+    /// Low-res blurred frame for painting live blurred video behind focused lyrics.
+    blurred: Option<egui::TextureHandle>,
     /// Another size the cover has kept since (s), to play at once it has settled.
     resized: Option<(u32, f64)>,
 }
 
 impl CoverClip {
+    pub fn pending(id: String, source: crate::canvas::Source, spotify_signed_in: bool, px: u32) -> Self {
+        Self {
+            id,
+            source,
+            spotify_signed_in,
+            px: px.max(1),
+            resolved: false,
+            clip: None,
+            player: None,
+            frame: None,
+            blurred: None,
+            resized: None,
+        }
+    }
+
+    /// Releases any pre-warmed decoder/textures while keeping the cached disk clip metadata.
+    pub fn release_decoder(&mut self) {
+        self.player = None;
+        self.frame = None;
+        self.blurred = None;
+    }
+
     /// A frame of it is up.
     pub fn showing(&self) -> bool {
         self.frame.is_some()
     }
+
+    /// Known to have a Canvas (cached locally) and currently decoding frame #0.
+    pub fn warming(&self) -> bool {
+        self.clip.is_some() && !self.showing() && self.player.as_ref().is_none_or(|p| !p.failed())
+    }
+
+    /// Whether this clip's first frame drives Now playing's background/accent colours.
+    pub fn uses_clip_colours(&self) -> bool {
+        self.showing() && matches!(self.clip, Some(crate::canvas::Found::Apple(_)))
+    }
 }
 
-/// The animated cover's latest frame, and how far it has faded in. Keeps the clip in step
-/// with the song.
-fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::model::Track, px: u32, now: f64) -> Option<(egui::TextureHandle, f32)> {
-    if !app.animated_covers {
+/// Pre-warms frame #0 (and optional blur texture) of the pre-cached upcoming Canvas right
+/// before a track transition so AutoMix bleeds Canvas -> Canvas with zero 1x1 cover flash.
+fn maybe_prewarm_next_clip(app: &mut App, ctx: &egui::Context, px: u32, now: f64, keep_blur: bool) {
+    let near_transition = if app.audio.status.mix_progress().is_some() {
+        true
+    } else if let Some(dur) = app.audio.status.duration().map(|d| d.as_secs_f32())
+        && dur > 10.0
+    {
+        let pos = app.audio.status.position_smooth().as_secs_f32();
+        let target = if app.automix {
+            app.audio
+                .status
+                .active_plan(app.generation)
+                .filter(|p| p.fade_secs > 0.0 && p.transition_start > 1.0)
+                .map_or(dur - 10.0, |p| p.transition_start)
+        } else {
+            dur
+        };
+        pos + 6.0 >= target
+    } else {
+        false
+    };
+    if !near_transition {
+        // User sought backward away from the transition: release any pre-warmed decoder/GPU
+        // textures immediately while keeping the cached disk path for when playback returns.
+        if let Some(next) = app.next_cover_clip.as_mut()
+            && (next.player.is_some() || next.frame.is_some())
+        {
+            next.release_decoder();
+        }
+        return;
+    }
+    let http = app.backend.http();
+    let data_dir = app.backend.data_dir().to_path_buf();
+    let Some(next) = app.next_cover_clip.as_mut() else { return };
+    let Some(clip) = next.clip.as_ref() else { return };
+    if next.frame.is_some() && (!keep_blur || next.blurred.is_some()) {
+        return;
+    }
+    if next.player.is_none() {
+        next.px = px.max(1);
+        next.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, next.px));
+    }
+    let Some(player) = next.player.as_mut().filter(|p| !p.failed()) else { return };
+    if let Some(f) = player.take_due(now, true) {
+        if keep_blur {
+            let blur_img = crate::video::blur_frame(&f.image);
+            match &mut next.blurred {
+                Some(btex) => overwrite(btex, blur_img),
+                None => next.blurred = Some(ctx.load_texture("next-cover-clip-blur", blur_img, egui::TextureOptions::LINEAR)),
+            }
+        }
+        match &mut next.frame {
+            Some((tex, _)) => overwrite(tex, f.image),
+            None => next.frame = Some((ctx.load_texture("next-cover-clip", f.image, egui::TextureOptions::LINEAR), now)),
+        }
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    }
+}
+
+/// The animated cover's latest frame (plus optional blurred backdrop copy) and how far it
+/// has faded in. Keeps the clip in step with the song and promotes pre-cached/pre-warmed
+/// upcoming Canvases seamlessly on track change.
+pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::model::Track, px: u32, now: f64, keep_blur: bool) -> Option<(egui::TextureHandle, Option<egui::TextureHandle>, f32)> {
+    if !app.animated_covers || app.shown_video().is_some() {
         app.drop_cover_clip(now);
         return None;
     }
-    if app.cover_clip.as_ref().is_none_or(|c| c.id != track.id) {
-        app.cover_clip = Some(CoverClip { id: track.id.clone(), px: px.max(1), url: None, player: None, frame: None, resized: None });
-        app.backend.request(crate::backend::Req::Canvas(track.clone()));
+    let source = app.animated_covers_source;
+    let spotify_signed_in = app.transfer.has_spotify_session();
+    let needs_lookup = app.cover_clip.as_ref().is_none_or(|c| {
+        c.id != track.id
+            || c.source != source
+            || (source.uses_spotify() && c.spotify_signed_in != spotify_signed_in)
+    });
+    if needs_lookup {
+        let promoted = app
+            .next_cover_clip
+            .as_ref()
+            .is_some_and(|n| {
+                n.id == track.id
+                    && n.source == source
+                    && (!source.uses_spotify() || n.spotify_signed_in == spotify_signed_in)
+            })
+            .then(|| app.next_cover_clip.take())
+            .flatten();
+
+        // Drop only the old active clip (preserve `promoted` which we just took out).
+        if app.cover_clip.take().is_some_and(|c| c.showing() && app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id)) {
+            app.show_cover_colours(now);
+        }
+        if let Some(mut next) = promoted {
+            // If frame #0 was already pre-warmed, mark it fully shown so AutoMix bleed drives
+            // the entire reveal smoothly without double-fading or flashing the 1x1 cover.
+            if let Some((_, at)) = &mut next.frame {
+                *at = now - 10.0;
+            }
+            if next.player.is_none()
+                && let Some(clip) = next.clip.as_ref()
+            {
+                next.px = px.max(1);
+                let data_dir = app.backend.data_dir().to_path_buf();
+                next.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), app.backend.http(), next.px));
+            }
+            app.cover_clip = Some(next);
+        } else {
+            app.cover_clip = Some(CoverClip::pending(track.id.clone(), source, spotify_signed_in, px));
+            app.backend.request(crate::backend::Req::Canvas { track: track.clone(), source });
+        }
     }
+    maybe_prewarm_next_clip(app, ctx, px, now, keep_blur);
     let playing = app.playing();
     let http = app.backend.http();
+    let data_dir = app.backend.data_dir().to_path_buf();
     let c = app.cover_clip.as_mut()?;
     // The window resized or went full screen: the clip again at the new size once it has
     // stayed there a moment (a resize passes through many), the last frame up meanwhile.
     let off = px.max(1) as f32 / c.px as f32;
-    if c.url.is_some() && !(0.8..=1.25).contains(&off) {
+    if c.clip.is_some() && !(0.8..=1.25).contains(&off) {
         match c.resized {
             Some((seen, since)) if seen.abs_diff(px) * 10 <= seen => {
-                if now - since > 0.5 && let Some(url) = c.url.clone() {
+                if now - since > 0.5 && let Some(clip) = c.clip.as_ref() {
                     c.px = px.max(1);
-                    c.player = Some(crate::video::Loop::start(url, http, c.px));
+                    c.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, c.px));
                     c.resized = None;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -2034,12 +2246,12 @@ fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::model::Track, p
         c.resized = None;
     }
     let player = c.player.as_mut().filter(|p| !p.failed())?;
-    // The clip is what's on screen, and a song's single and album covers can differ: its
-    // first frame sets the colours (kept for the song), crossfading from the still cover's.
-    // They stay put while it plays: each theme decides whether its background moves.
+    // Apple Music clips are animated album covers whose first frame sets the colours;
+    // Spotify Canvases are stylized video loops, so they keep the album art's colours.
+    let from_apple = matches!(c.clip, Some(crate::canvas::Found::Apple(_)));
     let mut recolour = false;
     if let Some(f) = player.take_due(now, playing) {
-        if c.frame.is_none() {
+        if c.frame.is_none() && from_apple {
             if app.clip_art.as_ref().is_none_or(|(id, _)| *id != c.id)
                 && let Some(mut art) = crate::art::from_cover_frame(&f.image)
             {
@@ -2048,24 +2260,732 @@ fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::model::Track, p
             }
             recolour = app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id);
         }
+        if keep_blur {
+            let blur_img = crate::video::blur_frame(&f.image);
+            match &mut c.blurred {
+                Some(btex) => overwrite(btex, blur_img),
+                None => c.blurred = Some(ctx.load_texture("cover-clip-blur", blur_img, egui::TextureOptions::LINEAR)),
+            }
+        }
         match &mut c.frame {
             Some((tex, _)) => overwrite(tex, f.image),
             None => c.frame = Some((ctx.load_texture("cover-clip", f.image, egui::TextureOptions::LINEAR), now)),
         }
     }
     let shown = c.frame.as_ref().map_or(0.0, |(_, at)| ((now - at) / theme::secs(0.32)).clamp(0.0, 1.0)) as f32;
-    // Now playing runs at 30 fps while the music plays; paused, only the first frame and
-    // its fade need drawing.
+    // Schedule the next repaint right on the clip's native frame boundary (24/25/30 fps)
+    // to eliminate beat-frequency stutter against a fixed timer.
     if c.frame.is_none() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     } else if shown < 1.0 {
         super::pace::repaint_after(ctx, std::time::Duration::from_millis(16));
+    } else if playing {
+        super::pace::repaint_after(ctx, player.next_frame_wait());
     }
-    let out = c.frame.as_ref().map(|(tex, _)| (tex.clone(), shown));
+    let out = c.frame.as_ref().map(|(tex, _)| (tex.clone(), c.blurred.clone(), shown));
     if recolour {
         app.show_cover_colours(now);
     }
     out
+}
+
+// ---------------------------------------------------------------------------- Canvas Stage layout
+
+/// Form-factor-aware framing for a Canvas clip inside `sheet`:
+/// - Narrow/portrait windows (`view_ar <= src_ar * 1.18`): fill edge-to-edge without letterboxing.
+/// - Wide/ultrawide windows (16:9, 21:9): unclipped full-height stage centered horizontally,
+///   with soft horizontal feathering into the blurred ambient backdrop on the sides.
+fn canvas_stage_rect(sheet: Rect, tex_size: Vec2) -> (Rect, Rect, bool) {
+    let src_ar = if tex_size.y > 0.0 { tex_size.x / tex_size.y } else { 9.0 / 16.0 };
+    let view_ar = if sheet.height() > 0.0 { sheet.width() / sheet.height() } else { 1.0 };
+    if view_ar <= src_ar * 1.18 {
+        (sheet, center_crop_uv(tex_size, sheet.size()), false)
+    } else {
+        let stage_w = (sheet.height() * src_ar).min(sheet.width());
+        let stage = Rect::from_center_size(sheet.center(), vec2(stage_w, sheet.height()));
+        (stage, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), true)
+    }
+}
+
+/// Paints `tex` into `rect` with soft alpha feathering on the left and right edges so a
+/// centered full-height Canvas blends seamlessly into the blurred ambient wings on 16:9 / 21:9.
+fn paint_feathered_video(painter: &egui::Painter, rect: Rect, tex: &egui::TextureHandle, uv: Rect, alpha: f32) {
+    let tint = Color32::WHITE.gamma_multiply(alpha.clamp(0.0, 1.0));
+    let f = 0.09f32;
+    let stops = [(0.0f32, 0.0f32), (f, 1.0), (1.0 - f, 1.0), (1.0, 0.0)];
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    for (i, (frac, a)) in stops.into_iter().enumerate() {
+        let color = tint.gamma_multiply(a);
+        let x = rect.left() + rect.width() * frac;
+        let u = uv.left() + uv.width() * frac;
+        mesh.vertices.push(egui::epaint::Vertex { pos: pos2(x, rect.top()), uv: pos2(u, uv.top()), color });
+        mesh.vertices.push(egui::epaint::Vertex { pos: pos2(x, rect.bottom()), uv: pos2(u, uv.bottom()), color });
+        if i > 0 {
+            let n = i as u32 * 2;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    painter.add(mesh);
+}
+
+/// Whether `sheet` is wide enough for the Canvas Stage side-by-side split (video glides
+/// left, lyrics appear on the right). Narrow/portrait windows keep lyrics centered over the
+/// full-screen blurred video.
+fn canvas_stage_is_wide(sheet: Rect) -> bool {
+    sheet.width() >= 900.0 && sheet.width() / sheet.height().max(1.0) >= 1.15
+}
+
+/// Center-X and size of the foreground Canvas stage in `sheet`, sliding smoothly from
+/// centered (`glide = 0`) to the left (`glide = 1`) on wide screens.
+fn canvas_stage_placed(sheet: Rect, tex_size: Vec2, glide: f32) -> (Rect, Rect, bool) {
+    let (base, uv, feathered) = canvas_stage_rect(sheet, tex_size);
+    if !canvas_stage_is_wide(sheet) || glide <= 0.0001 {
+        return (base, uv, feathered);
+    }
+    let left_zone_w = (sheet.width() * 0.44).max(base.width() + 24.0).min(sheet.width() * 0.52);
+    let left_cx = sheet.left() + (left_zone_w * 0.5).max(base.width() * 0.5 + 16.0);
+    let cx = egui::lerp(base.center().x..=left_cx, glide);
+    (Rect::from_center_size(pos2(cx, base.center().y), base.size()), uv, feathered)
+}
+
+/// Multi-stop cinematic scrim over the Canvas Stage: subtle top shade, clear middle for the
+/// video, a rich smooth dark fade across the bottom behind track info and controls, and on
+/// wide split view a gentle right-side wash for crisp karaoke lyrics.
+pub(super) fn paint_stage_scrim(painter: &egui::Painter, rect: Rect, glide: f32, split_wide: bool) {
+    let mid_dim = if split_wide { 0.08 * glide } else { 0.44 * glide };
+    let top_dim = if split_wide { 0.22 + 0.08 * glide } else { 0.24 + 0.30 * glide };
+    let stops: [(f32, f32); 5] = [
+        (0.00, top_dim),
+        (0.16, mid_dim),
+        (0.50, mid_dim),
+        (0.72, 0.52 + 0.12 * glide),
+        (1.00, 0.90),
+    ];
+    let mut mesh = egui::Mesh::default();
+    for (i, (frac, a)) in stops.into_iter().enumerate() {
+        let color = theme::shade(a.clamp(0.0, 0.96));
+        let y = rect.top() + rect.height() * frac;
+        mesh.vertices.push(egui::epaint::Vertex { pos: pos2(rect.left(), y), uv: egui::epaint::WHITE_UV, color });
+        mesh.vertices.push(egui::epaint::Vertex { pos: pos2(rect.right(), y), uv: egui::epaint::WHITE_UV, color });
+        if i > 0 {
+            let n = i as u32 * 2;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    painter.add(mesh);
+    if split_wide && glide > 0.001 {
+        let right = Rect::from_min_max(pos2(rect.left() + rect.width() * 0.36, rect.top()), rect.max);
+        super::shell::hgradient(painter, right, Color32::TRANSPARENT, theme::shade(0.42 * glide));
+    }
+}
+
+/// Draws the full-screen live blurred Canvas backdrop + crisp foreground Canvas stage across
+/// Now playing's sheet for `Layout::CanvasStage`. When lyrics open on a wide screen, the
+/// crisp Canvas smoothly glides to the left while the blurred live video fills the whole
+/// screen behind both.
+fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, now: f64) {
+    let Some(track) = app.current().cloned() else { return };
+    let panel_open = app.np_tab != NpTab::Art && !(app.np_tab == NpTab::Lyrics && app.no_lyrics());
+    let focus_t = theme::anim_bool(ui.ctx(), "np-stage-focus", panel_open, 0.42);
+    let glide = theme::ease_in_out(focus_t);
+    let split_wide = canvas_stage_is_wide(sheet);
+    let drawn = (sheet.height() * ui.ctx().pixels_per_point()).clamp(360.0, 1080.0) as u32;
+    let painter = ui.painter_at(clip);
+    let clip_frame = cover_clip(app, ui.ctx(), &track, drawn, now, true);
+    let live_tex = clip_frame.as_ref().map(|(t, _, _)| t);
+    let live_blur = clip_frame.as_ref().and_then(|(_, b, _)| b.as_ref());
+    let allow_bleed = app.art_transition && app.automix && app.last_change_automix;
+    let active_bleed = super::bleed::step(
+        ui.ctx(),
+        "np-stage-bleed",
+        &track.id,
+        &track.thumbs,
+        live_tex,
+        live_blur,
+        app.audio.status.mix_progress(),
+        allow_bleed,
+        now,
+    );
+    let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.warming());
+
+    let blur_luma = (175.0 - 35.0 * glide) as u8;
+    // Outgoing Canvas / blurred backdrop underneath while bleeding into the next song.
+    if let Some(bleed) = &active_bleed {
+        let fade_out = 1.0 - bleed.progress;
+        let hold_outgoing = clip_frame.is_some() || canvas_warming;
+        if let Some(prev_blur) = bleed.prev.blur.as_ref().or(bleed.prev.canvas.as_ref()) {
+            let uv = center_crop_uv(prev_blur.size_vec2(), sheet.size());
+            let keep = if hold_outgoing { 1.0 } else { fade_out };
+            painter.image(prev_blur.id(), sheet, uv, Color32::from_gray(blur_luma).gamma_multiply(keep));
+        }
+        if let Some(prev_canvas) = &bleed.prev.canvas {
+            let (stage_rect, uv, feathered) = canvas_stage_placed(sheet, prev_canvas.size_vec2(), glide);
+            let base_alpha = if split_wide { 1.0 } else { 1.0 - glide };
+            let alpha = if hold_outgoing { base_alpha } else { base_alpha * fade_out };
+            if alpha > 0.001 {
+                if feathered {
+                    paint_feathered_video(&painter, stage_rect, prev_canvas, uv, alpha);
+                } else {
+                    painter.image(prev_canvas.id(), stage_rect, uv, Color32::WHITE.gamma_multiply(alpha));
+                }
+            }
+        }
+    }
+
+    if let Some((tex, blurred, shown)) = clip_frame {
+        // Always fill the entire screen behind the stage with the live blurred Canvas so
+        // widescreen wings and lyrics share the video's real colours and motion.
+        let blur_tex = blurred.as_ref().unwrap_or(&tex);
+        let blur_uv = center_crop_uv(blur_tex.size_vec2(), sheet.size());
+        let blur_tint = Color32::from_gray(blur_luma);
+        if let Some(bleed) = &active_bleed {
+            let p = (bleed.progress * shown).clamp(0.0, 1.0);
+            super::bleed::paint_bleed_mesh(&painter, sheet, blur_tex.id(), blur_uv, p, bleed.seed, blur_tint, 0.0, false);
+        } else {
+            painter.image(blur_tex.id(), sheet, blur_uv, blur_tint.gamma_multiply(shown));
+        }
+
+        let (stage_rect, uv, feathered) = canvas_stage_placed(sheet, tex.size_vec2(), glide);
+        let crisp_alpha = if split_wide { 1.0 } else { 1.0 - glide };
+        if crisp_alpha > 0.001 {
+            if let Some(bleed) = &active_bleed {
+                let p = (bleed.progress * shown).clamp(0.0, 1.0);
+                super::bleed::paint_bleed_mesh(
+                    &painter,
+                    stage_rect,
+                    tex.id(),
+                    uv,
+                    p,
+                    bleed.seed,
+                    Color32::WHITE.gamma_multiply(crisp_alpha),
+                    0.0,
+                    feathered,
+                );
+            } else if feathered {
+                paint_feathered_video(&painter, stage_rect, &tex, uv, crisp_alpha * shown);
+            } else {
+                painter.image(tex.id(), stage_rect, uv, Color32::WHITE.gamma_multiply(crisp_alpha * shown));
+            }
+        }
+    }
+    paint_stage_scrim(&painter, sheet, glide, split_wide);
+}
+
+pub(super) enum StageLyricKind {
+    Synced,
+    Plain,
+    None,
+}
+
+/// Whether the current track has synced lyrics, plain-text lyrics, or no lyrics to display
+/// in the Canvas Stage bottom bar.
+pub(super) fn stage_lyric_kind(app: &App, track_id: &str) -> StageLyricKind {
+    let Some((id, set)) = app.lyrics.as_ref().filter(|(id, _)| id == track_id) else {
+        return StageLyricKind::None;
+    };
+    let hide_break_only = app.lyric_prefs.style(app.look()).hide_instrumental_only;
+    let Some(lyrics) = app.lyric_prefs.choose(id, set).and_then(|p| set.get(p)).filter(|l| !hide_break_only || !l.lines.iter().all(|x| x.instrumental)) else {
+        return StageLyricKind::None;
+    };
+    if lyrics.sync == Sync::None {
+        if lyrics.lines.iter().any(|l| !l.text.trim().is_empty()) { StageLyricKind::Plain } else { StageLyricKind::None }
+    } else {
+        StageLyricKind::Synced
+    }
+}
+
+/// Renders the Canvas Stage bottom lyrics bar using the real `karaoke::View` engine so it
+/// gets the exact same smooth character-level horizontal wipe, letter float, glow,
+/// instrumental dots, and vertical line scrolling as the full lyrics panel.
+/// Returns `true` if clicked (to open full lyrics).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_x: f32, bar: Rect, stage_w: f32, now: f64, font_px: f32) -> bool {
+    let resp = named(
+        ui.interact(bar, ui.scope_id().with(("stage-lyric-bar", track_id)), Sense::click()),
+        crate::tr!("settings-lyrics"),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    if h > 0.001 {
+        ui.painter().rect_filled(bar, 10.0, theme::glass(0.11 * h));
+    }
+
+    let text_max = (stage_w - 24.0).max(80.0);
+    let mut clicked = resp.clicked();
+    let Some((id, set)) = app.lyrics.take() else {
+        return clicked;
+    };
+    if id == track_id {
+        let hide_break_only = app.lyric_prefs.style(app.look()).hide_instrumental_only;
+        if let Some(lyrics) = app.lyric_prefs.choose(&id, &set).and_then(|p| set.get(p)).filter(|l| !hide_break_only || !l.lines.iter().all(|x| x.instrumental)) {
+            if lyrics.sync == Sync::None {
+                app.stage_lyric_extra = 0.0;
+                text_at(
+                    ui,
+                    pos2(col_x, bar.center().y - font_px * 0.56),
+                    crate::tr!("player-view-lyrics"),
+                    theme::weighted(crate::preset::Weight::Medium, (font_px - 1.0).max(12.5)),
+                    theme::with_alpha(Color32::WHITE, 0.78),
+                    text_max,
+                );
+            } else {
+                let playing = app.playing();
+                let raw = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
+                let pos = app.lyric_clock.tick(raw, playing, now, app.audio.status.speed() as f64);
+                let t = pos - app.lyric_prefs.offset(&id, lyrics.provider, lyrics.sync == Sync::Word);
+                let (roman, trans) = decorations(app.show_roman, app.show_trans, &app.lyric_prefs.target, app.lyrics_extras.as_ref(), &id, lyrics);
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    id.hash(&mut hasher);
+                    lyrics.provider.key().hash(&mut hasher);
+                    app.theme_id.hash(&mut hasher);
+                    app.lyric_prefs.look.hash(&mut hasher);
+                    "canvas-stage-bar".hash(&mut hasher);
+                    font_px.to_bits().hash(&mut hasher);
+                    hash_roman(&roman, &mut hasher);
+                    trans.hash(&mut hasher);
+                    hasher.finish()
+                };
+                // Give `karaoke::View` a comfortable viewport around the bar and clip strictly
+                // to the single-line band so only the active row shows with full wipe & glow.
+                let krect = Rect::from_center_size(pos2(col_x + text_max / 2.0, bar.center().y), vec2(text_max, 92.0));
+                let clip_band = Rect::from_min_max(pos2(col_x - 2.0, bar.top() - 2.0), pos2(col_x + text_max + 2.0, bar.bottom() + 2.0));
+                let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(krect));
+                line_ui.set_clip_rect(clip_band.intersect(ui.clip_rect()));
+                let style = app.lyric_prefs.style(app.look());
+                let frame = karaoke::Frame {
+                    lyrics,
+                    key,
+                    roman,
+                    trans: Vec::new(),
+                    t,
+                    playing,
+                    now,
+                    rect: krect,
+                    style,
+                    accent: app.accent_color(),
+                    centered: false,
+                    own: karaoke::Own {
+                        scale: 1.0,
+                        weight: app.lyric_prefs.weight,
+                        deco_scale: 0.9,
+                        size: Some(font_px),
+                        anchor: Some(0.5),
+                        padding: Some(0.0),
+                        ink: None,
+                        follow: true,
+                        active_row: true,
+                        single_line: true,
+                    },
+                    fullscreen: false,
+                    glass_chip: None,
+                    quick_scroll: app.quick_lyric_scroll,
+                    soft: false,
+                    copy_menu: false,
+                };
+                let mut view = std::mem::take(&mut app.stage_lyric_view);
+                let out = view.show(&mut line_ui, frame);
+                app.stage_lyric_view = view;
+                app.stage_lyric_extra = out.bg_extra;
+                if out.seek.is_some() {
+                    clicked = true;
+                }
+                if out.animating && !app.window_hidden {
+                    super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+                }
+            }
+        }
+    }
+    app.lyrics = Some((id, set));
+
+    widgets::icon_at(
+        ui,
+        pos2(col_x + stage_w - 8.0, bar.center().y),
+        icon::CHEVRON_RIGHT,
+        16.0,
+        theme::with_alpha(Color32::WHITE, 0.55 + 0.35 * h),
+    );
+    clicked
+}
+
+/// Now playing content for `Layout::CanvasStage`:
+/// - Unfocused (`NpTab::Art`): centered Canvas stage over full-screen live blurred video,
+///   bottom title/artist + native Like/More buttons, animated single-line karaoke lyrics bar,
+///   and integrated native controls in fullscreen.
+/// - Focused (`Lyrics` / `UpNext` / `Related` / `Comments`):
+///   - On wide screens: Canvas + title block glide smoothly to the left, while the full
+///     karaoke lyrics / queue slide in on the right over the live blurred video.
+///   - On narrow/portrait screens: centered focused panel over the full-screen blurred video.
+fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::Track, no_lyrics: bool, now: f64) {
+    let panel_open = app.np_tab != NpTab::Art && !(app.np_tab == NpTab::Lyrics && no_lyrics);
+    if panel_open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.np_tab = NpTab::Art;
+    }
+    let panel_open = app.np_tab != NpTab::Art && !(app.np_tab == NpTab::Lyrics && no_lyrics);
+    // Remember which panel tab was open so closing back to Canvas keeps rendering that tab
+    // during the slide-out animation instead of briefly flashing Up next.
+    let last_tab_id = egui::Id::unique("np-stage-last-tab");
+    let shown_tab = if panel_open {
+        ui.ctx().data_mut(|d| d.insert_temp(last_tab_id, app.np_tab));
+        app.np_tab
+    } else {
+        ui.ctx().data(|d| d.get_temp::<NpTab>(last_tab_id)).unwrap_or(NpTab::Lyrics)
+    };
+    let focus_t = theme::anim_bool(ui.ctx(), "np-stage-focus", panel_open, 0.42);
+    let glide = theme::ease_in_out(focus_t);
+    let sheet = ui.ctx().content_rect();
+    let split_wide = canvas_stage_is_wide(sheet);
+    let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.showing());
+    let tex_size = app.cover_clip.as_ref().and_then(|c| c.frame.as_ref()).map_or(vec2(720.0, 1280.0), |(tex, _)| tex.size_vec2());
+    let (placed_stage, _, _) = canvas_stage_placed(sheet, tex_size, glide);
+
+    let stage_vis = if split_wide { 1.0 } else { 1.0 - glide };
+    if stage_vis > 0.001 {
+        let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(content));
+        sui.multiply_opacity(stage_vis);
+        let centered_w = if has_canvas {
+            (content.height() * (9.0 / 16.0)).max(460.0).min(content.width() - 24.0).min(620.0)
+        } else {
+            (content.height() * 0.58).max(480.0).min(content.width() - 24.0).min(620.0)
+        };
+        let split_w = placed_stage.width().clamp(320.0, 460.0).min(content.width() * 0.44);
+        let stage_w = if split_wide { egui::lerp(centered_w..=split_w, glide) } else { centered_w };
+        let stage_cx = if split_wide { placed_stage.center().x } else { content.center().x };
+        let col_x = (stage_cx - stage_w / 2.0).max(content.left());
+
+        let has_lyric_bar = !matches!(stage_lyric_kind(app, &track.id), StageLyricKind::None);
+        if !has_lyric_bar {
+            app.stage_lyric_extra = 0.0;
+        }
+        let lyric_vis = 1.0 - glide;
+        let extra_h = app.stage_lyric_extra;
+        let fs_controls_h = if app.fullscreen { 164.0 * (1.0 - glide) } else { 0.0 };
+        let lyric_bar_h = if has_lyric_bar || (split_wide && glide > 0.01) { 42.0 + extra_h * lyric_vis } else { 0.0 };
+        let title_block_h = 62.0;
+        let bottom_pad = if app.fullscreen { 12.0 } else { 10.0 };
+        let stack_h = title_block_h + lyric_bar_h + fs_controls_h + bottom_pad;
+        let stack_top = (content.bottom() - stack_h).max(content.top() + 40.0);
+
+        // Upper interactive stage area: centered or slid left.
+        let stage_left = if split_wide { (placed_stage.left() - 12.0).max(content.left()) } else { content.left() };
+        let stage_right = if split_wide { (placed_stage.right() + 12.0).min(content.right()) } else { content.right() };
+        let upper = Rect::from_min_max(pos2(stage_left, content.top()), pos2(stage_right, stack_top));
+        let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.showing());
+        let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.warming());
+        let active_bleed = (app.art_transition && app.automix && app.last_change_automix)
+            .then(|| super::bleed::peek(sui.ctx(), "np-stage-bleed"))
+            .flatten();
+        let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
+        if !has_canvas && !hold_canvas_bleed {
+            // Generous hero album cover when a track has no Spotify Canvas or Apple Music clip.
+            let max_hero = if app.fullscreen { 600.0 } else { 540.0 };
+            let hero_side = (upper.height() - 18.0).min(content.width() * 0.58).clamp(200.0, max_hero);
+            let left_side = placed_stage.width().max(content.width() * 0.36).min(upper.height() - 20.0).clamp(180.0, 440.0);
+            let side = if split_wide { egui::lerp(hero_side..=left_side, glide) } else { hero_side };
+            let art_cx = if split_wide { stage_cx } else { upper.center().x };
+            let art = Rect::from_center_size(pos2(art_cx, upper.center().y), Vec2::splat(side));
+            let radius = (app.look().cover.radius + 4.0).min(side * 0.22);
+            widgets::soft_shadow(&sui, art, radius, 58.0, 0.58 * stage_vis);
+            let px = (side * sui.ctx().pixels_per_point()) as u32;
+            if let Some(bleed) = active_bleed {
+                if !bleed.prev.thumbs.is_empty() && bleed.prev.canvas.is_none() {
+                    widgets::paint_cover_px(&sui, art, &bleed.prev.thumbs, radius, 1.0, px);
+                }
+                if let Some((tex_id, uv)) = super::bleed::cover_texture(sui.ctx(), &track.thumbs, art.size(), px) {
+                    super::bleed::paint_bleed_mesh(
+                        sui.painter(),
+                        art,
+                        tex_id,
+                        uv,
+                        bleed.progress,
+                        bleed.seed,
+                        Color32::WHITE.gamma_multiply(stage_vis),
+                        radius,
+                        false,
+                    );
+                } else {
+                    widgets::paint_cover_px(&sui, art, &track.thumbs, radius, bleed.progress, px);
+                }
+            } else {
+                widgets::paint_cover_px(&sui, art, &track.thumbs, radius, 1.0, px);
+            }
+        }
+        let stage_hit = named(
+            sui.interact(upper, sui.scope_id().with(("stage-play", &track.id)), Sense::click()),
+            if split_wide && panel_open {
+                crate::tr!("player-back-to-canvas")
+            } else if app.playing() {
+                crate::tr!("ui-pause")
+            } else {
+                crate::tr!("ui-play")
+            },
+        );
+        if stage_hit.clicked() {
+            if split_wide && panel_open {
+                app.np_tab = NpTab::Art;
+            } else {
+                app.actions.push(Action::TogglePlay);
+            }
+        }
+        if stage_hit.hovered() {
+            app.volume_wheel.pointed(upper, None);
+        }
+
+        // Bottom overlay stack: Title + Artist + native Like/More, karaoke single-line Lyrics bar
+        // (or Back-to-Canvas button when slid left), plus fullscreen controls when in fullscreen.
+        let mut y = stack_top;
+        let heard = app.playing_track().cloned().unwrap_or_else(|| track.clone());
+
+        let actions_w = 82.0;
+        let text_w = (stage_w - actions_w - 12.0).max(120.0);
+        let title_font = theme::bold(24.0);
+        let artist_font = theme::regular(15.5);
+        widgets::title_at(&sui, pos2(col_x, y), &track.title, track.explicit, title_font, Color32::WHITE, text_w);
+        let artists = track.artist_line();
+        widgets::linked_text(&sui, pos2(col_x, y + 30.0), &artists, &track.artists, artist_font, theme::with_alpha(Color32::WHITE, 0.72), text_w, &mut app.actions);
+
+        let btn_y = y + 26.0;
+        let liked = app.heard_liked();
+        let like_rect = Rect::from_center_size(pos2(col_x + stage_w - 60.0, btn_y), Vec2::splat(36.0));
+        let like_resp = named(
+            sui.interact(like_rect, sui.scope_id().with(("stage-like", &track.id)), Sense::click()),
+            if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") },
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let lh = theme::anim_bool(sui.ctx(), like_resp.id.with("h"), like_resp.hovered(), 0.12);
+        sui.painter().circle_filled(like_rect.center(), 18.0, theme::glass(0.11 + 0.08 * lh));
+        widgets::icon_at(&sui, like_rect.center(), icon::HEART, 17.0, if liked { app.accent_color() } else { Color32::WHITE });
+        if like_resp.clicked()
+            && let Some(action) = app.heard_like_action(!liked)
+        {
+            app.actions.push(action);
+        }
+
+        let more_rect = Rect::from_center_size(pos2(col_x + stage_w - 18.0, btn_y), Vec2::splat(34.0));
+        let mut mui = sui.new_child(egui::UiBuilder::new().max_rect(more_rect));
+        options_menu(app, &mut mui, &heard, false, false);
+
+        y += title_block_h;
+
+        // Animated single-line karaoke lyrics bar (expands smoothly when a background vocal pops up below).
+        if has_lyric_bar && lyric_vis > 0.01 {
+            let bar = Rect::from_min_size(pos2(col_x - 8.0, y), vec2(stage_w + 16.0, 38.0 + extra_h));
+            let mut lui = sui.new_child(egui::UiBuilder::new().max_rect(bar));
+            lui.multiply_opacity(lyric_vis);
+            if stage_karaoke_bar(app, &mut lui, &track.id, col_x, bar, stage_w, now, 16.0) {
+                app.np_tab = NpTab::Lyrics;
+            }
+        }
+        if split_wide && glide > 0.45 {
+            // Subtle Back-to-Canvas pill crossfading into the same slot under the slid-left video.
+            let back_w = 142.0;
+            let back_rect = Rect::from_min_size(pos2(col_x, y + 3.0), vec2(back_w, 32.0));
+            let mut bui = sui.new_child(egui::UiBuilder::new().max_rect(back_rect));
+            bui.multiply_opacity(((glide - 0.45) / 0.55).clamp(0.0, 1.0));
+            let back = named(bui.interact(back_rect, bui.scope_id().with("stage-back-left"), Sense::click()), crate::tr!("player-back-to-canvas"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let bh = theme::anim_bool(bui.ctx(), back.id.with("h"), back.hovered(), 0.12);
+            bui.painter().rect_filled(back_rect, 16.0, theme::glass(0.14 + 0.08 * bh));
+            widgets::icon_at(&bui, pos2(back_rect.left() + 15.0, back_rect.center().y), icon::CHEVRON_LEFT, 15.0, Color32::WHITE);
+            text_at(&bui, pos2(back_rect.left() + 26.0, back_rect.center().y - 8.0), crate::tr!("player-back-to-canvas"), theme::weighted(crate::preset::Weight::Medium, 13.0), Color32::WHITE, back_w - 34.0);
+            if back.clicked() {
+                app.np_tab = NpTab::Art;
+            }
+        }
+        y += lyric_bar_h;
+
+        if app.fullscreen && 1.0 - glide > 0.01 {
+            let mut fui = sui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(col_x, y), vec2(stage_w, 164.0))));
+            fui.multiply_opacity(1.0 - glide);
+            stage_fullscreen_controls(app, &mut fui, Rect::from_min_size(pos2(col_x, y), vec2(stage_w, 164.0)), no_lyrics);
+        }
+    }
+
+    // Lyrics / Up Next / Related / Comments panel:
+    // - Wide screen: glides in smoothly on the RIGHT beside the slid-left Canvas!
+    // - Narrow/portrait screen: centered panel over the full-screen blurred video.
+    if glide > 0.001 && shown_tab != NpTab::Art {
+        if split_wide {
+            let right_left = (placed_stage.right() + 36.0).max(content.left() + content.width() * 0.45);
+            let slide_x = 44.0 * (1.0 - glide);
+            let panel_box = Rect::from_min_max(pos2(right_left + slide_x, content.top()), pos2(content.right() + slide_x, content.bottom()));
+            let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(panel_box));
+            rui.set_clip_rect(Rect::from_min_max(pos2(right_left, content.top()), content.max).intersect(ui.clip_rect()));
+            rui.multiply_opacity(glide);
+            match shown_tab {
+                NpTab::Lyrics => lyrics_panel(app, &mut rui, panel_box, now, false),
+                NpTab::Related => super::related::panel(app, &mut rui, now),
+                NpTab::Comments => super::comments::panel(app, &mut rui),
+                NpTab::UpNext => super::shell::queue_list(app, &mut rui, "np"),
+                NpTab::Art => {}
+            }
+        } else {
+            let panel_w = content.width().min(760.0);
+            let rise = 24.0 * (1.0 - glide);
+            let panel_box = Rect::from_min_size(
+                pos2(content.center().x - panel_w / 2.0, content.top() + rise),
+                vec2(panel_w, content.height()),
+            );
+            let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(panel_box));
+            pui.set_clip_rect(content.intersect(ui.clip_rect()));
+            pui.multiply_opacity(glide);
+
+            let top = Rect::from_min_size(panel_box.min, vec2(panel_w, 52.0));
+            let mini_art = Rect::from_min_size(top.min + vec2(0.0, 4.0), Vec2::splat(44.0));
+            widgets::paint_cover(&pui, mini_art, &track.thumbs, 8.0, 1.0);
+            let back_w = 138.0;
+            let info_x = mini_art.right() + 12.0;
+            let info_w = (top.right() - info_x - back_w - 12.0).max(80.0);
+            text_at(&pui, pos2(info_x, top.top() + 6.0), &track.title, theme::semibold(15.5), Color32::WHITE, info_w);
+            text_at(&pui, pos2(info_x, top.top() + 27.0), &track.artist_line(), theme::regular(13.0), theme::with_alpha(Color32::WHITE, 0.68), info_w);
+
+            let back_rect = Rect::from_min_size(pos2(top.right() - back_w, top.center().y - 16.0), vec2(back_w, 32.0));
+            let back = named(pui.interact(back_rect, pui.scope_id().with("stage-back"), Sense::click()), crate::tr!("player-back-to-canvas"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let bh = theme::anim_bool(pui.ctx(), back.id.with("h"), back.hovered(), 0.12);
+            pui.painter().rect_filled(back_rect, 16.0, theme::glass(0.12 + 0.08 * bh));
+            widgets::icon_at(&pui, pos2(back_rect.left() + 15.0, back_rect.center().y), icon::CHEVRON_LEFT, 15.0, Color32::WHITE);
+            text_at(&pui, pos2(back_rect.left() + 26.0, back_rect.center().y - 8.0), crate::tr!("player-back-to-canvas"), theme::weighted(crate::preset::Weight::Medium, 13.0), Color32::WHITE, back_w - 34.0);
+            if back.clicked() {
+                app.np_tab = NpTab::Art;
+            }
+
+            let body_rect = Rect::from_min_max(pos2(panel_box.left(), top.bottom() + 8.0), panel_box.max);
+            let mut rui = pui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+            rui.set_clip_rect(body_rect.intersect(content).intersect(ui.clip_rect()));
+            match shown_tab {
+                NpTab::Lyrics => lyrics_panel(app, &mut rui, body_rect, now, true),
+                NpTab::Related => super::related::panel(app, &mut rui, now),
+                NpTab::Comments => super::comments::panel(app, &mut rui),
+                NpTab::UpNext => super::shell::queue_list(app, &mut rui, "np"),
+                NpTab::Art => {}
+            }
+        }
+    }
+}
+
+/// Native fullscreen controls below the single-line lyrics bar on `Layout::CanvasStage`.
+fn stage_fullscreen_controls(app: &mut App, ui: &mut Ui, area: Rect, no_lyrics: bool) {
+    let status = app.audio.status.clone();
+    let total = status.duration().map_or(0.0, |d| d.as_secs_f32());
+    let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
+
+    // Seek bar + elapsed/remaining timestamps.
+    let seek_hit = Rect::from_min_size(area.min, vec2(area.width(), 20.0));
+    let resp = named(ui.interact(seek_hit, ui.scope_id().with("stage-fs-seek"), Sense::click_and_drag()), crate::tr!("ui-seek"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    app.seek_wheel.hover(&resp);
+    let track_h = if resp.hovered() || resp.dragged() { 6.0 } else { 4.5 };
+    let bar = Rect::from_center_size(seek_hit.center(), vec2(area.width(), track_h));
+    ui.painter().rect_filled(bar, track_h / 2.0, theme::with_alpha(Color32::WHITE, 0.22));
+    if total > 0.0 {
+        let frac = (pos / total).clamp(0.0, 1.0);
+        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height()));
+        ui.painter().rect_filled(fill, track_h / 2.0, theme::with_alpha(Color32::WHITE, 0.86));
+        super::automix_card::paint_seek_zone(app, ui, bar, total, track_h / 2.0);
+        if (resp.dragged() || resp.clicked())
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let target = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) * total;
+            if resp.dragged() {
+                app.seek_drag = Some(target);
+            } else {
+                app.seek_drag = None;
+                app.actions.push(Action::Seek(target));
+            }
+        }
+        if resp.drag_stopped()
+            && let Some(target) = app.seek_drag.take()
+        {
+            app.actions.push(Action::Seek(target));
+        }
+    }
+    let time_y = seek_hit.bottom() + 2.0;
+    let time_font = theme::weighted(crate::preset::Weight::Medium, 12.0);
+    let time_col = theme::with_alpha(Color32::WHITE, 0.58);
+    widgets::time_at(ui, pos2(area.left(), time_y), egui::Align2::LEFT_TOP, &super::fmt_time(pos as u32), time_font.clone(), time_col);
+    widgets::time_at(ui, pos2(area.right(), time_y), egui::Align2::RIGHT_TOP, &super::fmt_end(pos, total, true), time_font, time_col);
+
+    // Transport controls: Previous, Play/Pause, Next.
+    let ctl_y = time_y + 42.0;
+    let cx = area.center().x;
+    for (dx, glyph, sz, label, act) in [
+        (-84.0f32, icon::SKIP_BACK, 28.0f32, crate::tr!("ui-previous"), 0u8),
+        (0.0, if app.playing() || app.buffering { icon::PAUSE } else { icon::PLAY }, 40.0, if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, 1),
+        (84.0, icon::SKIP_FORWARD, 28.0, crate::tr!("ui-next"), 2),
+    ] {
+        let r = Rect::from_center_size(pos2(cx + dx, ctl_y), Vec2::splat(52.0));
+        let b = named(ui.interact(r, ui.scope_id().with(("stage-fs-ctl", act)), Sense::click()), label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), b.id.with("h"), b.hovered(), 0.12);
+        widgets::icon_at(ui, r.center(), glyph, sz * (1.0 + 0.06 * h), theme::with_alpha(Color32::WHITE, 0.88 + 0.12 * h));
+        if b.clicked() {
+            match act {
+                0 => app.prev(),
+                1 => app.actions.push(Action::TogglePlay),
+                _ => app.next(),
+            }
+        }
+    }
+
+    // Volume bar.
+    let vol_y = ctl_y + 44.0;
+    let vol = app.audio.volume();
+    let mute_r = Rect::from_center_size(pos2(area.left() + 10.0, vol_y), Vec2::splat(24.0));
+    let mute_b = named(ui.interact(mute_r, ui.scope_id().with("stage-fs-mute"), Sense::click()), crate::tr!("ui-mute"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    widgets::icon_at(ui, mute_r.center(), if vol <= 0.001 { icon::VOLUME_X } else { icon::VOLUME_1 }, 16.0, theme::with_alpha(Color32::WHITE, 0.65));
+    if mute_b.clicked() {
+        super::mini::toggle_mute(app, ui);
+    }
+    let vol_hit = Rect::from_min_max(pos2(area.left() + 30.0, vol_y - 10.0), pos2(area.right() - 30.0, vol_y + 10.0));
+    let vol_b = named(ui.interact(vol_hit, ui.scope_id().with("stage-fs-vol"), Sense::click_and_drag()), crate::tr!("ui-volume"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let vbar = Rect::from_center_size(vol_hit.center(), vec2(vol_hit.width(), 4.5));
+    ui.painter().rect_filled(vbar, 2.25, theme::with_alpha(Color32::WHITE, 0.22));
+    ui.painter().rect_filled(Rect::from_min_size(vbar.min, vec2(vbar.width() * vol.clamp(0.0, 1.0), vbar.height())), 2.25, theme::with_alpha(Color32::WHITE, 0.82));
+    if (vol_b.clicked() || vol_b.dragged())
+        && let Some(p) = vol_b.interact_pointer_pos()
+    {
+        app.audio.set_volume(((p.x - vbar.left()) / vbar.width()).clamp(0.0, 1.0));
+    }
+    widgets::icon_at(ui, pos2(area.right() - 10.0, vol_y), icon::VOLUME_2, 16.0, theme::with_alpha(Color32::WHITE, 0.65));
+
+    // Bottom quick icons: Lyrics, AutoMix, Output device, Up next.
+    let foot_y = vol_y + 34.0;
+    let lyr_r = Rect::from_center_size(pos2(cx - 108.0, foot_y), Vec2::splat(36.0));
+    let lyr_b = named(ui.interact(lyr_r, ui.scope_id().with("stage-fs-lyrics"), Sense::click()), crate::tr!("settings-lyrics"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    widgets::icon_at(ui, lyr_r.center(), icon::MIC_VOCAL, 19.0, theme::with_alpha(Color32::WHITE, if no_lyrics { 0.3 } else { 0.78 }));
+    if lyr_b.clicked() && !no_lyrics {
+        app.np_tab = NpTab::Lyrics;
+    }
+
+    let am_r = Rect::from_center_size(pos2(cx - 36.0, foot_y), Vec2::splat(36.0));
+    let am_b = named(ui.interact(am_r, ui.scope_id().with("stage-fs-automix"), Sense::click()), crate::tr!("player-automix-preview"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let am_col = if app.automix { Color32::from_rgb(0x4D, 0xA6, 0xFF) } else { theme::with_alpha(Color32::WHITE, 0.78) };
+    widgets::icon_at(ui, am_r.center(), icon::SPARKLES, 19.0, am_col);
+    super::automix_card::popup(app, &am_b);
+
+    let out_r = Rect::from_center_size(pos2(cx + 36.0, foot_y), Vec2::splat(36.0));
+    let out_b = named(ui.interact(out_r, ui.scope_id().with("stage-fs-output"), Sense::click()), crate::tr!("settings-output-device"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let kind = app.destination.kind();
+    widgets::icon_at(ui, out_r.center(), kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon), 19.0, theme::with_alpha(Color32::WHITE, 0.78));
+    let popup = widgets::menu_popup(&out_b).align(egui::RectAlign::TOP).align_alternatives(&[egui::RectAlign::BOTTOM]);
+    super::pages::play_on_menu(app, out_b.clicked(), popup, 320.0);
+
+    let q_r = Rect::from_center_size(pos2(cx + 108.0, foot_y), Vec2::splat(36.0));
+    let q_b = named(ui.interact(q_r, ui.scope_id().with("stage-fs-queue"), Sense::click()), crate::tr!("ui-up-next"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    widgets::icon_at(ui, q_r.center(), icon::LIST_MUSIC, 19.0, theme::with_alpha(Color32::WHITE, 0.78));
+    if q_b.clicked() {
+        app.np_tab = NpTab::UpNext;
+    }
 }
 
 /// Play videos at most `height` tall, the one on show too: it carries on from where the
@@ -2152,6 +3072,10 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
 // ------------------------------------------------------------------ lyrics
 
 fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool) {
+    lyrics_panel_sized(app, ui, rect, now, centered, None);
+}
+
+pub(super) fn lyrics_panel_sized(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool, size_override: Option<f32>) {
     // Lent out for the frame rather than cloned (the drawing needs `app` mutably).
     let Some((id, set)) = app.lyrics.take() else {
         ui.add_space(rect.height() * 0.35);
@@ -2167,7 +3091,7 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
         if lyrics.sync == Sync::None {
             plain_lyrics(app, ui, panel, lyrics);
         } else {
-            synced(app, ui, panel, &id, lyrics, now, centered);
+            synced(app, ui, panel, &id, lyrics, now, centered, size_override);
         }
     } else {
         ui.add_space(rect.height() * 0.4);
@@ -2232,7 +3156,8 @@ pub(super) fn hash_roman(roman: &[Option<karaoke::Roman<'_>>], h: &mut impl std:
     }
 }
 
-fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now: f64, narrow: bool) {
+#[allow(clippy::too_many_arguments)]
+fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now: f64, narrow: bool, size_override: Option<f32>) {
     let style = app.lyric_prefs.style(app.look());
     let accent = app.accent_color();
     let centered = narrow;
@@ -2250,18 +3175,19 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         lyrics.unison.hash(&mut h);
         app.theme_id.hash(&mut h);
         app.lyric_prefs.look.hash(&mut h);
+        size_override.map(f32::to_bits).hash(&mut h);
         hash_roman(&roman, &mut h);
         trans.hash(&mut h);
         h.finish()
     };
-    let own = karaoke::Own { scale: app.lyric_prefs.text_scale, weight: app.lyric_prefs.weight, deco_scale: app.lyric_prefs.deco_scale, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false };
+    let own = karaoke::Own { scale: app.lyric_prefs.text_scale, weight: app.lyric_prefs.weight, deco_scale: app.lyric_prefs.deco_scale, size: size_override, anchor: None, padding: None, ink: None, follow: false, active_row: false, single_line: false };
     let fullscreen = app.fullscreen;
     let glass_chip = app.look().app.glass.instrumental;
     let quick_scroll = app.quick_lyric_scroll;
     let frame = karaoke::Frame { lyrics, key, roman, trans, t, playing, now, rect, style, accent, centered, own, fullscreen, glass_chip, quick_scroll, soft: false, copy_menu: true };
     // The view lives in `app`; the frame borrows `app` for decorations, so swap it out.
     let mut view = std::mem::take(&mut app.lyric_view);
-    let out = if karaoke::dev_off("view") { karaoke::Out { seek: None, animating: true, user_scrolling: false, active_h: 0.0, copied: None } } else { view.show(ui, frame) };
+    let out = if karaoke::dev_off("view") { karaoke::Out { seek: None, animating: true, user_scrolling: false, active_h: 0.0, bg_extra: 0.0, copied: None } } else { view.show(ui, frame) };
     app.lyric_view = view;
     copied_toast(app, out.copied);
     if let Some(s) = out.seek {
@@ -2744,5 +3670,48 @@ mod tests {
         assert!(lyrics_panel_wanted(None, true, true));
         assert!(lyrics_panel_wanted(Some(false), false, true));
         assert!(!lyrics_panel_wanted(Some(false), true, true));
+    }
+
+    #[test]
+    fn center_crop_uv_preserves_aspect_ratio_for_vertical_canvas() {
+        use super::{Rect, center_crop_uv, pos2};
+        // 9:16 portrait canvas into a 1:1 square cover crops vertically, keeping full width.
+        let uv = center_crop_uv(vec2(720.0, 1280.0), vec2(400.0, 400.0));
+        assert_eq!(uv.left(), 0.0);
+        assert_eq!(uv.right(), 1.0);
+        assert!((uv.height() - 9.0 / 16.0).abs() < 1e-4, "{uv:?}");
+        assert!((uv.center().y - 0.5).abs() < 1e-4, "{uv:?}");
+        // 1:1 square cover stays uncropped.
+        let sq = center_crop_uv(vec2(720.0, 720.0), vec2(400.0, 400.0));
+        assert_eq!(sq, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+    }
+
+    #[test]
+    fn canvas_stage_framing_adapts_to_portrait_widescreen_and_ultrawide() {
+        use super::{Rect, canvas_stage_rect, pos2};
+        let canvas = vec2(720.0, 1280.0);
+        // 9:16 portrait window: fills edge-to-edge with no horizontal feathering.
+        let phone = Rect::from_min_size(pos2(0.0, 0.0), vec2(450.0, 800.0));
+        let (r, _, feathered) = canvas_stage_rect(phone, canvas);
+        assert_eq!(r, phone);
+        assert!(!feathered);
+        // 16:9 widescreen window: centered full-height unclipped 9:16 stage, feathered.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
+        let (r, uv, feathered) = canvas_stage_rect(wide, canvas);
+        assert!(feathered);
+        assert_eq!(r.height(), 1080.0);
+        assert!((r.width() - 1080.0 * 9.0 / 16.0).abs() < 1.0);
+        assert!((r.center().x - 960.0).abs() < 1.0);
+        assert_eq!(uv, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        // 21:9 ultrawide window: same unclipped full-height centered stage, feathered.
+        let ultra = Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1080.0));
+        let (r, _, feathered) = canvas_stage_rect(ultra, canvas);
+        assert!(feathered);
+        assert_eq!(r.height(), 1080.0);
+        assert!((r.center().x - 1280.0).abs() < 1.0);
+        // Opening lyrics on a wide screen slides the Canvas cleanly to the left.
+        let (slid, _, _) = super::canvas_stage_placed(wide, canvas, 1.0);
+        assert!(slid.center().x < wide.center().x - 200.0);
+        assert!(slid.left() >= wide.left());
     }
 }
