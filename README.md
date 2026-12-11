@@ -1,28 +1,57 @@
+> [!NOTE]
+> **Community Fork of [`grapedjuice/ytm-rs`](https://github.com/grapedjuice/ytm-rs)**
+>
+> This repository is a custom community fork of [ytm-rs](https://github.com/grapedjuice/ytm-rs) by [grapedjuice](https://github.com/grapedjuice) and its contributors, licensed under [GPL-3.0](LICENSE). Full credit for the core native client, audio engine, themes, lyrics renderer, and desktop integrations belongs to the upstream project.
+>
+> Releases built from this fork are published on [`Jiggymcballs/ytm-rs`](https://github.com/Jiggymcballs/ytm-rs/releases) and the in-app updater tracks this fork's releases.
+
 <div align="center">
   <img src="assets/icon/icon.png" alt="ytm-rs app icon" width="96">
-  <h1>ytm-rs</h1>
-  <p><strong>YouTube Music in a fast, native desktop app.</strong></p>
+  <h1>ytm-rs <small>(Jiggymcballs Fork)</small></h1>
+  <p><strong>YouTube Music in a fast, native desktop app — extended with Spotify Canvas, Canvas Stage theme, portrait mini player, and toggleable AI AutoMix.</strong></p>
   <p>Built in Rust with egui and rodio. No Electron, no browser-based player, and around 130 MB of memory while playing.</p>
 
   <p>
-    <a href="https://github.com/grapedjuice/ytm-rs/releases/latest"><img src="https://img.shields.io/github/v/release/grapedjuice/ytm-rs?style=flat-square&color=ff4e45" alt="Latest release"></a>
-    <a href="https://github.com/grapedjuice/ytm-rs/releases"><img src="https://img.shields.io/github/downloads/grapedjuice/ytm-rs/total?style=flat-square&color=ff4e45" alt="Downloads"></a>
+    <a href="https://github.com/Jiggymcballs/ytm-rs/releases/latest"><img src="https://img.shields.io/github/v/release/Jiggymcballs/ytm-rs?style=flat-square&color=ff4e45" alt="Latest fork release"></a>
+    <a href="https://github.com/Jiggymcballs/ytm-rs/releases"><img src="https://img.shields.io/github/downloads/Jiggymcballs/ytm-rs/total?style=flat-square&color=ff4e45" alt="Fork downloads"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-333?style=flat-square" alt="Platforms">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/grapedjuice/ytm-rs?style=flat-square&color=333" alt="License: GPL-3.0"></a>
-    <a href="https://ko-fi.com/grapedjuice"><img src="https://img.shields.io/badge/Ko--fi-support-ff4e45?style=flat-square&logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
-    <a href="https://discord.gg/wj9ycNgHV6"><img src="https://img.shields.io/badge/Discord-join-5865f2?style=flat-square&logo=discord&logoColor=white" alt="Join the Discord"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Jiggymcballs/ytm-rs?style=flat-square&color=333" alt="License: GPL-3.0"></a>
+    <a href="https://github.com/grapedjuice/ytm-rs"><img src="https://img.shields.io/badge/upstream-grapedjuice%2Fytm--rs-24292e?style=flat-square&logo=github" alt="Upstream project"></a>
   </p>
 
   <p>
-    <a href="https://grapedjuice.github.io/ytm-rs/">Website</a> ·
-    <a href="https://github.com/grapedjuice/ytm-rs/releases/latest">Download</a> ·
+    <a href="#whats-new-in-this-fork">What's New in This Fork</a> ·
+    <a href="https://github.com/Jiggymcballs/ytm-rs/releases/latest">Download</a> ·
     <a href="#features">Features</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#building-from-source">Build from source</a> ·
-    <a href="https://github.com/grapedjuice/ytm-rs/discussions">Discussions</a> ·
-    <a href="https://discord.gg/wj9ycNgHV6">Discord</a>
+    <a href="https://github.com/grapedjuice/ytm-rs">Upstream ytm-rs</a>
   </p>
 </div>
+
+## What's New in This Fork
+
+Built on top of upstream `ytm-rs` (0.4.2+), this fork adds native visual playback and DJ-style transition features while keeping baseline memory (~130 MB) and binary size lean:
+
+- **Spotify Canvas & Apple Music Animated Covers:**
+  - Plays looping vertical Spotify Canvas `.mp4` videos in Now Playing and the mini player alongside Apple Music animated covers (uses your existing signed-in Spotify session from *Transfer from Spotify*, decoded natively with pure Rust + OpenH264).
+  - Bounded 50 MB LRU disk cache (`spotify_canvas/`), automatic background pre-caching of the upcoming track's Canvas, and just-in-time frame pre-warming before track changes for seamless Canvas-to-Canvas transitions.
+  - Configurable priority in **Settings › Appearance › Animated covers source** (*Spotify first*, *Apple Music first*, *Spotify only*, or *Apple Music only*).
+- **Canvas Stage Theme & Portrait Mini Player:**
+  - New **Canvas Stage** dark theme (`assets/themes/presets/canvas-stage.json`): full-screen live blurred Canvas backdrop, unclipped full-height foreground video on widescreen/portrait displays, larger album-art fallback for tracks without a Canvas, and smooth side-by-side split when opening lyrics (Canvas glides left while lyrics appear on the right).
+  - Animated single-line karaoke lyrics bar at the bottom using the full character-level wipe/glow/float engine, with smooth pop-up background vocals right underneath the active line.
+  - Reworked **portrait mini player** (`270×430` default, freely resizable) for Canvas Stage: full-bleed looping Canvas or blurred cover art, hover-reveal controls (Pin, Full Window, Close, Like, Transport, Volume, interactive seek bar), and click-to-flip full scrollable karaoke lyrics.
+- **Toggleable AI AutoMix & Organic Cover Bleed:**
+  - Optional on-demand neural transition engine powered by dynamically loaded ONNX Runtime (`ort` `load-dynamic` — zero DLL loaded and zero extra RAM while AutoMix is off).
+  - Downloads quantized `Beat This!` (beat/downbeat tracking) and `Open-Unmix UMX-HQ` (vocal mask estimation) models on demand into `%LOCALAPPDATA%\ytm-rs\automix\`, pairs them with Krumhansl-Schmuckler Camelot key detection, caches per-track analyses on disk (~4 KB JSON), and drops ONNX sessions immediately after each pass.
+  - Plans per-pair transitions (variable beat-counted length, incoming downbeat cueing, vocal-clash avoidance, live/spoken-word guard) rendered through 24 dB/oct Butterworth filter sweeps, midpoint bass swap, and beat-synced tape echo-out tails.
+  - Dual-deck **AutoMix preview card** (click the sparkle icon in the player bar) showing both tracks' BPM, Camelot keys, 3-band colored waveforms, beat ticks, blend window, and golden equal-power curves, plus a seekbar blend-zone highlight.
+  - **Organic cover/Canvas bleed** transitions that blend artwork seamlessly strictly during active AutoMix transitions (disabled automatically on manual skips or standard playback).
+- **New Settings Toggles:**
+  - **Settings › Playback:** *AutoMix (AI)* toggle (disables manual crossfade slider while active), *AutoMix when skipping* (off by default so manual skips switch immediately), *Cover art transitions*, *Mini-player cover transitions*, *AutoMix AI model* download/delete controls, and *AutoMix performance* CPU budget (*Efficient* / *Balanced* / *Performance*).
+  - **Settings › Appearance:** *Animated covers* toggle and *Animated covers source* priority picker.
+
+---
 
 <p align="center">
   <img src="docs/readme/v2/hero.jpg" alt="ytm-rs playing Espresso by Sabrina Carpenter with synced lyrics in the Apple Music theme, in front of the Home page, with the mini player floating over both" width="100%">
@@ -43,6 +72,7 @@ Most YouTube Music desktop apps are the website running in a hidden browser. ytm
 
 ## Table of contents
 
+- [What's New in This Fork](#whats-new-in-this-fork)
 - [Why ytm-rs](#why-ytm-rs)
 - [Features](#features)
 - [Screenshots](#screenshots)
@@ -107,9 +137,10 @@ Most YouTube Music desktop apps are the website running in a hidden browser. ytm
 
 ## Installation
 
-Downloads for every platform are on the [latest release](https://github.com/grapedjuice/ytm-rs/releases/latest). Once installed, ytm-rs keeps itself up to date; you can turn this off, or switch to nightly builds, in **Settings › About › Updates**.
+Downloads for every platform are on this fork's [latest release](https://github.com/Jiggymcballs/ytm-rs/releases/latest) (or get the official signed upstream builds from [`grapedjuice/ytm-rs`](https://github.com/grapedjuice/ytm-rs/releases/latest)). Once installed, this fork checks `Jiggymcballs/ytm-rs` for updates; you can turn this off in **Settings › About › Updates**.
 
-Free code signing for Windows provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](CODE_SIGNING.md).
+> [!NOTE]
+> Community fork builds are **unsigned**, so Windows SmartScreen or macOS Gatekeeper may show a first-run warning. On Windows, click **More info → Run anyway**.
 
 Update checks use GitHub's API, which allows 60 requests an hour without a token, shared by everyone on your IP address. Behind a busy VPN, proxy or shared network, that can run out. If Settings says GitHub is limiting update checks, create a [personal access token](https://github.com/settings/personal-access-tokens/new) (it needs no permissions; public repositories only) and set it as the `YTM_GITHUB_TOKEN` environment variable. ytm-rs sends it only to `api.github.com`.
 
@@ -145,7 +176,7 @@ Sign-ins are kept in your login Keychain. Jam links don't open the app on macOS 
 <summary><b>Linux</b></summary>
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/grapedjuice/ytm-rs/main/linux/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Jiggymcballs/ytm-rs/main/linux/install.sh | sh
 ```
 
 This installs ytm-rs for your user (no root) in `~/.local/lib/ytm-rs`, with a `ytm-rs` command and an app menu entry. If WebKitGTK, other required libraries or desktop-file-utils (which lets the browser open jam links in the app) are missing, it installs them too (that step asks for your password). You can also download `ytm-rs-<version>-linux-x86_64.tar.gz`, extract it and run `./install.sh`.
@@ -197,7 +228,7 @@ Sign-ins are still kept by the system (Credential Manager, Keychain or your keyr
 You need the [Rust toolchain](https://rustup.rs/).
 
 ```sh
-git clone https://github.com/grapedjuice/ytm-rs.git
+git clone https://github.com/Jiggymcballs/ytm-rs.git
 cd ytm-rs
 ```
 
