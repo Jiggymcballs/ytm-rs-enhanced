@@ -60,9 +60,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-const ALL_RELEASES: &str = "https://api.github.com/repos/Jiggymcballs/ytm-rs/releases";
-const BY_TAG: &str = "https://api.github.com/repos/Jiggymcballs/ytm-rs/releases/tags/v";
-pub const RELEASES: &str = "https://github.com/Jiggymcballs/ytm-rs/releases";
+const ALL_RELEASES: &str = "https://api.github.com/repos/Jiggymcballs/ytm-rs-enhanced/releases";
+const BY_TAG: &str = "https://api.github.com/repos/Jiggymcballs/ytm-rs-enhanced/releases/tags/v";
+pub const RELEASES: &str = "https://github.com/Jiggymcballs/ytm-rs-enhanced/releases";
 
 /// The first argument of the staged helper (see [`apply_main`]).
 const APPLY_FLAG: &str = "--apply-update";
