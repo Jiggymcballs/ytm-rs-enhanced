@@ -1239,6 +1239,9 @@ pub struct Backend {
     translate: Arc<crate::translate::Client>,
     /// The upcoming track, resolved and downloading ahead of time.
     prefetched: StreamSlot,
+    /// Queue track id that `prefetched` was requested for (may differ from the stream id
+    /// when a music video resolves to its song version).
+    prefetched_for: Arc<std::sync::Mutex<Option<String>>>,
     /// A track staged into the audio engine for gapless handoff.
     staged: StagedSlot,
     /// The stream most recently started, kept so a replay of a fully downloaded song
@@ -1297,7 +1300,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), canvas_task: Default::default(), canvas_prefetch_task: Default::default(), new_playlists: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), prefetched_for: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), canvas_task: Default::default(), canvas_prefetch_task: Default::default(), new_playlists: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -2312,6 +2315,7 @@ impl Backend {
         static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let ticket = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
         let generation = self.audio.status.wanted_gen.load(Ordering::Relaxed);
+        let listed_id = video_id.clone();
         // Looked up now, so the play doesn't wait for it.
         let video_id = match self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await {
             Some(song) => song.id,
@@ -2346,6 +2350,7 @@ impl Backend {
         if let Some((_, old)) = prefetched.replace((video_id, shared)) {
             old.cancel();
         }
+        *self.prefetched_for.lock().unwrap() = Some(listed_id);
         Ok(())
     }
 
@@ -3576,9 +3581,13 @@ impl Backend {
     }
 
     /// Clones `(current_stream, prefetched_next_stream)` for background AutoMix AI analysis.
+    /// The prefetched slot returns its queue track id so song-version lookups still match.
     pub fn automix_streams(&self) -> [Option<(String, Arc<crate::stream::Shared>)>; 2] {
         let cur = self.current.lock().unwrap().clone();
-        let next = self.prefetched.lock().unwrap().clone();
+        let next = self.prefetched.lock().unwrap().clone().map(|(stream_id, shared)| {
+            let listed = self.prefetched_for.lock().unwrap().clone().unwrap_or(stream_id);
+            (listed, shared)
+        });
         [cur, next]
     }
 

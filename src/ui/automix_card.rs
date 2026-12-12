@@ -17,8 +17,28 @@ const MID_COLOR: Color32 = Color32::from_rgb(0x8C, 0xE0, 0x5B);
 const HIGH_COLOR: Color32 = Color32::from_rgb(0xF6, 0xDC, 0xD6);
 const WINDOW_BLUE: Color32 = Color32::from_rgb(0x4D, 0xA6, 0xFF);
 const CURVE_GOLD: Color32 = Color32::from_rgb(0xF6, 0xC4, 0x45);
-const CAMELOT_BG: Color32 = Color32::from_rgb(0xF2, 0xD7, 0xB8);
-const CAMELOT_FG: Color32 = Color32::from_rgb(0x28, 0x1D, 0x12);
+const CAMELOT_FG: Color32 = Color32::from_rgb(0x20, 0x18, 0x22);
+
+/// Pastel background pill tint keyed to the Camelot wheel position (`1A..12B`) so each
+/// harmonic key has a clean visual identity matching the dual-deck card style.
+fn camelot_bg(key: &str) -> Color32 {
+    let s = key.trim();
+    let num: u8 = s.get(..s.len().saturating_sub(1)).and_then(|n| n.parse().ok()).unwrap_or(5);
+    match num {
+        1 => Color32::from_rgb(0xB8, 0xE8, 0xD8),
+        2 => Color32::from_rgb(0xC5, 0xEB, 0xBE),
+        3 => Color32::from_rgb(0xE4, 0xEA, 0xB5),
+        4 => Color32::from_rgb(0xF6, 0xDF, 0xB4),
+        5 => Color32::from_rgb(0xF2, 0xD7, 0xB8),
+        6 => Color32::from_rgb(0xF7, 0xC6, 0xBE),
+        7 => Color32::from_rgb(0xF4, 0xB8, 0xCC),
+        8 => Color32::from_rgb(0xE8, 0xB8, 0xE6),
+        9 => Color32::from_rgb(0xD3, 0xBE, 0xF5),
+        10 => Color32::from_rgb(0xBE, 0xC8, 0xF7),
+        11 => Color32::from_rgb(0xB8, 0xDF, 0xF7),
+        _ => Color32::from_rgb(0xB5, 0xEC, 0xEC),
+    }
+}
 
 /// Paints the glowing sky-blue AutoMix transition zone on the seek bar using the AI
 /// planner's exact `[transition_start .. transition_start + fade_secs]` span when ready.
@@ -151,36 +171,78 @@ fn card_body(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(6.0);
 
-    // Outgoing track row (cover, title/artist, BPM, Camelot key pill, duration).
+    // Outgoing track row (cover, title/artist, live/native BPM, Camelot key pill, duration).
+    let live_tempo = status.automix_tempo_ratio();
+    let ramping_now = (live_tempo - 1.0).abs() >= 0.006;
+    if ramping_now {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+    }
     if let Some(t) = &current {
-        let bpm = snapshot.as_ref().map(|s| s.outgoing.bpm).filter(|&b| b > 40.0).map(|b| b.round() as u16);
+        let native_bpm = snapshot.as_ref().map(|s| s.outgoing.bpm).filter(|&b| b > 40.0);
+        let bpm_label = match native_bpm {
+            Some(native) => {
+                let live = (native * live_tempo).round() as u16;
+                let nat = native.round() as u16;
+                if ramping_now && live != nat {
+                    Some(crate::tr!("player-automix-bpm-ramp", from = live, to = nat))
+                } else {
+                    Some(crate::tr!("player-automix-bpm", bpm = nat))
+                }
+            }
+            None if app.automix => {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                Some(crate::tr!("player-automix-bpm-pending").to_owned())
+            }
+            None => None,
+        };
         let key = snapshot.as_ref().map(|s| s.outgoing.camelot.as_str()).filter(|k| !k.is_empty());
-        track_row(ui, w, t, bpm, key, total);
+        track_row(ui, w, t, bpm_label.as_deref(), key, total, ramping_now);
     }
 
     ui.add_space(8.0);
 
-    // Dual 3-band waveform stage with glowing blue transition window & golden fade curves.
-    let stage_h = 166.0;
+    // Dual 3-band waveform stage with glowing blue transition window, golden fade curves,
+    // and centered blend duration pill (`8 sec`).
+    let stage_h = 172.0;
     let (stage, _) = ui.allocate_exact_size(vec2(w, stage_h), egui::Sense::hover());
     paint_waveform_stage(ui, stage, snapshot.as_ref(), pos, start_secs, blend_secs, status.mix_progress(), app.automix);
 
     ui.add_space(8.0);
 
-    // Incoming track row (with its own analyzed BPM & Camelot key once prefetched).
+    // Incoming track row (with its own analyzed BPM, beatmatch start hint, & Camelot key).
     if let Some(next) = &upcoming {
         let next_dur = next.duration.map_or(0.0, |d| d as f32);
         let inc = snapshot.as_ref().and_then(|s| s.incoming.as_ref()).filter(|i| i.track_id == next.id);
-        let bpm = inc.map(|i| i.bpm).filter(|&b| b > 40.0).map(|b| b.round() as u16);
+        let plan_tempo = snapshot
+            .as_ref()
+            .filter(|_| inc.is_some())
+            .map(|s| s.plan.initial_tempo_ratio)
+            .unwrap_or(1.0);
+        let bpm_label = match inc.map(|i| i.bpm).filter(|&b| b > 40.0) {
+            Some(native) => {
+                let nat = native.round() as u16;
+                let matched = (native * plan_tempo).round() as u16;
+                if app.automix && (plan_tempo - 1.0).abs() >= 0.008 && matched != nat {
+                    Some(crate::tr!("player-automix-bpm-ramp", from = matched, to = nat))
+                } else {
+                    Some(crate::tr!("player-automix-bpm", bpm = nat))
+                }
+            }
+            None if app.automix => {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                Some(crate::tr!("player-automix-bpm-pending").to_owned())
+            }
+            None => None,
+        };
         let key = inc.map(|i| i.camelot.as_str()).filter(|k| !k.is_empty());
-        track_row(ui, w, next, bpm, key, next_dur);
+        track_row(ui, w, next, bpm_label.as_deref(), key, next_dur, false);
     } else {
         let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::hover());
         text_at(ui, pos2(r.left() + 4.0, r.center().y - 7.5), crate::tr!("player-automix-no-next"), theme::regular(12.0), theme::text_dim(), w - 8.0);
     }
 }
 
-fn track_row(ui: &mut Ui, w: f32, t: &crate::model::Track, bpm: Option<u16>, camelot: Option<&str>, dur_secs: f32) {
+fn track_row(ui: &mut Ui, w: f32, t: &crate::model::Track, bpm_label: Option<&str>, camelot: Option<&str>, dur_secs: f32, highlight_bpm: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 42.0), egui::Sense::hover());
     let art = Rect::from_min_size(r.min, Vec2::splat(40.0));
     paint_cover(ui, art, &t.thumbs, 7.0, 1.0);
@@ -190,14 +252,14 @@ fn track_row(ui: &mut Ui, w: f32, t: &crate::model::Track, bpm: Option<u16>, cam
     let dur_w = dur_g.size().x;
 
     let mut right_col_w = dur_w + 8.0;
-    if let Some(bpm) = bpm {
-        let bpm_txt = crate::tr!("player-automix-bpm", bpm = bpm);
-        let bpm_g = widgets::galley(ui, &bpm_txt, theme::semibold(11.5), theme::text(), 86.0);
+    if let Some(bpm_txt) = bpm_label {
+        let bpm_col = if highlight_bpm { WINDOW_BLUE } else { theme::text() };
+        let bpm_g = widgets::galley(ui, bpm_txt, theme::semibold(11.5), bpm_col, 118.0);
         right_col_w = right_col_w.max(bpm_g.size().x + 8.0);
-        ui.painter().galley(pos2(r.right() - bpm_g.size().x, r.top() + 3.0), bpm_g, theme::text());
+        ui.painter().galley(pos2(r.right() - bpm_g.size().x, r.top() + 3.0), bpm_g, bpm_col);
         ui.painter().galley(pos2(r.right() - dur_w, r.top() + 21.0), dur_g, theme::text_dim());
 
-        // Camelot key badge (`5A`) sitting immediately to the left of the duration, matching the reference card.
+        // Color-coded Camelot key badge (`7A`, `10A`) sitting immediately to the left of the duration.
         if let Some(key) = camelot {
             let kg = widgets::galley(ui, key, theme::bold(10.5), CAMELOT_FG, 40.0);
             let pill_w = (kg.size().x + 10.0).max(24.0);
@@ -206,7 +268,7 @@ fn track_row(ui: &mut Ui, w: f32, t: &crate::model::Track, bpm: Option<u16>, cam
                 pos2(r.right() - dur_w - pill_w - 6.0, r.top() + 20.5),
                 vec2(pill_w, pill_h),
             );
-            ui.painter().rect_filled(pill, 4.0, CAMELOT_BG);
+            ui.painter().rect_filled(pill, 4.0, camelot_bg(key));
             ui.painter().galley(pos2(pill.center().x - kg.size().x * 0.5, pill.center().y - kg.size().y * 0.5), kg, CAMELOT_FG);
             right_col_w = right_col_w.max(dur_w + pill_w + 14.0);
         }
@@ -232,10 +294,12 @@ fn paint_waveform_stage(
     automix_on: bool,
 ) {
     let p = ui.painter();
+    let pill_reserve = if automix_on && blend_secs > 0.0 { 14.0 } else { 0.0 };
+    let wave_area = Rect::from_min_max(stage.min, pos2(stage.right(), stage.bottom() - pill_reserve));
     let lane_gap = 6.0;
-    let lane_h = (stage.height() - lane_gap) * 0.5;
-    let top_lane = Rect::from_min_size(stage.min, vec2(stage.width(), lane_h));
-    let bot_lane = Rect::from_min_size(pos2(stage.left(), top_lane.bottom() + lane_gap), vec2(stage.width(), lane_h));
+    let lane_h = (wave_area.height() - lane_gap) * 0.5;
+    let top_lane = Rect::from_min_size(wave_area.min, vec2(wave_area.width(), lane_h));
+    let bot_lane = Rect::from_min_size(pos2(wave_area.left(), top_lane.bottom() + lane_gap), vec2(wave_area.width(), lane_h));
 
     // Scale the sky-blue window width subtly with the AI-planned duration (3.5s..13s)
     // so users visually feel shorter vs longer transitions right in the card!
@@ -372,6 +436,19 @@ fn paint_waveform_stage(
         let px = egui::lerp(win_left..=win_right, t);
         p.line_segment([pos2(px, top_win.top()), pos2(px, bot_win.bottom())], Stroke::new(1.5, Color32::WHITE));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
+
+    // --------------------------------------------------- Centered duration pill (`8 sec`)
+    if automix_on && blend_secs > 0.0 {
+        let secs_i = blend_secs.round().max(1.0) as u32;
+        let label = crate::tr!("player-automix-duration-pill", secs = secs_i);
+        let g = widgets::galley(ui, &label, theme::semibold(11.0), Color32::WHITE, 80.0);
+        let pill_w = (g.size().x + 20.0).max(52.0);
+        let pill_h = 22.0;
+        let pill_r = Rect::from_center_size(pos2(stage.center().x, bot_win.bottom() + 4.0), vec2(pill_w, pill_h));
+        p.rect_filled(pill_r, pill_h * 0.5, Color32::from_rgba_unmultiplied(44, 44, 52, 235));
+        p.rect_stroke(pill_r, pill_h * 0.5, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.10)), StrokeKind::Inside);
+        p.galley(pos2(pill_r.center().x - g.size().x * 0.5, pill_r.center().y - g.size().y * 0.5), g, Color32::WHITE);
     }
 }
 

@@ -827,21 +827,42 @@ impl App {
             return;
         }
         let Some(cur_track) = self.current().cloned() else { return };
+        let playing_id = self.playing_id().map(str::to_owned);
         let next_track = self.queue.upcoming().cloned();
         let [cur_slot, next_slot] = self.backend.automix_streams();
-        let Some((_, cur_shared)) = cur_slot.filter(|(id, s)| *id == cur_track.id && s.is_complete() && !s.feed) else {
+        let Some((_, cur_shared)) = cur_slot.filter(|(id, s)| {
+            (*id == cur_track.id || playing_id.as_deref() == Some(id.as_str())) && s.is_complete() && !s.feed
+        }) else {
             return;
         };
+        // Prefetched streams start in `head_only` mode (~10s buffered until a reader opens
+        // them). Opening a non-seekable decoder for the incoming intro wakes the stream
+        // download automatically, so we do NOT wait for `is_complete()` on `next_slot`!
         let next_ready = next_track.as_ref().and_then(|nt| {
             next_slot
                 .as_ref()
-                .filter(|(id, s)| *id == nt.id && s.is_complete() && !s.feed)
+                .filter(|(id, s)| {
+                    *id == nt.id
+                        && s.error().is_none()
+                        && !s.feed
+                        && (s.is_complete() || s.head_in_memory() >= Duration::from_secs(2))
+                })
                 .map(|(_, s)| (nt.id.clone(), nt.duration.map_or(0.0, |d| d as f32), s.clone()))
         });
         let models = crate::audio::automix_models::paths();
         let want_neural = models.is_some();
-        let next_id = next_ready.as_ref().map(|(id, _, _)| id.clone());
-        let key = (self.generation, cur_track.id.clone(), next_id, want_neural);
+        let next_cached_id = if next_ready.is_none() {
+            next_track
+                .as_ref()
+                .and_then(|nt| crate::audio::automix_ai::load_cached(&nt.id, want_neural).and_then(|a| a.intro.map(|_| nt.id.clone())))
+        } else {
+            None
+        };
+        let next_key_id = next_ready
+            .as_ref()
+            .map(|(id, _, _)| id.clone())
+            .or(next_cached_id.clone());
+        let key = (self.generation, cur_track.id.clone(), next_key_id, want_neural);
         if self.automix_analyzed.as_ref() == Some(&key) {
             return;
         }
@@ -901,10 +922,12 @@ impl App {
                     true,
                     sessions.as_mut(),
                 );
-                let inc_a = next_ready.and_then(|(nid, ndur, nshared)| {
-                    let eff_dur = if nshared.duration_ms > 0 { nshared.duration_ms as f32 / 1000.0 } else { ndur };
-                    crate::audio::automix_ai::analyze_section(&nid, eff_dur, nshared, false, sessions.as_mut())
-                });
+                let inc_a = next_ready
+                    .and_then(|(nid, ndur, nshared)| {
+                        let eff_dur = if nshared.duration_ms > 0 { nshared.duration_ms as f32 / 1000.0 } else { ndur };
+                        crate::audio::automix_ai::analyze_section(&nid, eff_dur, nshared, false, sessions.as_mut())
+                    })
+                    .or_else(|| next_cached_id.and_then(|nid| crate::audio::automix_ai::load_cached(&nid, want_neural)));
 
                 // Immediately drop ONNX sessions so native inference RAM returns to baseline.
                 drop(sessions);
@@ -918,14 +941,18 @@ impl App {
                         plan.transition_beats = 0;
                         plan.transition_start = outgoing.duration_secs;
                         plan.style = crate::audio::automix_plan::PlanStyle::EqualPower;
+                        plan.initial_tempo_ratio = 1.0;
+                        plan.tempo_hold_secs = 0.0;
+                        plan.tempo_ramp_secs = 0.0;
                     }
                     log::info!(
-                        "automix: planned {:?} {:.1}s ({} beats) at {:.1}s -> cue {:.1}s [out {}bpm/{} in {}bpm/{}] neural={}",
+                        "automix: planned {:?} {:.1}s ({} beats) at {:.1}s -> cue {:.1}s tempo={:.3}x [out {}bpm/{} in {}bpm/{}] neural={}",
                         plan.style,
                         plan.fade_secs,
                         plan.transition_beats,
                         plan.transition_start,
                         plan.incoming_cue_secs,
+                        plan.initial_tempo_ratio,
                         outgoing.bpm.round(),
                         if outgoing.camelot.is_empty() { "-" } else { &outgoing.camelot },
                         inc_a.as_ref().map_or(0.0, |i| i.bpm.round()),

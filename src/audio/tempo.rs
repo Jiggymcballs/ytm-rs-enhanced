@@ -210,10 +210,56 @@ const DRAIN: usize = 8192;
 /// the next one's.
 const BLOCK: usize = 1024;
 
+/// Smooth per-track beatmatch tempo envelope for AutoMix transitions:
+/// starts the incoming track at `start_ratio` (matched to the outgoing track's BPM,
+/// pitch preserved), holds steady for `hold_secs` while the two tracks overlap, then
+/// glides smoothly along a smoothstep S-curve back to `1.0` (the track's original BPM)
+/// over `ramp_secs`.
+#[derive(Clone, Copy, Debug)]
+pub struct TempoRamp {
+    pub start_ratio: f32,
+    pub hold_secs: f32,
+    pub ramp_secs: f32,
+    elapsed_secs: f64,
+}
+
+impl TempoRamp {
+    pub fn new(start_ratio: f32, hold_secs: f32, ramp_secs: f32) -> Self {
+        Self {
+            start_ratio: start_ratio.clamp(MIN_SPEED, MAX_SPEED),
+            hold_secs: hold_secs.max(0.0),
+            ramp_secs: ramp_secs.max(0.1),
+            elapsed_secs: 0.0,
+        }
+    }
+
+    /// Current tempo multiplier (`start_ratio` during hold, smoothly gliding to `1.0`).
+    pub fn current_ratio(&self) -> f32 {
+        let e = self.elapsed_secs as f32;
+        if e <= self.hold_secs {
+            return self.start_ratio;
+        }
+        let u = ((e - self.hold_secs) / self.ramp_secs).clamp(0.0, 1.0);
+        // Smoothstep S-curve: zero slope at start & end so acceleration feels completely natural.
+        let s = u * u * (3.0 - 2.0 * u);
+        self.start_ratio + (1.0 - self.start_ratio) * s
+    }
+
+    /// Advances the ramp by `dt_secs` of output audio. Returns `true` while still active.
+    pub fn advance(&mut self, dt_secs: f64) -> bool {
+        self.elapsed_secs += dt_secs.max(0.0);
+        (self.elapsed_secs as f32) < self.hold_secs + self.ramp_secs
+    }
+}
+
 /// A song at the listener's speed and pitch.
 pub struct Tempo<S> {
     inner: S,
     speed: Arc<Speed>,
+    /// Optional AutoMix beatmatch ramp (pitch-preserving stretch overlay, auto-clears at 1.0).
+    automix_ramp: Option<TempoRamp>,
+    /// Live AutoMix tempo multiplier (f32 bits) published for UI telemetry & clock extrapolation.
+    live_ratio: Option<Arc<AtomicU32>>,
     /// The song's format when it started: one for its whole length.
     channels: rodio::ChannelCount,
     rate: rodio::SampleRate,
@@ -247,6 +293,23 @@ pub struct Tempo<S> {
 impl<S: rodio::Source> Tempo<S> {
     /// `inner` starts `at` into the song; `pos` follows where it's up to.
     pub fn new(inner: S, speed: Arc<Speed>, at: Duration, pos: Arc<AtomicU64>) -> Self {
+        Self::build(inner, speed, at, pos, None, None)
+    }
+
+    /// Like [`Tempo::new`], with an initial AutoMix beatmatch `ramp` active from sample #0.
+    pub fn new_with_ramp(inner: S, speed: Arc<Speed>, at: Duration, pos: Arc<AtomicU64>, ramp: TempoRamp, live_ratio: Arc<AtomicU32>) -> Self {
+        live_ratio.store(ramp.current_ratio().to_bits(), Ordering::Relaxed);
+        Self::build(inner, speed, at, pos, Some(ramp), Some(live_ratio))
+    }
+
+    fn build(
+        inner: S,
+        speed: Arc<Speed>,
+        at: Duration,
+        pos: Arc<AtomicU64>,
+        automix_ramp: Option<TempoRamp>,
+        live_ratio: Option<Arc<AtomicU32>>,
+    ) -> Self {
         let (channels, rate) = (inner.channels(), inner.sample_rate());
         let ch = channels.get() as usize;
         let stretch = Stretch::new(rate.get(), ch);
@@ -255,6 +318,8 @@ impl<S: rodio::Source> Tempo<S> {
         let mut t = Self {
             inner,
             speed,
+            automix_ramp,
+            live_ratio,
             channels,
             rate,
             pos,
@@ -275,8 +340,16 @@ impl<S: rodio::Source> Tempo<S> {
             out_ms: Vec::with_capacity(BLOCK),
             out_pos: 0,
         };
-        t.reset(at);
+        t.reset_inner(at, false);
         t
+    }
+
+    fn effective_stages(&self) -> (f32, f32) {
+        let (stretch, resample) = self.speed.stages();
+        match self.automix_ramp {
+            Some(ramp) => ((stretch * ramp.current_ratio()).clamp(MIN_SPEED, MAX_SPEED), resample),
+            None => (stretch, resample),
+        }
     }
 
     fn ch(&self) -> usize {
@@ -284,6 +357,16 @@ impl<S: rodio::Source> Tempo<S> {
     }
 
     fn reset(&mut self, at: Duration) {
+        self.reset_inner(at, true);
+    }
+
+    fn reset_inner(&mut self, at: Duration, clear_ramp: bool) {
+        if clear_ramp {
+            self.automix_ramp = None;
+            if let Some(live) = &self.live_ratio {
+                live.store(1.0f32.to_bits(), Ordering::Relaxed);
+            }
+        }
         let ch = self.ch();
         self.buf.clear();
         self.buf.resize(HISTORY * ch, 0.0);
@@ -325,13 +408,27 @@ impl<S: rodio::Source> Tempo<S> {
         self.out_ms.clear();
         self.out_pos = 0;
         while self.out_ms.len() < BLOCK && self.next_frame() {}
+        if let Some(mut ramp) = self.automix_ramp {
+            let dt = self.out_ms.len() as f64 / self.rate.get().max(1) as f64;
+            if ramp.advance(dt) {
+                if let Some(live) = &self.live_ratio {
+                    live.store(ramp.current_ratio().to_bits(), Ordering::Relaxed);
+                }
+                self.automix_ramp = Some(ramp);
+            } else {
+                self.automix_ramp = None;
+                if let Some(live) = &self.live_ratio {
+                    live.store(1.0f32.to_bits(), Ordering::Relaxed);
+                }
+            }
+        }
     }
 
     /// The song's next frames, stretched as far as the resampler needs, onto `mid`.
     /// False once the song's over.
     fn stretched(&mut self) -> bool {
-        let (stretch, _) = self.speed.stages();
-        if stretch != 1.0 {
+        let (stretch, _) = self.effective_stages();
+        if (stretch - 1.0).abs() > 1e-4 {
             return self.stretch_hop(stretch);
         }
         // Back from the stretch: on from where its last window left off, which is near
@@ -474,7 +571,7 @@ impl<S: rodio::Source> Tempo<S> {
     /// The next frame, resampled to the pitch (and, not keeping it, the speed), onto
     /// `out`. False once the song's over.
     fn next_frame(&mut self) -> bool {
-        let (_, ratio) = self.speed.stages();
+        let (_, ratio) = self.effective_stages();
         if ratio == 1.0 {
             self.mid_t = self.mid_t.round();
         } else if self.kernel.ratio != ratio {
@@ -877,5 +974,40 @@ mod tests {
         assert_eq!(pos.load(Ordering::Relaxed), 2000);
         let rest = t.count() as f32 / 2.0 / RATE as f32;
         assert!((rest - 0.8).abs() < 0.03, "{rest}");
+    }
+
+    #[test]
+    fn automix_tempo_ramp_holds_glides_smoothly_and_clears_on_seek() {
+        use rodio::Source;
+        let mut ramp = TempoRamp::new(0.88, 2.0, 4.0);
+        assert!((ramp.current_ratio() - 0.88).abs() < 1e-5);
+        assert!(ramp.advance(1.5));
+        assert!((ramp.current_ratio() - 0.88).abs() < 1e-5);
+        // Halfway through the 4s glide (at t = 4.0s), smoothstep is 0.5 -> midpoint 0.94.
+        assert!(ramp.advance(2.5));
+        assert!((ramp.current_ratio() - 0.94).abs() < 1e-4, "got {}", ramp.current_ratio());
+        // Past 6.0s, ramp finishes at 1.0.
+        assert!(!ramp.advance(2.5));
+        assert!((ramp.current_ratio() - 1.0).abs() < 1e-5);
+
+        // Live Tempo with ramp preserves pitch (~440 Hz), stretches duration, then settles at 1.0x.
+        let speed = Arc::new(Speed::default());
+        let pos = Arc::new(AtomicU64::new(0));
+        let live = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let mut t = Tempo::new_with_ramp(
+            sine(440.0, 4.0),
+            speed,
+            Duration::ZERO,
+            pos,
+            TempoRamp::new(0.88, 1.0, 1.5),
+            live.clone(),
+        );
+        // Starts at 0.88x.
+        let r0 = f32::from_bits(live.load(Ordering::Relaxed));
+        assert!((r0 - 0.88).abs() < 0.01, "start ratio {r0}");
+        // Seeking immediately clears the ramp back to 1.0x.
+        let _: Vec<f32> = t.by_ref().take(10_000).collect();
+        t.try_seek(Duration::from_secs(1)).unwrap();
+        assert!((f32::from_bits(live.load(Ordering::Relaxed)) - 1.0).abs() < 1e-5);
     }
 }

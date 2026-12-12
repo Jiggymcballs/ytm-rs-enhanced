@@ -45,6 +45,13 @@ pub struct TransitionPlan {
     pub bass_swap_frac: f32,
     /// Beat-synced echo delay (seconds) for `EchoOut` / filter tail, or `0.0` for none.
     pub echo_delay_secs: f32,
+    /// Starting tempo multiplier for the incoming track to beatmatch the outgoing track's BPM
+    /// (`1.0` = no tempo change). Smoothly glides back to `1.0` over `tempo_ramp_secs`.
+    pub initial_tempo_ratio: f32,
+    /// How long (seconds) the incoming track holds `initial_tempo_ratio` during the blend.
+    pub tempo_hold_secs: f32,
+    /// How long (seconds) the incoming track smoothly glides from `initial_tempo_ratio` back to `1.0`.
+    pub tempo_ramp_secs: f32,
     /// True when produced with neural beat/vocal model evidence.
     pub neural: bool,
 }
@@ -187,6 +194,9 @@ pub fn plan_transition(outgoing: &TrackAnalysis, incoming: Option<&TrackAnalysis
             style: PlanStyle::EqualPower,
             bass_swap_frac: 0.5,
             echo_delay_secs: 0.0,
+            initial_tempo_ratio: 1.0,
+            tempo_hold_secs: 0.0,
+            tempo_ramp_secs: 0.0,
             neural: outgoing.neural,
         };
     }
@@ -209,7 +219,8 @@ pub fn plan_transition(outgoing: &TrackAnalysis, incoming: Option<&TrackAnalysis
     let beat_secs = if out_bpm > 40.0 { 60.0 / out_bpm } else { 0.5 };
     let ratio = octave_tempo_ratio(out_bpm, in_bpm);
     let tempo_diff = (ratio - 1.0).abs();
-    let beat_matchable = out_bpm > 40.0 && in_bpm > 40.0 && out_conf >= 0.45 && in_conf >= 0.45 && tempo_diff <= 0.09;
+    // Since the engine actively beatmatches up to ~16%, pairs within ±15% BPM can DJ-blend cleanly.
+    let beat_matchable = out_bpm > 40.0 && in_bpm > 40.0 && out_conf >= 0.45 && in_conf >= 0.45 && tempo_diff <= 0.15;
 
     let harmonic = incoming
         .and_then(|inc| camelot_compatible(&outgoing.camelot, &inc.camelot))
@@ -361,6 +372,24 @@ pub fn plan_transition(outgoing: &TrackAnalysis, incoming: Option<&TrackAnalysis
         _ => 0.0,
     };
 
+    // Compute beatmatch starting tempo ratio for the incoming track so it enters at the
+    // outgoing track's BPM (octave-folded, clamped to transparent WSOLA bounds [0.84..1.18])
+    // and smoothly glides back to its native 1.0x BPM.
+    let (initial_tempo_ratio, tempo_hold_secs, tempo_ramp_secs) = if fade_secs > 0.5 && out_bpm > 40.0 && in_bpm > 40.0 {
+        // Incoming speed multiplier needed to make `in_bpm` match `out_bpm`.
+        let match_ratio = octave_tempo_ratio(in_bpm, out_bpm).clamp(0.84, 1.18);
+        let delta = (match_ratio - 1.0).abs();
+        if delta >= 0.008 {
+            let hold = (fade_secs * 0.55).clamp(1.5, 6.0);
+            let ramp = (fade_secs * 0.45 + delta * 42.0).clamp(4.0, 14.0);
+            (match_ratio, hold, ramp)
+        } else {
+            (1.0, 0.0, 0.0)
+        }
+    } else {
+        (1.0, 0.0, 0.0)
+    };
+
     let neural = outgoing.neural || incoming.is_some_and(|i| i.neural);
     TransitionPlan {
         transition_start,
@@ -370,6 +399,9 @@ pub fn plan_transition(outgoing: &TrackAnalysis, incoming: Option<&TrackAnalysis
         style,
         bass_swap_frac,
         echo_delay_secs,
+        initial_tempo_ratio,
+        tempo_hold_secs,
+        tempo_ramp_secs,
         neural,
     }
 }
@@ -481,5 +513,27 @@ mod tests {
         assert!(!should_skip_automix("Live Forever", Some("Definitely Maybe")));
         assert!(!should_skip_automix("Alive", Some("Ten")));
         assert!(!should_skip_automix("24K Magic", Some("24K Magic")));
+    }
+
+    #[test]
+    fn planner_computes_beatmatch_tempo_ratio_and_clamps_wide_gaps() {
+        // Close tempi: 118 -> 126 BPM => incoming starts at 118/126 ≈ 0.9365x and ramps smoothly back to 1.0x.
+        let a = mock_track("a", 210.0, 118.0, "5A", 0.05, 0.05);
+        let b = mock_track("b", 200.0, 126.0, "6A", 0.05, 0.05);
+        let p = plan_transition(&a, Some(&b));
+        assert!((p.initial_tempo_ratio - (118.0 / 126.0)).abs() < 0.005, "got {}", p.initial_tempo_ratio);
+        assert!(p.tempo_hold_secs >= 1.5 && p.tempo_ramp_secs >= 4.0);
+
+        // Wide gap: 92 -> 127 BPM (raw ratio 0.724) clamps cleanly to 0.84x (transparent WSOLA floor).
+        let slow = mock_track("s", 160.0, 92.0, "7A", 0.1, 0.1);
+        let fast = mock_track("f", 160.0, 127.0, "10A", 0.1, 0.1);
+        let p_wide = plan_transition(&slow, Some(&fast));
+        assert!((p_wide.initial_tempo_ratio - 0.84).abs() < 1e-4, "got {}", p_wide.initial_tempo_ratio);
+        assert!(p_wide.tempo_ramp_secs >= 7.0);
+
+        // Identical BPM -> 1.0x (no stretching).
+        let same = mock_track("same", 200.0, 118.0, "5A", 0.05, 0.05);
+        let p_same = plan_transition(&a, Some(&same));
+        assert!((p_same.initial_tempo_ratio - 1.0).abs() < 1e-5);
     }
 }

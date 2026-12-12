@@ -194,6 +194,8 @@ pub struct AudioStatus {
     reverb: Arc<reverb::ReverbParams>,
     /// Playback speed, applied to each song as it plays.
     speed: Arc<tempo::Speed>,
+    /// Live AutoMix beatmatch tempo multiplier (f32 bits; 0 or 1.0 = native BPM).
+    automix_tempo: Arc<AtomicU32>,
 }
 
 impl AudioStatus {
@@ -212,6 +214,16 @@ impl AudioStatus {
 
     pub fn speed_arc(&self) -> Arc<tempo::Speed> {
         self.speed.clone()
+    }
+
+    /// Live AutoMix beatmatch tempo multiplier (`1.0` when idle or back at native BPM).
+    pub fn automix_tempo_ratio(&self) -> f32 {
+        let raw = self.automix_tempo.load(Ordering::Relaxed);
+        if raw == 0 { 1.0 } else { f32::from_bits(raw).clamp(tempo::MIN_SPEED, tempo::MAX_SPEED) }
+    }
+
+    fn reset_automix_tempo(&self) {
+        self.automix_tempo.store(1.0f32.to_bits(), Ordering::Relaxed);
     }
 
     /// Current audio blend progress (`0.0..=1.0`) while a crossfade or AutoMix is active.
@@ -269,7 +281,7 @@ impl AudioStatus {
             return Duration::from_millis(pos);
         }
         let age = now_ms().saturating_sub(self.sampled_at.load(Ordering::Relaxed)).min(250);
-        Duration::from_millis(pos + (age as f32 * self.speed()) as u64)
+        Duration::from_millis(pos + (age as f32 * self.speed() * self.automix_tempo_ratio()) as u64)
     }
 
     pub fn duration(&self) -> Option<Duration> {
@@ -2236,7 +2248,23 @@ fn run(
                 norm = Arc::new(AtomicU32::new(gain.to_bits()));
                 song_ms = Arc::new(AtomicU64::new(0));
                 position_start = at + lead;
-                player.append(Meter::new(tempo(decoder, position_start, &song_ms), status.clone(), 0, fade_out.clone()).with_fade_in(fade_in, style).with_norm(norm.clone()));
+                let tempo_src = if fade_in > 0
+                    && let Some(plan) = &handoff_plan
+                    && (plan.initial_tempo_ratio - 1.0).abs() >= 0.008
+                {
+                    log::info!(
+                        "audio: AutoMix beatmatch {:.3}x -> 1.000x (hold {:.1}s, glide {:.1}s)",
+                        plan.initial_tempo_ratio,
+                        plan.tempo_hold_secs,
+                        plan.tempo_ramp_secs,
+                    );
+                    let ramp = tempo::TempoRamp::new(plan.initial_tempo_ratio, plan.tempo_hold_secs, plan.tempo_ramp_secs);
+                    tempo::Tempo::new_with_ramp(decoder, status.speed.clone(), position_start, song_ms.clone(), ramp, status.automix_tempo.clone())
+                } else {
+                    status.reset_automix_tempo();
+                    tempo(decoder, position_start, &song_ms)
+                };
+                player.append(Meter::new(tempo_src, status.clone(), 0, fade_out.clone()).with_fade_in(fade_in, style).with_norm(norm.clone()));
                 player.play();
                 if let Some(destination::Stream::Chromecast(cast)) = &output.remote {
                     cast.track_ready();
@@ -2338,6 +2366,7 @@ fn run(
                 status.stream_ms.store(q.shared.duration_ms, Ordering::Relaxed);
                 status.started_gen.store(q.generation, Ordering::Release);
                 status.set_mix_progress(None);
+                status.reset_automix_tempo();
                 status.set_position(status.playback_position(song_pos(&song_ms), position_start).as_millis() as u64);
                 status.playing.store(true, Ordering::Relaxed);
                 let _ = events.send(AudioEvent::GaplessAdvanced { generation: q.generation });
@@ -2369,6 +2398,7 @@ fn run(
                 let heard = output.pulled();
                 put_in(&mut player, &output.mixer, &mut fading, &mut fade_out, &norm, &status, song, heard);
                 status.set_mix_progress(None);
+                status.reset_automix_tempo();
                 // Paused, nothing else tells the UI (and the system media controls) where it is now.
                 status.set_position(at.as_millis() as u64);
                 wake();
@@ -2467,6 +2497,7 @@ fn run(
                 status.playing.store(false, Ordering::Relaxed);
                 status.set_mix_progress(None);
                 status.set_live_dsp(None);
+                status.reset_automix_tempo();
                 status.set_position(0);
             }
             Ok(cmd @ (AudioCmd::Stop | AudioCmd::Handoff)) => {
@@ -2517,6 +2548,7 @@ fn run(
                 status.playing.store(false, Ordering::Relaxed);
                 status.set_mix_progress(None);
                 status.set_live_dsp(None);
+                status.reset_automix_tempo();
                 status.set_position(0);
             }
             Ok(cmd @ (AudioCmd::Seek(_) | AudioCmd::SeekLive { .. })) => {
@@ -2556,6 +2588,7 @@ fn run(
                     f.out.store(QUICK_FADE_MS, Ordering::Relaxed);
                 }
                 status.set_mix_progress(None);
+                status.reset_automix_tempo();
                 // Paused long enough, the device was let go: a seek in place waits on it.
                 if !output.is_open() && output.open(tx.clone(), &status) {
                     idle_since = Some(Instant::now());

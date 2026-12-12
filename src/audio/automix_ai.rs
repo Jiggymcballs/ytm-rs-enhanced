@@ -212,17 +212,20 @@ fn prune_cache(dir: &Path) {
 
 // ------------------------------------------------------------------ full track analysis
 
-/// Decodes a stereo window `[start_secs, start_secs + max_secs]` from a completed stream.
+/// Decodes a stereo window `[start_secs, start_secs + max_secs]` from a stream.
+/// Seekable outro windows (`start_secs > 0.5`) require a completed buffer; non-seekable
+/// intro windows (`start_secs <= 0.5`) can decode directly from a prefetched stream, which
+/// automatically wakes the download workers for the first ~28 seconds.
 /// Returns `(left, right, sample_rate, actual_duration_secs)`.
 fn decode_stereo_window(
     shared: Arc<crate::stream::Shared>,
     start_secs: f32,
     max_secs: f32,
 ) -> Option<(Vec<f32>, Vec<f32>, u32, f32)> {
-    if !shared.is_complete() || max_secs <= 1.0 {
+    let seekable = start_secs > 0.5;
+    if max_secs <= 1.0 || shared.error().is_some() || (seekable && !shared.is_complete()) {
         return None;
     }
-    let seekable = start_secs > 0.5;
     let mut dec = crate::stream::decoder(shared, seekable).ok()?;
     if seekable {
         let _ = rodio::Source::try_seek(&mut dec, std::time::Duration::from_secs_f32(start_secs));

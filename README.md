@@ -39,8 +39,8 @@ Built on upstream `ytm-rs` (`v0.4.2+`) while keeping its lightweight native foot
 - **Toggleable AI AutoMix & Organic Cover Bleed**
   - Optional on-demand neural transition planner using dynamically loaded ONNX Runtime (`ort` `load-dynamic`) — **zero DLL loaded and zero extra RAM while AutoMix is off**.
   - Downloads quantized `Beat This!` (beat/downbeat tracking) and `Open-Unmix UMX-HQ` (vocal mask estimation) models on demand, pairs them with Krumhansl-Schmuckler Camelot key detection, caches analyses on disk (~4 KB/track), and drops ONNX sessions immediately after each pass.
-  - Plans per-pair beat-counted blends with incoming downbeat cueing, vocal-clash avoidance, live/spoken-word clean cuts, 24 dB/oct Butterworth filter sweeps, midpoint bass swap, and beat-synced tape echo-out tails.
-  - Dual-deck **AutoMix preview card** (sparkle icon in the player bar) showing BPM, Camelot keys, 3-band waveforms, beat ticks, blend window, golden fade curves, and a seekbar blend-zone highlight.
+  - Plans per-pair beat-counted blends with **pitch-preserving beatmatch tempo ramping** (matches the incoming song's speed to the outgoing song's BPM during the blend, then smoothly glides back to its original BPM), incoming downbeat cueing, vocal-clash avoidance, live/spoken-word clean cuts, 24 dB/oct Butterworth filter sweeps, midpoint bass swap, and beat-synced tape echo-out tails.
+  - Dual-deck **AutoMix preview card** (sparkle icon in the player bar) showing both current and upcoming BPM (including live tempo-ramp readouts), color-coded Camelot key pills, 3-band waveforms, beat ticks, blend window, centered duration pill, golden fade curves, and a seekbar blend-zone highlight.
   - **Organic cover/Canvas bleed** transitions active strictly during AutoMix blends (manual skips switch cleanly unless enabled).
 
 ## New Settings
