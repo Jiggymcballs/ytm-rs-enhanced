@@ -19,7 +19,7 @@ name: Release
 # reads those; the latest release is never one of them. Only the newest few are kept.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "nightly-*"]
   workflow_dispatch:
     inputs:
       nightly:
@@ -52,7 +52,7 @@ jobs:
 
       - id: v
         env:
-          NIGHTLY: ${{ github.event_name == 'schedule' || inputs.nightly == true }}
+          NIGHTLY: ${{ github.event_name == 'schedule' || inputs.nightly == true || startsWith(github.ref, 'refs/tags/nightly-') }}
         # See the script for how the version is picked.
         run: bash .github/scripts/nightly-version.sh
 
@@ -111,7 +111,7 @@ jobs:
           iss_ver=$(grep -m1 '#define AppVersion' installer/ytm-rs.iss | cut -d'"' -f2)
           echo "Cargo.toml $cargo_ver, ytm-rs.iss $iss_ver"
           [ "$cargo_ver" = "$iss_ver" ] || { echo "version mismatch"; exit 1; }
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$cargo_ver" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ -z "${{ needs.prepare.outputs.nightly }}" ] && [ "$GITHUB_REF_NAME" != "v$cargo_ver" ]; then
             echo "tag $GITHUB_REF_NAME does not match v$cargo_ver"; exit 1
           fi
 
@@ -466,8 +466,8 @@ jobs:
 
   nightly:
     if: >-
-      !cancelled() && needs.prepare.outputs.nightly != '' &&
-      needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success'
+      always() && !cancelled() && needs.prepare.outputs.nightly != '' &&
+      (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success')
     needs: [prepare, windows, linux, arch, macos]
     runs-on: ubuntu-latest
     steps:
@@ -507,6 +507,9 @@ jobs:
           cat notes.md
           gh release create "$tag" files/* --draft --prerelease --target "$GITHUB_SHA" --title "ytm-rs $VERSION" --notes-file notes.md
           gh release edit "$tag" --draft=false --prerelease
+          if [[ "$GITHUB_REF" == refs/tags/nightly-* ]]; then
+            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$GITHUB_REF_NAME" || true
+          fi
 
       # The newest few nightlies are plenty; delete the rest, tags too.
       - name: Remove old nightlies
