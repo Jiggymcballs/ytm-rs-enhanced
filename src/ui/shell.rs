@@ -212,6 +212,57 @@ pub fn bar_fill(flat: Option<Color32>, look: &crate::preset::Preset, alpha: f32)
     }
 }
 
+/// Smoothly glides the active album accent color via `SpringConfig::GLIDE` so track changes
+/// wash seamlessly across the backdrop, top nav bar, Hero Spotlight, and floating dock.
+pub fn smooth_accent(ctx: &egui::Context, target: Color32) -> Color32 {
+    let r = super::spring::animate_id(ctx, egui::Id::unique("ambient-accent-r"), target.r() as f32, super::spring::SpringConfig::GLIDE);
+    let g = super::spring::animate_id(ctx, egui::Id::unique("ambient-accent-g"), target.g() as f32, super::spring::SpringConfig::GLIDE);
+    let b = super::spring::animate_id(ctx, egui::Id::unique("ambient-accent-b"), target.b() as f32, super::spring::SpringConfig::GLIDE);
+    Color32::from_rgb(
+        r.round().clamp(0.0, 255.0) as u8,
+        g.round().clamp(0.0, 255.0) as u8,
+        b.round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Derives a rich analogous harmonic color from `c` by rotating hue by `deg` degrees (keeping
+/// monochrome covers monochrome so black-and-white art never picks up fake hues).
+pub fn shift_hue(c: Color32, deg: f32, sat_scale: f32) -> Color32 {
+    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    if d < 0.04 {
+        return c;
+    }
+    let h = if (max - r).abs() < 1e-5 {
+        ((g - b) / d).rem_euclid(6.0) * 60.0
+    } else if (max - g).abs() < 1e-5 {
+        ((b - r) / d + 2.0) * 60.0
+    } else {
+        ((r - g) / d + 4.0) * 60.0
+    };
+    let s = (d / max * sat_scale).clamp(0.0, 1.0);
+    let v = max;
+    let h2 = (h + deg).rem_euclid(360.0);
+    let c_val = v * s;
+    let x = c_val * (1.0 - ((h2 / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c_val;
+    let (rr, gg, bb) = match (h2 / 60.0) as i32 {
+        0 => (c_val, x, 0.0),
+        1 => (x, c_val, 0.0),
+        2 => (0.0, c_val, x),
+        3 => (0.0, x, c_val),
+        4 => (x, 0.0, c_val),
+        _ => (c_val, 0.0, x),
+    };
+    Color32::from_rgb(
+        ((rr + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((gg + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((bb + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
 pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
     use crate::preset::BgMode;
     background_clock(app, now);
@@ -233,6 +284,72 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
     // Windows' material shows through instead of the theme's colour, lightly tinted.
     if crate::backdrop::shows() {
         painter.rect_filled(screen, 0.0, if light { Color32::from_white_alpha(40) } else { Color32::from_black_alpha(40) });
+        return;
+    }
+    if app.studio_ui && !light {
+        // Studio UI (Design v2) Album-Color Overtake:
+        // 1) Deep album-tinted canvas base, 2) live blurred Kawarp artwork shader,
+        // 3) 3 lush album-harmonic ambient glow orbs, 4) subtle readability vignette.
+        let accent = smooth_accent(ui.ctx(), app.accent_color());
+        let harmonic_deep = shift_hue(accent, -38.0, 1.08);
+        let harmonic_bright = shift_hue(accent, 34.0, 1.05);
+        let boost = app.bg_brightness.clamp(0.45, 1.8);
+        let base_tinted = theme::lerp_color(base_color(app), accent, (0.16 * boost).clamp(0.0, 0.28));
+        painter.rect_filled(screen, 0.0, base_tinted);
+
+        if let Some(bg) = app.bg.as_ref() {
+            let blend = theme::ease_in_out(((now - app.art_changed - b.crossfade_delay as f64) / b.crossfade_secs.max(0.05) as f64) as f32);
+            if blend < 1.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            let level = if app.reactive_bg && app.playing() { (app.audio.status.level() - b.beat_threshold).max(0.0) * b.reactive } else { 0.0 };
+            let art_dim = (0.36 * boost).clamp(0.14, 0.56) * if app.dim_bright { crate::art::readable_dim(app.art_brightness * 0.45) } else { 1.0 };
+            bg.paint(
+                &painter,
+                screen,
+                Params {
+                    time: app.bg_time as f32,
+                    blend,
+                    intensity: b.intensity * 0.85,
+                    saturation: (b.saturation * 1.18).min(1.65),
+                    dim: art_dim,
+                    scale: (b.scale - 0.04).max(1.0) + level.min(0.5) * 0.08,
+                    contrast: 1.06,
+                    dither: b.dither,
+                    rotate: 0.0,
+                    alpha: 0.72,
+                },
+            );
+        }
+
+        let t = (app.layer_time * 0.22) as f32;
+        let paint_orb = |center: Pos2, rx: f32, ry: f32, color: Color32, peak_alpha: f32| {
+            const STEPS: usize = 44;
+            const RINGS: [(f32, f32); 4] = [(0.0, 1.0), (0.38, 0.62), (0.72, 0.22), (1.0, 0.0)];
+            let c = theme::with_alpha(color, (peak_alpha * boost).clamp(0.0, 0.62));
+            let mut m = egui::Mesh::default();
+            for &(r, a) in &RINGS {
+                for i in 0..STEPS {
+                    let (sin, cos) = (i as f32 / STEPS as f32 * std::f32::consts::TAU).sin_cos();
+                    m.colored_vertex(center + vec2(cos * rx, sin * ry) * r, c.gamma_multiply(a));
+                }
+            }
+            let at = |ring: usize, i: usize| (ring * STEPS + i % STEPS) as u32;
+            for ring in 0..RINGS.len() - 1 {
+                for i in 0..STEPS {
+                    m.add_triangle(at(ring, i), at(ring, i + 1), at(ring + 1, i));
+                    m.add_triangle(at(ring, i + 1), at(ring + 1, i + 1), at(ring + 1, i));
+                }
+            }
+            painter.add(m);
+        };
+        let (dx1, dy1) = (t.sin() * 30.0, (t * 0.8).cos() * 24.0);
+        let (dx2, dy2) = ((t * 0.7 + 1.4).cos() * 28.0, (t * 0.9 + 0.8).sin() * 24.0);
+        let (dx3, dy3) = ((t * 1.1 + 2.6).sin() * 22.0, (t * 0.75 + 1.1).cos() * 20.0);
+        paint_orb(screen.min + vec2(screen.width() * 0.14 + dx1, screen.height() * 0.08 + dy1), screen.width() * 0.62, screen.height() * 0.64, accent, 0.46);
+        paint_orb(screen.min + vec2(screen.width() * 0.86 + dx2, screen.height() * 0.90 + dy2), screen.width() * 0.58, screen.height() * 0.60, harmonic_deep, 0.40);
+        paint_orb(screen.min + vec2(screen.width() * 0.54 + dx3, screen.height() * 0.44 + dy3), screen.width() * 0.42, screen.height() * 0.44, harmonic_bright, 0.24);
+        vgradient(&painter, screen, theme::shade(0.14), theme::shade(0.46));
         return;
     }
     painter.rect_filled(screen, 0.0, base_color(app));
@@ -1098,7 +1215,443 @@ fn search_box_layout(
 /// The least shade behind a frosted top row while the page is scrolled under it.
 const MIN_BAND_SHADE: f32 = 0.55;
 
+struct TopBarLayout {
+    brand_w: f32,
+    brand_rect: Rect,
+    back_r: Option<Rect>,
+    fwd_r: Option<Rect>,
+    compact_right: bool,
+    compact_tabs: bool,
+    tab_w: f32,
+    nav_rect: Rect,
+    account_rect: Option<Rect>,
+    settings_rect: Rect,
+    mini_rect: Rect,
+    eq_rect: Rect,
+}
+
+fn top_bar_layout(bar_rect: Rect, left_gap: f32, right_gap: f32, has_history: bool, in_notch: bool) -> TopBarLayout {
+    let cy = bar_rect.center().y;
+    let avail_for_bars = (bar_rect.width() - left_gap - right_gap).max(0.0);
+    let compact_right = avail_for_bars < 780.0;
+    let mut lx = bar_rect.left() + left_gap;
+    let brand_w = if avail_for_bars >= 940.0 {
+        216.0
+    } else if avail_for_bars >= 640.0 {
+        134.0
+    } else {
+        38.0
+    };
+    let brand_rect = Rect::from_min_size(pos2(lx, cy - 19.0), vec2(brand_w, 38.0));
+    lx = brand_rect.right() + 8.0;
+    let (back_r, fwd_r) = if has_history {
+        let back = Rect::from_center_size(pos2(lx + 16.0, cy), Vec2::splat(32.0));
+        let fwd = Rect::from_center_size(pos2(lx + 50.0, cy), Vec2::splat(32.0));
+        lx += 70.0;
+        (Some(back), Some(fwd))
+    } else {
+        (None, None)
+    };
+    let eq_w = if compact_right { 36.0 } else { 66.0 };
+    let mini_w = if compact_right { 36.0 } else { 72.0 };
+    let settings_w = 36.0;
+    let right_pills_w = if !in_notch { 44.0 } else { 0.0 } + settings_w + 8.0 + mini_w + 8.0 + eq_w + 8.0;
+    let right_edge = bar_rect.right() - right_gap - right_pills_w;
+    let pad = 4.0;
+    let free_span = (right_edge - lx - 12.0).max(146.0);
+    let compact_tabs = free_span < 236.0;
+    let tab_w = if compact_tabs {
+        ((free_span - pad * 2.0) / 3.0).clamp(44.0, 68.0)
+    } else {
+        ((free_span - pad * 2.0) / 3.0).clamp(76.0, 104.0)
+    };
+    let nav_w = tab_w * 3.0 + pad * 2.0;
+    let min_cx = lx + 6.0 + nav_w * 0.5;
+    let max_cx = (right_edge - 6.0 - nav_w * 0.5).max(min_cx);
+    let nav_cx = bar_rect.center().x.clamp(min_cx, max_cx);
+    let nav_rect = Rect::from_center_size(pos2(nav_cx, cy), vec2(nav_w, 42.0));
+
+    let mut rx = bar_rect.right() - right_gap;
+    let account_rect = if !in_notch {
+        let r = Rect::from_center_size(pos2(rx - 18.0, cy), Vec2::splat(36.0));
+        rx -= 44.0;
+        Some(r)
+    } else {
+        None
+    };
+    let settings_rect = Rect::from_min_size(pos2(rx - settings_w, cy - 18.0), vec2(settings_w, 36.0));
+    rx -= settings_w + 8.0;
+    let mini_rect = Rect::from_min_size(pos2(rx - mini_w, cy - 18.0), vec2(mini_w, 36.0));
+    rx -= mini_w + 8.0;
+    let eq_rect = Rect::from_min_size(pos2(rx - eq_w, cy - 18.0), vec2(eq_w, 36.0));
+
+    TopBarLayout {
+        brand_w,
+        brand_rect,
+        back_r,
+        fwd_r,
+        compact_right,
+        compact_tabs,
+        tab_w,
+        nav_rect,
+        account_rect,
+        settings_rect,
+        mini_rect,
+        eq_rect,
+    }
+}
+
+/// Studio UI (Design v2) Floating Frosted Top Pill Navigation Bar.
+fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
+    let in_notch = super::titlebar::notch_shown(ui.ctx());
+    if in_notch
+        && !app.np_open
+        && let Some(mut n) = super::titlebar::notch_ui(ui, super::titlebar::Side::End, super::titlebar::NOTCH_BUTTON.x)
+    {
+        let (r, resp) = n.allocate_exact_size(super::titlebar::NOTCH_BUTTON, Sense::click());
+        let h = theme::anim_bool(n.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        super::titlebar::notch_highlight(&n, r, h, resp.is_pointer_button_down_on());
+        account_button(app, &mut n, Rect::from_center_size(r.center(), Vec2::splat(22.0)), resp, 11.0);
+    }
+
+    if !matches!(app.page, Page::Search(_)) {
+        app.search_rect = None;
+        app.search_focused = false;
+        if ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::F)) {
+            app.search_refocus = true;
+            app.actions.push(Action::Go(Page::Search(app.search_text.clone())));
+        }
+    }
+
+    let accent = smooth_accent(ui.ctx(), app.accent_color());
+    let row_h = 44.0;
+    let avail_w = ui.available_width();
+    let (bar_rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
+    let cy = bar_rect.center().y;
+    let left_gap = super::titlebar::left_gap(ui.ctx(), bar_rect, 0.0);
+    let right_gap = super::titlebar::right_gap(ui.ctx(), bar_rect, 12.0);
+    let has_history = !app.back.is_empty() || !app.forward.is_empty();
+    let lay = top_bar_layout(bar_rect, left_gap, right_gap, has_history, in_notch);
+    let (brand_w, brand_rect) = (lay.brand_w, lay.brand_rect);
+    let (compact_right, compact_tabs, tab_w, nav_rect) = (lay.compact_right, lay.compact_tabs, lay.tab_w, lay.nav_rect);
+    let pad = 4.0;
+
+    // ---- LEFT: Brand pill + conditional back/forward nav ----
+    let brand_resp = named(
+        ui.interact(brand_rect, ui.scope_id().with("v2-brand-pill"), Sense::click()),
+        crate::tr!("settings-home"),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let bh = super::spring::animate_bool(ui.ctx(), brand_resp.id.with("h"), brand_resp.hovered(), super::spring::SpringConfig::BOUNCY);
+    let bp = super::spring::animate_bool(ui.ctx(), brand_resp.id.with("p"), brand_resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+    let brand_press = egui::lerp(1.0..=0.94, bp).clamp(0.88, 1.05);
+    let brand_drawn = Rect::from_center_size(
+        brand_rect.center() - vec2(0.0, 1.5 * bh),
+        brand_rect.size() * (1.0 + 0.025 * bh).max(0.94) * brand_press,
+    );
+    let brand_bg = if theme::light() {
+        theme::panel(0.86)
+    } else {
+        theme::with_alpha(theme::lerp_color(Color32::from_rgb(18, 18, 25), accent, 0.18), 0.82)
+    };
+    ui.painter().rect_filled(brand_drawn, 19.0, brand_bg);
+    ui.painter().rect_stroke(brand_drawn, 19.0, egui::Stroke::new(1.0, theme::lerp_color(theme::glass(0.14 + 0.07 * bh.clamp(0.0, 1.0)), accent, 0.32)), egui::StrokeKind::Inside);
+    let dot_c = if brand_w <= 42.0 {
+        brand_drawn.center()
+    } else {
+        pos2(brand_drawn.left() + 20.0, brand_drawn.center().y)
+    };
+    ui.painter().circle_filled(dot_c, 15.0, theme::with_alpha(accent, 0.24));
+    ui.painter().circle_filled(dot_c, 11.5, accent);
+    widgets::play_triangle(ui, dot_c + vec2(0.8, 0.0), 4.5, Color32::WHITE);
+    if brand_w > 42.0 {
+        ui.painter().text(
+            pos2(dot_c.x + 18.0, brand_drawn.center().y),
+            Align2::LEFT_CENTER,
+            "ytm-rs",
+            theme::bold(13.5),
+            theme::text(),
+        );
+    }
+    if brand_w >= 210.0 {
+        let tag_r = Rect::from_center_size(pos2(brand_drawn.right() - 46.0, brand_drawn.center().y), vec2(74.0, 19.0));
+        ui.painter().rect_filled(tag_r, 9.5, theme::glass(0.09));
+        ui.painter().text(tag_r.center(), Align2::CENTER_CENTER, "STUDIO", theme::bold(9.5), theme::text_dim());
+    }
+    if brand_resp.clicked() {
+        app.actions.push(Action::Go(Page::Home));
+    }
+
+    if let (Some(back_r), Some(fwd_r)) = (lay.back_r, lay.fwd_r) {
+        let mut back_ui = ui.new_child(egui::UiBuilder::new().max_rect(back_r));
+        if icon_button(&mut back_ui, icon::CHEVRON_LEFT, 17.0, crate::tr!("nav-back"), false).clicked() {
+            app.nav_back(ui.ctx());
+        }
+        let mut fwd_ui = ui.new_child(egui::UiBuilder::new().max_rect(fwd_r));
+        if icon_button(&mut fwd_ui, icon::CHEVRON_RIGHT, 17.0, crate::tr!("nav-forward"), false).clicked() {
+            app.nav_forward();
+        }
+    }
+
+    // ---- CENTER: Floating Frosted Nav Pill Capsule with Bouncy Spring Slider ----
+    let tabs: [(char, &str, Page, bool); 3] = [
+        (icon::HOUSE, crate::tr!("settings-home"), Page::Home, matches!(app.page, Page::Home | Page::Explore | Page::Mood(_))),
+        (icon::SEARCH, crate::tr!("nav-search"), Page::Search(app.search_text.clone()), matches!(app.page, Page::Search(_))),
+        (icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(app.page, Page::Library(_))),
+    ];
+    widgets::soft_shadow(ui, nav_rect.translate(vec2(0.0, 8.0)), 21.0, 28.0, 0.38);
+    let nav_bg_col = if theme::light() {
+        theme::panel(0.88)
+    } else {
+        theme::with_alpha(theme::lerp_color(Color32::from_rgb(18, 18, 26), accent, 0.15), 0.84)
+    };
+    ui.painter().rect_filled(nav_rect, 21.0, nav_bg_col);
+    ui.painter().rect_stroke(nav_rect, 21.0, egui::Stroke::new(1.0, theme::lerp_color(theme::glass(0.18), accent, 0.30)), egui::StrokeKind::Inside);
+
+    let active_idx = tabs.iter().position(|(_, _, _, sel)| *sel);
+    let slider_vis = super::spring::animate_bool(
+        ui.ctx(),
+        egui::Id::unique("v2-nav-vis"),
+        active_idx.is_some() && !app.settings_open,
+        super::spring::SpringConfig::SNAPPY,
+    )
+    .clamp(0.0, 1.0);
+    if let Some(idx) = active_idx {
+        let pill_w = tab_w - 2.0;
+        let target_x = nav_rect.left() + pad + idx as f32 * tab_w + tab_w * 0.5;
+        let spring_x = super::spring::animate_id(
+            ui.ctx(),
+            egui::Id::unique("v2-nav-x"),
+            target_x,
+            super::spring::SpringConfig::SNAPPY,
+        );
+        if slider_vis > 0.01 {
+            let inner_bounds = nav_rect.shrink(pad);
+            let raw_pill = Rect::from_center_size(pos2(spring_x, cy), vec2(pill_w, 34.0));
+            let pill_r = raw_pill.intersect(inner_bounds);
+            if pill_r.width() > 6.0 {
+                let r_corner = (pill_r.height() * 0.5).min(pill_r.width() * 0.5);
+                ui.painter().rect_filled(pill_r, r_corner, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.42), 0.24 * slider_vis));
+                ui.painter().rect_stroke(pill_r, r_corner, egui::Stroke::new(1.0, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.35), 0.34 * slider_vis)), egui::StrokeKind::Inside);
+            }
+        }
+    }
+
+    for (i, (glyph, label, page, selected)) in tabs.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(nav_rect.left() + pad + i as f32 * tab_w, nav_rect.top() + pad), vec2(tab_w, 34.0));
+        let mut resp = named(ui.interact(r, ui.scope_id().with(("v2-nav-tab", i)), Sense::click()), label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if compact_tabs {
+            resp = resp.on_hover_text(label);
+        }
+        let th_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+        let th = th_s.clamp(0.0, 1.0);
+        let tp_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+        let icon_scale = (1.0 + 0.05 * th_s).max(0.92) * egui::lerp(1.0..=0.92, tp_s).clamp(0.86, 1.06);
+        let y_shift = -0.9 * th_s + 0.9 * tp_s;
+        let fg = if selected { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), th) };
+        if compact_tabs {
+            icon_at(ui, pos2(r.center().x, cy + y_shift), glyph, 16.0 * icon_scale, fg);
+        } else {
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.0), fg);
+            let total_w = 15.0 + 7.0 + galley.size().x;
+            let start_x = r.center().x - total_w * 0.5;
+            icon_at(ui, pos2(start_x + 7.5, cy + y_shift), glyph, 15.0 * icon_scale, fg);
+            ui.painter().galley(pos2(start_x + 22.0, cy + y_shift - galley.size().y * 0.5), galley, fg);
+        }
+        if resp.clicked() {
+            if matches!(page, Page::Search(_)) {
+                app.search_refocus = true;
+            }
+            app.actions.push(Action::Go(page));
+        }
+    }
+
+    // ---- RIGHT: Floating Action Pills (EQ, Mini, Settings, Account) ----
+    if let Some(r) = lay.account_rect {
+        let resp = ui.interact(r, ui.scope_id().with("v2-account"), Sense::click());
+        account_button(app, ui, r, resp, 17.0);
+    }
+
+    let action_pill = |ui: &mut Ui, rect: Rect, glyph: Option<char>, label: Option<&str>, tip: &str, active: bool, id_salt: &str| -> bool {
+        let resp = named(ui.interact(rect, ui.scope_id().with(id_salt), Sense::click()), tip)
+            .on_hover_text(tip)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+        let h = h_s.clamp(0.0, 1.0);
+        let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+        let press = egui::lerp(1.0..=0.92, p_s).clamp(0.86, 1.05);
+        let drawn = Rect::from_center_size(
+            rect.center() - vec2(0.0, 1.8 * h_s),
+            rect.size() * (1.0 + 0.035 * h_s).max(0.94) * press,
+        );
+        if active {
+            ui.painter().rect_filled(drawn.expand(2.5), 20.5, theme::with_alpha(accent, 0.22));
+        }
+        let fill = if active {
+            theme::glass(0.16 + 0.04 * h)
+        } else if theme::light() {
+            theme::panel(0.80 + 0.10 * h)
+        } else {
+            theme::lerp_color(Color32::from_rgba_unmultiplied(18, 18, 26, 186), theme::glass(0.14), h)
+        };
+        ui.painter().rect_filled(drawn, 18.0, fill);
+        let stroke_a = if active { 0.28 } else { 0.10 + 0.08 * h };
+        ui.painter().rect_stroke(drawn, 18.0, egui::Stroke::new(1.0, theme::glass(stroke_a)), egui::StrokeKind::Inside);
+        let fg = if active { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+        let paint_icon = |ui: &Ui, center: Pos2, px: f32| match glyph {
+            Some(ch) => icon_at(ui, center, ch, px, fg),
+            None => super::vector::lucide(ui, super::vector::SLIDERS_HORIZONTAL, center, px, fg),
+        };
+        if let Some(txt) = label {
+            let g = ui.painter().layout_no_wrap(txt.to_owned(), theme::semibold(12.5), fg);
+            let tw = 14.0 + 6.0 + g.size().x;
+            let sx = drawn.center().x - tw * 0.5;
+            paint_icon(ui, pos2(sx + 7.0, drawn.center().y), 14.5);
+            ui.painter().galley(pos2(sx + 20.0, drawn.center().y - g.size().y * 0.5), g, fg);
+        } else {
+            paint_icon(ui, drawn.center(), 16.0);
+        }
+        resp.clicked()
+    };
+
+    let settings_active = app.page == Page::Settings || app.settings_open;
+    if action_pill(ui, lay.settings_rect, Some(icon::SETTINGS), None, crate::tr!("settings-title"), settings_active, "v2-top-settings") {
+        app.actions.push(Action::Go(Page::Settings));
+    }
+    if action_pill(ui, lay.mini_rect, Some(icon::PICTURE_IN_PICTURE), (!compact_right).then_some("Mini"), crate::tr!("ui-mini-shortcut"), false, "v2-top-mini") {
+        app.actions.push(Action::Mini(true));
+    }
+    let eq_active = app.eq_popover_open || app.eq_on || (app.speed - 1.0).abs() > 0.01;
+    if action_pill(ui, lay.eq_rect, None, (!compact_right).then_some("EQ"), "10-Band EQ & Playback Speed", eq_active, "v2-top-eq") {
+        app.eq_popover_open = !app.eq_popover_open;
+    }
+
+    if app.loading {
+        let loader_r = Rect::from_center_size(pos2(lay.eq_rect.left() - 22.0, cy), Vec2::splat(20.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(loader_r));
+        widgets::loader(&mut child);
+    }
+
+    brand_rect
+}
+
+/// Studio UI full-width frosted pill search input displayed directly on `Page::Search`.
+pub fn search_input_pill(app: &mut App, ui: &mut Ui) {
+    let width = ui.available_width();
+    let (rect, field) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
+    let field = field.on_hover_cursor(egui::CursorIcon::Text);
+    let accent = app.accent_color();
+    let focus_s = super::spring::animate_bool(ui.ctx(), egui::Id::unique("v2-search-focus"), app.search_focused, super::spring::SpringConfig::BOUNCY);
+    let focus = focus_s.clamp(0.0, 1.0);
+    let drawn = rect.expand2(vec2(3.0 * focus_s, 1.5 * focus_s));
+    super::titlebar::set_search_box(ui.ctx(), drawn);
+    if focus > 0.01 {
+        ui.painter().rect_filled(drawn.expand(4.0), 28.0, theme::with_alpha(accent, 0.20 * focus));
+    }
+    let fill_col = if theme::light() { theme::panel(0.92) } else { Color32::from_rgba_unmultiplied(20, 20, 29, 208) };
+    ui.painter().rect_filled(drawn, 24.0, fill_col);
+    let border_c = theme::lerp_color(theme::glass(0.16), theme::glass(0.36), focus);
+    ui.painter().rect_stroke(drawn, 24.0, egui::Stroke::new(1.0, border_c), egui::StrokeKind::Inside);
+    icon_at(ui, pos2(drawn.left() + 24.0, drawn.center().y), icon::SEARCH, 18.0, theme::lerp_color(theme::text_dim(), theme::text(), focus));
+
+    let clearable = !app.search_text.is_empty();
+    let inner = Rect::from_min_max(
+        pos2(drawn.left() + 48.0, drawn.top() + 6.0),
+        pos2(drawn.right() - if clearable { 52.0 } else { 22.0 }, drawn.bottom() - 6.0),
+    );
+    let fresh = app.suggestions.0 == app.search_text.trim();
+    let n = if fresh { app.suggestions.1.len() + app.suggestions.2.len() } else { 0 };
+    if app.search_focused && n > 0 && ui.input(|i| i.modifiers.is_none()) {
+        ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                app.suggest_sel = match app.suggest_sel {
+                    None => Some(0),
+                    Some(s) if s + 1 < n => Some(s + 1),
+                    Some(_) => None,
+                };
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                app.suggest_sel = match app.suggest_sel {
+                    None => Some(n - 1),
+                    Some(0) => None,
+                    Some(s) => Some(s - 1),
+                };
+            }
+        });
+    }
+    if app.search_focused && ui.input(|i| link::pasted(&i.events).is_some()) {
+        app.search_text.clear();
+    }
+    let hint = if app.show_podcasts { crate::tr!("nav-search-podcasts") } else { crate::tr!("nav-search-music") };
+    let edit = ui.put(
+        inner,
+        egui::TextEdit::singleline(&mut app.search_text)
+            .hint_text(egui::RichText::new(hint).color(theme::text_faint()))
+            .font(theme::regular(15.5))
+            .frame(egui::Frame::NONE)
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(inner.width()),
+    ).accessible_name(hint);
+    app.search_rect = Some(drawn);
+    if std::mem::take(&mut app.search_refocus) {
+        edit.request_focus();
+        edit.scroll_to_me(Some(egui::Align::TOP));
+    }
+    app.search_focused = edit.has_focus();
+    if edit.gained_focus() && app.search_text.trim().is_empty() && app.logged_in {
+        app.suggest_due = Some(ui.input(|i| i.time));
+    }
+    if clearable {
+        let x = Rect::from_center_size(pos2(drawn.right() - 24.0, drawn.center().y), Vec2::splat(30.0));
+        let resp = named(ui.interact(x, ui.scope_id().with("v2-search-clear"), Sense::click()), crate::tr!("nav-clear-search")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY);
+        let h = h_s.clamp(0.0, 1.0);
+        if h > 0.005 {
+            ui.painter().circle_filled(x.center(), (14.0 * (0.85 + 0.15 * h_s)).max(1.0), theme::glass(0.12 * h));
+        }
+        icon_at(ui, x.center(), icon::X, 16.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+        if resp.clicked() {
+            app.search_text.clear();
+            app.suggestions = Default::default();
+            app.suggest_sel = None;
+            app.suggest_due = Some(ui.input(|i| i.time));
+            edit.request_focus();
+        }
+    }
+    if field.clicked() || ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::F)) {
+        edit.request_focus();
+    }
+    if edit.changed() {
+        app.suggest_sel = None;
+        let now = ui.input(|i| i.time);
+        app.suggest_due = Some(now + 0.22);
+        if app.search_text.trim().is_empty() {
+            app.suggestions = Default::default();
+        }
+    }
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let sel = app.suggest_sel.filter(|_| fresh);
+        let hit = sel.and_then(|s| s.checked_sub(app.suggestions.1.len())).and_then(|h| app.suggestions.2.get(h)).map(|c| c.target.clone());
+        let picked = sel.and_then(|s| app.suggestions.1.get(s)).map(|s| s.text.clone());
+        let q = picked.unwrap_or_else(|| app.search_text.trim().to_owned());
+        if let Some(target) = hit {
+            app.suggestions = Default::default();
+            app.actions.push(Action::Open(target));
+        } else if let Some(link) = link::parse(&q) {
+            let shift = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.shift)));
+            app.actions.push(Action::OpenLink(link, shift));
+        } else if !q.is_empty() {
+            app.suggestions = Default::default();
+            app.actions.push(Action::Go(Page::Search(q)));
+        }
+    }
+}
+
 pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
+    if app.studio_ui {
+        return studio_top_bar(app, ui);
+    }
     // With the app's own title bar the account button sits in the window buttons' notch,
     // before the row works out its room. While now playing is up, or on its way, the notch
     // is now playing's: the button doesn't come back to the row meanwhile.
@@ -1423,20 +1976,28 @@ fn account_button(app: &mut App, ui: &mut Ui, r: Rect, resp: egui::Response, rad
 /// Search suggestions dropdown under the search box.
 pub fn suggestions(app: &mut App, ctx: &egui::Context) {
     let Some(rect) = app.search_rect else { return };
+    let screen = ctx.content_rect();
+    if rect.bottom() < screen.top() || rect.top() > screen.bottom() {
+        return;
+    }
     // Through a press on a remove button too: its release briefly takes the box's focus.
     let show = (app.search_focused || app.forget_held || app.search_menu) && suggesting_any(app) && !app.np_open;
-    let t = theme::anim_bool(ctx, "suggest-open", show, 0.15);
-    if t <= 0.0 {
+    let suggest_id = egui::Id::unique("suggest-open-spring");
+    let t_s = super::spring::animate_bool(ctx, suggest_id, show, super::spring::SpringConfig::BOUNCY);
+    if !show && t_s <= 0.005 {
+        super::spring::settle(ctx, suggest_id, 0.0);
         app.search_menu = false;
         return;
     }
+    let t = t_s.clamp(0.0, 1.0);
     let sl = &app.look().app.search_look;
-    // Attached, or sliding in from a little above.
-    let gap = if sl.attached { 0.0 } else { 6.0 - 6.0 * (1.0 - t) };
-    if sl.drop_grow && t < 1.0 {
+    // Attached, or springing down from a little above.
+    let gap = if sl.attached { 0.0 } else { 6.0 - 8.0 * (1.0 - t_s) };
+    if sl.drop_grow && (t_s - 1.0).abs() > 0.002 {
         // Grows down from the box, about its top edge.
         let top = rect.left_bottom().to_vec2() + vec2(0.0, gap);
-        ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("suggestions")), egui::emath::TSTransform::from_translation(top) * egui::emath::TSTransform::from_scaling(0.85 + 0.15 * t) * egui::emath::TSTransform::from_translation(-top));
+        let scale = (0.90 + 0.10 * t_s).clamp(0.82, 1.06);
+        ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("suggestions")), egui::emath::TSTransform::from_translation(top) * egui::emath::TSTransform::from_scaling(scale) * egui::emath::TSTransform::from_translation(-top));
     }
     egui::Area::new(egui::Id::unique("suggestions"))
         .order(egui::Order::Foreground)
@@ -1467,9 +2028,8 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
                     if app.forget_held {
                         app.search_refocus = true;
                     }
-                    // No taller than the room under the box: kept inside the window, a taller
-                    // list would be pushed up over the box, hiding what's typed. The rest scrolls.
-                    let room = (ctx.content_rect().bottom() - rect.bottom() - gap - 20.0).max(80.0);
+                    let bar_reserve = if app.fullscreen { 20.0 } else { app.bar_height() + 14.0 };
+                    let room = (ctx.content_rect().bottom() - bar_reserve - rect.bottom() - gap).max(80.0);
                     // The area is only as tall as last frame (at first egui's default 400): let it grow.
                     ui.set_max_height(room);
                     // The row picked with the arrow keys scrolls into view, once each time it
@@ -1720,8 +2280,9 @@ fn suggestion_text(ui: &Ui, pos: Pos2, text: &str, typed: &str, width: f32) {
 // ------------------------------------------------------------------ player bar
 
 /// Where the floating bar is in its panel, `slot`: narrower than it in some themes.
-pub fn floating_rect(look: &crate::preset::Preset, slot: Rect) -> Rect {
-    match look.chrome.bar_max_px {
+pub fn floating_rect_for(studio_ui: bool, look: &crate::preset::Preset, slot: Rect) -> Rect {
+    let max_px = if studio_ui { look.chrome.bar_max_px.or(Some(960.0)) } else { look.chrome.bar_max_px };
+    match max_px {
         Some(w) if slot.width() > w => Rect::from_center_size(slot.center(), vec2(w, slot.height())),
         _ => slot,
     }
@@ -1730,29 +2291,84 @@ pub fn floating_rect(look: &crate::preset::Preset, slot: Rect) -> Rect {
 /// The floating bar, over the page. `slot`: its panel.
 pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let look = app.look();
-    let r = floating_rect(look, slot);
-    let radius = look.chrome.bar_radius.min(r.height() / 2.0);
+    let r = floating_rect_for(app.studio_ui, look, slot);
+    let radius = if app.studio_ui {
+        22.0_f32.min(r.height() / 2.0)
+    } else {
+        look.chrome.bar_radius.min(r.height() / 2.0)
+    };
     // Takes the pointer from the page under it, also between the buttons.
     ui.interact(r, ui.scope_id().with("bar-back"), Sense::click());
-    let [sy, sb, sa] = look.chrome.bar_shadow.unwrap_or([0.0, 24.0, 0.45]);
+    let [sy, sb, sa] = look.chrome.bar_shadow.unwrap_or([14.0, 40.0, 0.52]);
     widgets::soft_shadow(ui, r.translate(vec2(0.0, sy)), radius, sb, sa);
-    let bar_alpha = look.app.bar_alpha.clamp(0.0, 1.0);
+    let bar_alpha = if app.studio_ui { 0.46 } else { look.app.bar_alpha.clamp(0.0, 1.0) };
     let flat = flat_bar_color(app);
-    let glass = look.app.glass.bar.filter(|_| crate::shader::glass_ready() && !theme::light() && flat.is_none());
-    if let Some(g) = glass {
-        crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: g, radius, opacity: 1.0, fade: 0.0 });
-    }
-    // With no real blur: the art's colour through it, what a blur of the page would show.
-    let fill = if glass.is_some() { bar_fill(flat, look, bar_alpha) } else { bar_fill(flat, look, (bar_alpha + 0.07).min(1.0)) };
-    let fill = match look.chrome.bar_np_alpha.filter(|_| app.np_open) {
-        Some(a) => theme::shade(a),
-        None => fill,
-    };
-    ui.painter().rect_filled(r, radius, fill);
-    let edge = look.chrome.bar_border_alpha.unwrap_or(if look.app.bar_border { 0.14 } else { 0.08 });
-    if !(look.chrome.bar_np_no_edge && app.np_open) {
-        let c = crate::preset::hex(&look.chrome.bar_edge_color).map_or(theme::glass(edge), |c| theme::with_alpha(c, edge));
-        ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+    let glass_cfg = if app.studio_ui { look.app.glass.bar.or(Some([20.0, 1.35, 1.05])) } else { look.app.glass.bar };
+    let glass = glass_cfg.filter(|_| crate::shader::glass_ready() && !theme::light() && flat.is_none());
+    if app.studio_ui {
+        let accent = smooth_accent(ui.ctx(), app.accent_color());
+        let np_t = super::nowplaying::peek_open(ui.ctx(), app.np_open && app.current().is_some()).clamp(0.0, 1.0);
+        if !theme::light() {
+            let halo_alpha = egui::lerp(0.44..=0.22, np_t);
+            let halo = egui::epaint::Shadow {
+                offset: [0, 4],
+                blur: 44,
+                spread: 3,
+                color: theme::with_alpha(accent, halo_alpha),
+            };
+            ui.painter().add(halo.as_shape(r, egui::CornerRadius::same(radius as u8)));
+        }
+        if let Some(g) = glass {
+            crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: g, radius, opacity: 1.0, fade: 0.0 });
+        }
+        let eff_alpha = if glass.is_some() { bar_alpha } else { (bar_alpha + 0.08).min(0.62) };
+        let base_fill = bar_fill(flat, look, eff_alpha);
+        let fill = if !theme::light() && flat.is_none() {
+            let tint_strength = egui::lerp(0.38..=0.24, np_t);
+            let [br, bg_c, bb, ba] = base_fill.to_srgba_unmultiplied();
+            let tinted = theme::lerp_color(Color32::from_rgb(br, bg_c, bb), accent, tint_strength);
+            Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), ba)
+        } else {
+            base_fill
+        };
+        let fill = match look.chrome.bar_np_alpha.filter(|_| np_t > 0.001) {
+            Some(a) => theme::lerp_color(fill, theme::shade(a), np_t),
+            None => fill,
+        };
+        ui.painter().rect_filled(r, radius, fill);
+        if !theme::light() && flat.is_none() {
+            ui.painter().rect_filled(
+                Rect::from_min_size(r.min, vec2(r.width(), r.height() * 0.48)),
+                egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 },
+                theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.55), egui::lerp(0.09..=0.05, np_t)),
+            );
+        }
+        let edge = look.chrome.bar_border_alpha.unwrap_or(0.16);
+        let edge_vis = if look.chrome.bar_np_no_edge { 1.0 - np_t } else { 1.0 };
+        if edge_vis > 0.001 {
+            let base_edge = crate::preset::hex(&look.chrome.bar_edge_color).map_or(theme::glass(edge), |c| theme::with_alpha(c, edge));
+            let c = if !theme::light() && flat.is_none() {
+                theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.55), ((edge + 0.22).clamp(0.22, 0.52)) * edge_vis)
+            } else {
+                base_edge.gamma_multiply(edge_vis)
+            };
+            ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+        }
+    } else {
+        if let Some(g) = glass {
+            crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: g, radius, opacity: 1.0, fade: 0.0 });
+        }
+        let fill = if glass.is_some() { bar_fill(flat, look, bar_alpha) } else { bar_fill(flat, look, (bar_alpha + 0.07).min(1.0)) };
+        let fill = match look.chrome.bar_np_alpha.filter(|_| app.np_open) {
+            Some(a) => theme::shade(a),
+            None => fill,
+        };
+        ui.painter().rect_filled(r, radius, fill);
+        let edge = look.chrome.bar_border_alpha.unwrap_or(if look.app.bar_border { 0.14 } else { 0.08 });
+        if !(look.chrome.bar_np_no_edge && app.np_open) {
+            let c = crate::preset::hex(&look.chrome.bar_edge_color).map_or(theme::glass(edge), |c| theme::with_alpha(c, edge));
+            ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+        }
     }
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
     bar.set_clip_rect(r);
@@ -1880,12 +2496,18 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     super::bar_swipe::swipe(app, ui.ctx(), full, "bar", None);
     // A floating bar is rounded: keep the progress line clear of its corners.
     let look = app.look();
-    let inset = if look.chrome.player_bar == crate::preset::PlayerBar::Floating { look.chrome.bar_radius.min(full.height() / 2.0) } else { 0.0 };
+    let inset = if app.studio_ui {
+        22.0_f32.min(full.height() / 2.0)
+    } else if look.chrome.player_bar == crate::preset::PlayerBar::Floating {
+        look.chrome.bar_radius.min(full.height() / 2.0)
+    } else {
+        0.0
+    };
     let inset = inset.max(look.chrome.progress_inset);
     let track_rect = full.shrink2(vec2(inset, 0.0));
     let (progress_px, progress_r, progress_thumb) = (look.chrome.progress_px, look.chrome.progress_radius, look.chrome.progress_thumb);
-    let at_bottom = look.chrome.progress_at == crate::preset::ProgressAt::Bottom;
-    let progress_color = crate::preset::paint(&look.chrome.progress_color, app.accent_color());
+    let at_bottom = !app.studio_ui && look.chrome.progress_at == crate::preset::ProgressAt::Bottom;
+    let progress_color = crate::preset::paint(&look.chrome.progress_color, smooth_accent(ui.ctx(), app.accent_color()));
     let progress_color = if look.chrome.progress_color == "white" { theme::text() } else { progress_color };
     // A fill meant for a dark bar has to show on a light one: at least 3:1 on its track.
     let progress_track = theme::over(theme::glass(look.chrome.progress_track), theme::bg());
@@ -2002,8 +2624,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         app.seek_wheel.hover(l);
         super::ab_loop::loop_menu(app, ui, l, track_rect, total, pos);
     }
-    let h = theme::anim_bool(ui.ctx(), "progress-h", pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged), 0.15);
-    let thick = progress_px + if progress_thumb { 2.0 * h } else { 0.0 };
+    let h_spring = super::spring::animate_bool(ui.ctx(), egui::Id::unique("progress-h"), pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged), super::spring::SpringConfig::BOUNCY);
+    let h = h_spring.clamp(0.0, 1.0);
+    let thick = (progress_px + if progress_thumb { 2.8 * h_spring } else { 0.0 }).max(progress_px * 0.8);
     // Along the bottom edge it thickens upward, staying inside the bar.
     let line_y = if at_bottom { edge_y - (thick - progress_px) } else { edge_y };
     let line = Rect::from_min_size(pos2(track_rect.left(), line_y), vec2(track_rect.width(), thick));
@@ -2023,6 +2646,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let seg = Rect::from_min_max(pos2(line.left() + line.width() * a, line.top()), pos2(line.left() + line.width() * end, line.bottom()));
             hgradient(ui.painter(), seg, at(i), theme::lerp_color(at(i), at(i + 1), (end - a) / (b - a)));
         }
+    } else if app.studio_ui && filled.width() > 1.0 && !theme::light() {
+        let glow = Rect::from_min_size(filled.min, vec2(filled.width(), thick + 8.0));
+        vgradient(ui.painter(), glow, theme::with_alpha(progress_color, 0.46 + 0.18 * h), Color32::TRANSPARENT);
+        let highlight = theme::lerp_color(shift_hue(progress_color, 32.0, 1.05), Color32::WHITE, 0.25);
+        hgradient(ui.painter(), filled, progress_color, highlight);
     } else {
         ui.painter().rect_filled(filled, progress_r, progress_color);
     }
@@ -2032,8 +2660,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         if progress_thumb {
             // It sticks out above the bar, over now playing (a higher layer than the bar), so
             // it goes on a layer above both and outside the bar's clip, still under menus.
-            let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob")));
-            let k = if always { 1.0 } else { h };
+            let knob_layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob"));
+            if ui.layer_id().order == egui::Order::Middle {
+                ui.ctx().set_sublayer(super::nowplaying::layer(), knob_layer);
+            }
+            let over = ui.ctx().layer_painter(knob_layer);
+            let k = if always { (1.0 + 0.16 * h_spring).max(0.85) } else { h_spring.max(0.0) };
             let knob = pos2(filled.right(), line.center().y);
             // A knob colour of the theme's own is for a dark bar: on a light one the knob is
             // white with a hairline round it, as Windows' light sliders.
@@ -2732,7 +3364,7 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
 /// `song_left_fold`): now playing, the mini player, the queue, lyrics and where it plays,
 /// 40 apart. Volume and speed aside.
 fn bar_right_buttons(fold: usize) -> f32 {
-    (5 - fold.min(3) - usize::from(fold >= 6)) as f32 * 40.0
+    (6 - fold.min(3) - usize::from(fold >= 4) - usize::from(fold >= 6)) as f32 * 40.0
 }
 
 /// One of the player bar's transport buttons, `dx` off its middle `center` with its icon
@@ -3230,6 +3862,168 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
     }
 }
 
+/// Floating 10-band EQ & Playback Speed popover anchored above the bottom-right player bar,
+/// animated with a crisp damped-spring pop-in (`SpringConfig::BOUNCY`).
+pub fn eq_popover(app: &mut App, ctx: &egui::Context) {
+    let bar_h = if app.fullscreen { 0.0 } else { app.bar_height() };
+    let accent = app.accent_color();
+    let mut open = app.eq_popover_open;
+    let mut eq_on = app.eq_on;
+    let mut eq_gains = app.eq_gains;
+    let mut speed = app.speed;
+    let mut tempo_on = app.tempo_on;
+    let mut keep_pitch = app.keep_pitch;
+    let eq_changed = eq_popover_show(
+        ctx,
+        &mut open,
+        bar_h,
+        accent,
+        &mut eq_on,
+        &mut eq_gains,
+        &mut speed,
+        &mut tempo_on,
+        &mut keep_pitch,
+    );
+    app.eq_popover_open = open;
+    app.eq_on = eq_on;
+    app.eq_gains = eq_gains;
+    app.speed = speed;
+    app.tempo_on = tempo_on;
+    app.keep_pitch = keep_pitch;
+    if eq_changed {
+        app.set_eq();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eq_popover_show(
+    ctx: &egui::Context,
+    open: &mut bool,
+    bar_h: f32,
+    accent: Color32,
+    eq_on: &mut bool,
+    eq_gains: &mut crate::audio::eq::Gains,
+    speed: &mut f32,
+    tempo_on: &mut bool,
+    keep_pitch: &mut bool,
+) -> bool {
+    let spring_id = egui::Id::unique("eq-popover-spring");
+    let pop = super::spring::animate_bool(
+        ctx,
+        spring_id,
+        *open,
+        super::spring::SpringConfig::BOUNCY,
+    );
+    if !*open && pop <= 0.005 {
+        super::spring::settle(ctx, spring_id, 0.0);
+        return false;
+    }
+    if *open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *open = false;
+    }
+    let screen = ctx.content_rect();
+    let w = 440.0_f32.min(screen.width() - 32.0).max(280.0);
+    let area_id = egui::Id::unique("ytm-studio-eq-popover");
+    let last_h = ctx.memory(|m| m.area_rect(area_id)).map_or(380.0, |r| r.height());
+    let max_h = (screen.height() - bar_h - 72.0).max(200.0);
+    let capped_h = last_h.min(max_h);
+    let slide_y = (1.0 - pop) * 18.0;
+    let anchor_bottom = (screen.bottom() - bar_h - 14.0 + slide_y).max(screen.top() + 56.0 + capped_h);
+    let alpha = pop.clamp(0.0, 1.0);
+    let mut eq_changed = false;
+    let area_resp = egui::Area::new(area_id)
+        .order(egui::Order::Foreground)
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(pos2(screen.right() - 18.0, anchor_bottom))
+        .interactable(*open)
+        .show(ctx, |ui| {
+            ui.set_opacity(alpha);
+            let fill = if theme::light() {
+                theme::menu_fill_solid()
+            } else {
+                Color32::from_rgba_unmultiplied(16, 16, 24, 240)
+            };
+            let frame = egui::Frame::NONE
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0, theme::glass(0.16)))
+                .corner_radius(22.0)
+                .inner_margin(egui::Margin::same(18))
+                .shadow(egui::Shadow {
+                    offset: [0, 14],
+                    blur: 40,
+                    spread: 0,
+                    color: Color32::from_black_alpha(185),
+                });
+            frame.show(ui, |ui| {
+                ui.set_width((w - 36.0).max(244.0));
+                egui::ScrollArea::vertical()
+                    .id_salt("eq-popover-scroll")
+                    .max_height((max_h - 36.0).max(160.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("10-Band EQ & Speed").font(theme::bold(14.5)).color(theme::text()));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.checkbox(eq_on, "Active").changed() {
+                                    eq_changed = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            for (name, gains) in crate::audio::eq::PRESETS.iter().take(5) {
+                                let active = *eq_gains == *gains;
+                                let btn = egui::Button::new(egui::RichText::new(*name).font(theme::semibold(11.5)))
+                                    .fill(if active { accent } else { theme::glass(0.08) })
+                                    .corner_radius(6.0);
+                                if ui.add(btn).clicked() {
+                                    *eq_gains = *gains;
+                                    *eq_on = true;
+                                    eq_changed = true;
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        if super::pages::eq_bands(ui, eq_gains) {
+                            *eq_on = true;
+                            eq_changed = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                            ui.label(egui::RichText::new("Speed").font(theme::semibold(12.5)).color(theme::text()));
+                            let mut sp = *speed;
+                            ui.spacing_mut().slider_width = 128.0;
+                            if ui.add(egui::Slider::new(&mut sp, 0.5..=2.0).step_by(0.05).show_value(false)).changed() {
+                                *speed = sp;
+                                if (sp - 1.0).abs() > 0.01 {
+                                    *tempo_on = true;
+                                }
+                            }
+                            ui.label(egui::RichText::new(format!("{:.2}x", *speed)).font(theme::semibold(12.5)).color(theme::text()));
+                            if (*speed - 1.0).abs() > 0.01 && ui.small_button("1x").clicked() {
+                                *speed = 1.0;
+                            }
+                            ui.checkbox(keep_pitch, "Keep pitch");
+                        });
+                    });
+            });
+        })
+        .response;
+    if *open
+        && ctx.input(|i| i.pointer.any_pressed())
+        && ctx.pointer_interact_pos().is_some_and(|p| {
+            !area_resp.rect.contains(p)
+                && p.y > screen.top() + 68.0
+                && p.y < screen.bottom() - bar_h
+        })
+    {
+        *open = false;
+    }
+    eq_changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BG_BRIGHTNESS, BG_SPEED, QUEUE_W, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, save_anim_speed, search_box_layout, song_left_fold, tempo_parts, transport_button, transport_dx};
@@ -3380,8 +4174,8 @@ mod tests {
                     let least = if disliked { 355 + 36 } else { 355 };
                     assert!(width < least || x + title + tail + 14.0 <= mid - half, "{width} {disliked}: fold {fold}");
                 }
-                // As wide as the window's least, or wider, nothing folds and it's in the middle.
-                if width >= 760 && !disliked {
+                // As wide as the bar's un-folded span (including AutoMix), nothing folds and it's in the middle.
+                if width >= 840 && !disliked {
                     assert_eq!(fold, 0, "{width} {song:?}");
                     assert_eq!(mid, row.center(), "{width} {song:?}");
                 }
@@ -3494,5 +4288,119 @@ mod tests {
         // Capsule spans 28..=1428, midpoint 728.
         assert_eq!(box_left + w * 0.5, 728.0);
         assert!(box_left + w <= row.min + 1400.0 - 16.0);
+    }
+
+    #[test]
+    fn top_bar_pills_do_not_overlap_across_widths() {
+        for width in [640.0_f32, 760.0, 880.0, 1280.0] {
+            for has_history in [false, true] {
+                let bar_rect = egui::Rect::from_min_size(egui::pos2(24.0, 12.0), egui::vec2(width - 48.0, 44.0));
+                let lay = super::top_bar_layout(bar_rect, 0.0, 12.0, has_history, false);
+                let mut pills = vec![("brand", lay.brand_rect)];
+                if let Some(b) = lay.back_r {
+                    pills.push(("back", b));
+                }
+                if let Some(f) = lay.fwd_r {
+                    pills.push(("fwd", f));
+                }
+                pills.push(("nav", lay.nav_rect));
+                pills.push(("eq", lay.eq_rect));
+                pills.push(("mini", lay.mini_rect));
+                pills.push(("settings", lay.settings_rect));
+                if let Some(a) = lay.account_rect {
+                    pills.push(("account", a));
+                }
+                for (name, r) in &pills {
+                    assert!(
+                        r.left() >= bar_rect.left() - 0.5 && r.right() <= bar_rect.right() + 0.5,
+                        "width={width} history={has_history} pill {name} ({r:?}) outside bar {bar_rect:?}"
+                    );
+                    assert!(
+                        r.top() >= bar_rect.top() - 0.5 && r.bottom() <= bar_rect.bottom() + 0.5,
+                        "width={width} history={has_history} pill {name} ({r:?}) vertically outside bar {bar_rect:?}"
+                    );
+                }
+                for i in 0..pills.len() {
+                    for j in (i + 1)..pills.len() {
+                        assert!(
+                            !pills[i].1.intersects(pills[j].1),
+                            "width={width} history={has_history}: {} ({:?}) overlaps {} ({:?})",
+                            pills[i].0,
+                            pills[i].1,
+                            pills[j].0,
+                            pills[j].1,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eq_popover_stays_in_viewport_and_does_not_rebound_on_close() {
+        crate::preset::set_active("canvas-stage");
+        let look = crate::preset::active();
+        let bar_h = look.chrome.bar_height + look.chrome.bar_margin[1];
+        let area_id = egui::Id::unique("ytm-studio-eq-popover");
+
+        for height in [480.0_f32, 720.0, 1080.0] {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, height));
+            let mut open = true;
+            let mut eq_on = false;
+            let mut eq_gains = [0.0f32; 10];
+            let mut speed = 1.0f32;
+            let mut tempo_on = false;
+            let mut keep_pitch = true;
+            let accent = egui::Color32::from_rgb(255, 80, 120);
+
+            let mut step = |frame: usize, open: &mut bool| -> (bool, Option<egui::Rect>) {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(frame as f64 / 60.0),
+                    predicted_dt: 1.0 / 60.0,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |_| {
+                    super::eq_popover_show(
+                        &ctx,
+                        open,
+                        bar_h,
+                        accent,
+                        &mut eq_on,
+                        &mut eq_gains,
+                        &mut speed,
+                        &mut tempo_on,
+                        &mut keep_pitch,
+                    );
+                });
+                let painted = !out.shapes.is_empty();
+                out.textures_delta.clear();
+                let rect = ctx.memory(|m| m.area_rect(area_id));
+                (painted, rect)
+            };
+
+            let mut settled_rect = None;
+            for f in 0..90 {
+                let (painted, rect) = step(f, &mut open);
+                assert!(painted, "height={height} frame={f}: popover should paint while open");
+                settled_rect = rect;
+            }
+            let r = settled_rect.expect("eq_popover area_rect should exist");
+            assert!(r.left() >= screen.left() && r.right() <= screen.right() + 0.5);
+            assert!(r.top() >= screen.top() && r.bottom() <= screen.bottom() - bar_h + 0.5);
+
+            open = false;
+            let mut vanished = false;
+            for f in 90..210 {
+                let (painted, _) = step(f, &mut open);
+                if !painted {
+                    vanished = true;
+                } else {
+                    assert!(!vanished, "height={height} frame={f}: closed eq_popover rebounded visible");
+                }
+            }
+            assert!(vanished, "height={height}: eq_popover should finish closing within 2s");
+        }
     }
 }

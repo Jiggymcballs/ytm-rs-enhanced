@@ -1,6 +1,7 @@
 ### Navigation, browsing and the library.
 
 nav-explore = Explore
+nav-search = Search
 nav-library = Library
 nav-library-section = Library › { $tab }
 nav-playlists = Playlists

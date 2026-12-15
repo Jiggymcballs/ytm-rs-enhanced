@@ -447,6 +447,18 @@ impl Queue {
         entry.map(|e| &e.track)
     }
 
+    /// Up to `limit` tracks queued after the current song, paired with their queue index.
+    pub fn upcoming_list(&self, limit: usize) -> Vec<(usize, &Track)> {
+        let Some(i) = self.index else { return Vec::new() };
+        self.entries
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .take(limit)
+            .map(|(idx, e)| (idx, &e.track))
+            .collect()
+    }
+
     /// A song started: it no longer waits for a playlist's next songs.
     pub fn started(&mut self) {
         if let Some(fill) = &mut self.fill {

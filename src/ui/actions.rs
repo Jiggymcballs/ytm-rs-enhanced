@@ -801,7 +801,9 @@ impl App {
         }
         // A menu or dialog that's open takes this Esc for itself.
         if esc && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.top_modal_layer()).is_none() {
-            if self.row_drag.take().is_some() {
+            if self.eq_popover_open {
+                self.eq_popover_open = false;
+            } else if self.row_drag.take().is_some() {
                 // Just the drag.
             } else if self.fullscreen {
                 self.set_fullscreen(ctx, false);
@@ -815,6 +817,11 @@ impl App {
             } else if self.queue.sel.on && self.queue_shown() {
                 // Picking in the queue: its Esc, not the panel behind the picks.
                 self.queue.sel.clear();
+            } else if self.np_open
+                && self.look().cover.layout == crate::preset::Layout::CanvasStage
+                && self.np_tab != NpTab::Art
+            {
+                self.np_tab = NpTab::Art;
             } else {
                 self.np_open = false;
             }

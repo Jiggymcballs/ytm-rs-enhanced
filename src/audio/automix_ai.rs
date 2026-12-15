@@ -226,7 +226,7 @@ fn decode_stereo_window(
     if max_secs <= 1.0 || shared.error().is_some() || (seekable && !shared.is_complete()) {
         return None;
     }
-    let mut dec = crate::stream::decoder(shared, seekable).ok()?;
+    let mut dec = crate::stream::peek_decoder(shared, seekable).ok()?;
     if seekable {
         let _ = rodio::Source::try_seek(&mut dec, std::time::Duration::from_secs_f32(start_secs));
     }

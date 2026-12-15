@@ -89,6 +89,8 @@ struct Inner {
     /// The download stopped on HTTP 403s that fresh URLs didn't get past.
     refused: bool,
     after_bot_check: bool,
+    /// True only for unsegmented `Source::VisionOs` file streams (which may 403 past 1 MiB).
+    visionos_file: bool,
     readers: usize,
     /// Set once a reader existed and all were dropped.
     cancelled: bool,
@@ -186,6 +188,7 @@ impl Shared {
                 error: None,
                 refused: false,
                 after_bot_check: false,
+                visionos_file: false,
                 readers: 0,
                 cancelled: false,
                 limit,
@@ -304,6 +307,18 @@ impl Shared {
 
     pub fn mark_after_bot_check(&self) {
         self.inner.lock().unwrap().after_bot_check = true;
+    }
+
+    pub fn mark_visionos_file(&self) {
+        self.inner.lock().unwrap().visionos_file = true;
+    }
+
+    pub fn is_visionos_file(&self) -> bool {
+        self.inner.lock().unwrap().visionos_file
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.lock().unwrap().cancelled
     }
 
     pub fn failure(&self) -> Option<DownloadFailure> {
@@ -768,31 +783,51 @@ pub struct StreamReader {
     id: u64,
     /// The block this reader last read.
     block: usize,
+    /// True for playback readers (lifts prefetch limit to full file and cancels on last drop).
+    /// False for background analysis peeks (only fetches as far as read, never cancels on drop).
+    owns: bool,
 }
 
 impl StreamReader {
     pub fn new(shared: Arc<Shared>) -> Self {
+        Self::open(shared, true)
+    }
+
+    /// Non-owning reader for background analysis (e.g. AutoMix intro/outro scan).
+    /// Does not increment `readers` or cancel the download when dropped, and only
+    /// extends a `head_only` prefetch's limit as far as the blocks it reads.
+    pub fn peek(shared: Arc<Shared>) -> Self {
+        Self::open(shared, false)
+    }
+
+    fn open(shared: Arc<Shared>, owns: bool) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
             let mut inner = shared.inner.lock().unwrap();
-            inner.readers += 1;
-            inner.limit = inner.blocks.len();
+            if owns {
+                inner.readers += 1;
+                inner.limit = inner.blocks.len();
+            }
             inner.wants.push((id, 0));
         }
-        shared.changed.notify_waiters();
-        Self { shared, pos: 0, id, block: 0 }
+        if owns {
+            shared.changed.notify_waiters();
+        }
+        Self { shared, pos: 0, id, block: 0, owns }
     }
 }
 
 impl Drop for StreamReader {
     fn drop(&mut self) {
         let mut inner = self.shared.inner.lock().unwrap();
-        inner.readers -= 1;
         inner.wants.retain(|&(id, _)| id != self.id);
-        if inner.readers == 0 {
-            // Stops the workers once their current request finishes.
-            inner.cancelled = true;
+        if self.owns {
+            inner.readers -= 1;
+            if inner.readers == 0 {
+                // Stops the workers once their current request finishes.
+                inner.cancelled = true;
+            }
         }
         self.shared.changed.notify_waiters();
     }
@@ -802,15 +837,28 @@ impl StreamReader {
     /// Block `idx`, once it's here; an error if the download failed or stopped first.
     pub fn block_at(&mut self, idx: usize) -> io::Result<Bytes> {
         let mut inner = self.shared.inner.lock().unwrap();
-        inner.want = idx;
+        if self.owns || inner.readers == 0 {
+            inner.want = idx;
+        }
+        let mut wake = false;
+        if !self.owns {
+            let need = (idx + 2).min(inner.blocks.len());
+            if need > inner.limit {
+                inner.limit = need;
+                wake = true;
+            }
+        }
         if idx != self.block {
             self.block = idx;
             if let Some(w) = inner.wants.iter_mut().find(|(id, _)| *id == self.id) {
                 w.1 = idx;
             }
             if inner.windowed {
-                self.shared.changed.notify_waiters();
+                wake = true;
             }
+        }
+        if wake {
+            self.shared.changed.notify_waiters();
         }
         loop {
             if let Some(b) = &inner.blocks[idx] {
@@ -862,21 +910,33 @@ impl Seek for StreamReader {
 /// fragment; seekable ones index every fragment first (i.e. effectively wait for the
 /// download). Opus ones are always seekable: WebM's index is at the start.
 pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecoder> {
+    open_decoder(shared, seekable, true)
+}
+
+/// Non-owning decoder for background analysis (e.g. AutoMix intro/outro scan).
+/// Never cancels the stream's download when dropped, and only pulls a prefetched
+/// stream as far as it reads.
+pub fn peek_decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecoder> {
+    open_decoder(shared, seekable, false)
+}
+
+fn open_decoder(shared: Arc<Shared>, seekable: bool, owns: bool) -> anyhow::Result<TrackDecoder> {
+    let mk = |s| if owns { StreamReader::new(s) } else { StreamReader::peek(s) };
     if let Some(starts) = shared.segments.clone() {
         let duration_ms = shared.duration_ms;
-        return Ok(TrackDecoder::Hls(Box::new(crate::hls::HlsSource::new(StreamReader::new(shared), starts, duration_ms)?)));
+        return Ok(TrackDecoder::Hls(Box::new(crate::hls::HlsSource::new(mk(shared), starts, duration_ms)?)));
     }
     let size = shared.total;
     if shared.opus {
         let duration_ms = shared.duration_ms;
-        return Ok(TrackDecoder::Opus(Box::new(crate::opus::OpusSource::new(StreamReader::new(shared), size, duration_ms)?)));
+        return Ok(TrackDecoder::Opus(Box::new(crate::opus::OpusSource::new(mk(shared), size, duration_ms)?)));
     }
     let feed = shared.feed;
     // A feed's file is probed for what it is: MP3, or AAC in an MP4 whose index may
     // follow the audio (only a seekable reader gets to it). Without a VBR header, an
     // MP3's length is guessed from its first frames, and gapless trimming would cut
     // whatever runs past the guess.
-    let mut reader = StreamReader::new(shared);
+    let mut reader = mk(shared);
     // Symphonia's ISO-MP4 demuxer ignores the `elst` edit list, leaving ~36 ms of leading
     // AAC priming silence and ~5-20 ms of trailing padding on YouTube's fragmented MP4s
     // (itag 140/141, including uploads and downloads). Read `elst` from `moov` so `Mp4Trim`
@@ -1485,6 +1545,85 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(50), &mut download).await.is_err());
         drop(reader);
         tokio::time::timeout(Duration::from_secs(1), download).await.expect("the windowed download stayed alive").unwrap();
+        assert!(shared.error().is_none());
+    }
+
+    /// Background AutoMix intro peeks read past `HEAD_BLOCKS` on a prefetched stream and
+    /// drop before playback starts; they must neither cancel the download nor stall later
+    /// playback of the remaining blocks.
+    #[tokio::test]
+    async fn peek_reader_does_not_cancel_prefetch_and_allows_full_playback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let total = super::FIRST + 5 * super::BLOCK; // 6 blocks total
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio?test=1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    while !req.ends_with(b"\r\n\r\n") {
+                        let mut chunk = [0; 1024];
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&req);
+                    let range = line.split("range=").nth(1).and_then(|s| s.split(['&', ' ']).next()).unwrap();
+                    let (a, b): (u64, u64) = range
+                        .split_once('-')
+                        .map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))
+                        .unwrap();
+                    let len = (b - a + 1) as usize;
+                    let fill = (super::block_of(a) as u8).wrapping_add(1);
+                    let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&vec![fill; len]).await;
+                });
+            }
+        });
+
+        let shared = super::Shared::new(total, 120_000, None, true, true);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let download = tokio::spawn(super::download(client, super::Media::File(url), String::new(), shared.clone(), None));
+
+        // Simulate AutoMix peeking blocks 0..=2 on the prefetched stream and dropping.
+        let s_peek = shared.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut peek = super::StreamReader::peek(s_peek);
+            for idx in 0..=2 {
+                let b = peek.block_at(idx).expect("peek block_at failed");
+                assert_eq!(b[0], (idx as u8) + 1);
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(!shared.is_cancelled(), "dropping a peek reader cancelled the prefetch");
+        assert!(shared.error().is_none(), "unexpected error: {:?}", shared.error());
+        // Peek only extended limit through idx+2 (4 blocks), leaving blocks 4 and 5 unfetched.
+        assert!(!shared.is_complete(), "peek should not download the entire file prematurely");
+
+        // Now playback opens a real owning reader and reads every block to the end.
+        let s_play = shared.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut reader = super::StreamReader::new(s_play);
+            for idx in 0..6 {
+                let b = reader.block_at(idx).expect("playback block_at failed after peek");
+                assert_eq!(b[0], (idx as u8) + 1);
+            }
+        })
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), download)
+            .await
+            .expect("download did not finish after playback opened")
+            .unwrap();
+        server.abort();
+        assert!(shared.is_complete());
         assert!(shared.error().is_none());
     }
 

@@ -24,42 +24,131 @@ pub fn layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Middle, egui::Id::unique("now-playing"))
 }
 
-pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
-    // A spring's overshoot isn't for this: past its place it would leave a gap at the bottom.
-    let t = theme::anim_bool_timed(ctx, "np-open", app.np_open && app.current().is_some(), app.look().app.np_open_secs).min(1.0);
-    if t <= 0.001 {
-        // Closed: nothing to decode for. It picks up from the music's place when opened.
-        app.drop_cover_clip(now);
-        if app.video.take().is_some() {
-            app.video_frame = None;
-            app.glow = None;
-            app.restore_art();
-        }
-        return;
+/// Bubbly circular reveal springs for opening/closing the fullscreen Canvas Stage from
+/// the exact center of the floating mini-player pill (Studio UI).
+const NP_BUBBLE_OPEN: super::spring::SpringConfig = super::spring::SpringConfig { stiffness: 190.0, damping: 14.5 };
+const NP_BUBBLE_CLOSE: super::spring::SpringConfig = super::spring::SpringConfig { stiffness: 245.0, damping: 22.5 };
+const NP_FOCUS_SPRING: super::spring::SpringConfig = super::spring::SpringConfig::BOUNCY;
+const REVEAL_RADIUS_PAD: f32 = 1.04;
+
+fn open_id() -> egui::Id {
+    egui::Id::unique("np-bubble-reveal-spring")
+}
+
+fn pill_origin_id() -> egui::Id {
+    egui::Id::unique("np-pill-origin")
+}
+
+/// Records the exact screen-space rect of the mini-player pill (or docked player bar) so the
+/// circular reveal bubble originates from and shrinks back into its exact `(X, Y)` center.
+pub fn set_pill_origin(ctx: &egui::Context, pill_rect: Rect) {
+    ctx.data_mut(|d| d.insert_temp(pill_origin_id(), pill_rect.center()));
+}
+
+fn pill_origin(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.data(|d| d.get_temp::<egui::Pos2>(pill_origin_id()))
+}
+
+/// Computes `(origin, radius, farthest_corner_dist)` in egui points for the circular reveal
+/// bubble emerging from the mini-player pill's center.
+pub fn reveal_geometry(screen: Rect, pill_center: Option<egui::Pos2>, bar_height: f32, progress: f32) -> (egui::Pos2, f32, f32) {
+    let fallback = pos2(screen.center().x, screen.bottom() - bar_height * 0.5);
+    let raw = pill_center.unwrap_or(fallback);
+    let origin = pos2(raw.x.clamp(screen.left(), screen.right()), raw.y.clamp(screen.top(), screen.bottom()));
+    let farthest = [
+        screen.left_top(),
+        screen.right_top(),
+        screen.left_bottom(),
+        screen.right_bottom(),
+    ]
+    .into_iter()
+    .map(|c| c.distance(origin))
+    .fold(0.0f32, f32::max);
+    let radius = (progress.max(0.0) * farthest * REVEAL_RADIUS_PAD).max(0.0);
+    (origin, radius, farthest)
+}
+
+/// Current bubbly circular reveal spring progress (`0.0` collapsed into pill center -> `1.0`
+/// filling the screen, with elastic overshoot when opening).
+pub fn open_spring(ctx: &egui::Context, open: bool) -> f32 {
+    let cfg = if open { NP_BUBBLE_OPEN } else { NP_BUBBLE_CLOSE };
+    let v = super::spring::animate_bool(ctx, open_id(), open, cfg);
+    if !open && v <= 0.003 {
+        super::spring::settle(ctx, open_id(), 0.0);
+        return 0.0;
     }
+    v
+}
+
+/// Read-only observer of `open_spring` that does not step or stamp `last_frame`.
+pub fn peek_open(ctx: &egui::Context, open: bool) -> f32 {
+    super::spring::peek(ctx, open_id(), if open { 1.0 } else { 0.0 })
+}
+
+/// True only once the circular reveal bubble has fully expanded AND settled, so the browse
+/// pages underneath can stop rendering without leaving a blank frame behind a shrinking bubble.
+pub fn is_covered(ctx: &egui::Context, open: bool) -> bool {
+    open && peek_open(ctx, open) >= 0.99 && !super::spring::is_moving(ctx, open_id())
+}
+
+/// Subtle radial bubble-bloom scale (`0.93 -> 1.01 -> 1.00`) driven by the opening/closing
+/// reveal spring so the Canvas Stage feels elastically buoyant as it emerges from the pill.
+fn reveal_bloom_scale(t_spring: f32) -> f32 {
+    (0.93 + 0.07 * t_spring).clamp(0.86, 1.03)
+}
+
+pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
+    let want_open = app.np_open && app.current().is_some();
+    let (t_spring, t, sheet, gpu_mask, bloom, reveal_geom) = if app.studio_ui {
+        let ts = open_spring(ctx, want_open);
+        let tc = ts.clamp(0.0, 1.0);
+        if !want_open && tc <= 0.003 {
+            app.drop_cover_clip(now);
+            if app.video.take().is_some() {
+                app.video_frame = None;
+                app.glow = None;
+                app.restore_art();
+            }
+            return;
+        }
+        let screen = ctx.content_rect();
+        let (origin, radius, farthest) = reveal_geometry(screen, pill_origin(ctx), app.bar_height(), ts);
+        let mask = !app.fullscreen && crate::shader::circle_reveal_ready() && radius < farthest + 6.0;
+        let b = if app.fullscreen { 1.0 } else { reveal_bloom_scale(ts) };
+        (ts, tc, screen, mask, b, Some((origin, radius, farthest)))
+    } else {
+        // Classic UI: smooth vertical slide-up from the bottom edge.
+        let tc = theme::anim_bool_timed(ctx, "np-open", want_open, app.look().app.np_open_secs).min(1.0);
+        if tc <= 0.001 {
+            app.drop_cover_clip(now);
+            if app.video.take().is_some() {
+                app.video_frame = None;
+                app.glow = None;
+                app.restore_art();
+            }
+            return;
+        }
+        let screen = ctx.content_rect();
+        (tc, tc, screen.translate(vec2(0.0, screen.height() * (1.0 - tc))), false, 1.0, None)
+    };
     let screen = ctx.content_rect();
-    // One sheet the size of the window, coming up from its bottom edge. The player bar
-    // stays over it (on its own layer, above this one), so it slides up behind the bar,
-    // and around a floating bar it shows the whole way.
-    let sheet = screen.translate(vec2(0.0, screen.height() * (1.0 - t)));
-    // Its content, where it sits once the sheet is up: above the bar, moving with the sheet.
     let content_h = if app.fullscreen { screen.height() } else { screen.height() - app.bar_height() };
     let rect = Rect::from_min_size(sheet.min, vec2(sheet.width(), content_h));
+    let accent = super::shell::smooth_accent(ctx, app.accent_color());
     let look = app.look();
     let video_only = app.fullscreen && app.video_full;
     let video_only = video_only.then(|| app.shown_video().cloned()).flatten();
+    let interactable = if app.studio_ui { want_open && t >= 0.85 } else { t >= 1.0 };
     egui::Area::new(layer().id)
         .order(layer().order)
         .fixed_pos(sheet.min)
-        // While it's moving, the pointer stays with what's under it, so a click doesn't
-        // flash the hand of whatever slides past.
-        .interactable(t >= 1.0)
+        .interactable(interactable)
         .show(ctx, |ui| {
             let shown = sheet.intersect(screen);
             ui.set_clip_rect(shown.intersect(ui.clip_rect()));
-            // A soft shadow over the page it's covering, so its top edge isn't a hard cut.
-            // Once it's all the way up that's above the window.
-            if !app.fullscreen && t < 1.0 {
+            if gpu_mask {
+                crate::shader::begin_circle_reveal(ui.painter(), screen);
+            } else if !app.studio_ui && !app.fullscreen && t < 1.0 {
                 let band = Rect::from_min_max(pos2(sheet.left(), sheet.top() - 28.0), pos2(sheet.right(), sheet.top()));
                 super::shell::vgradient(&ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(screen), band, Color32::TRANSPARENT, theme::shade(0.3));
             }
@@ -67,6 +156,11 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             let sheet_id = ui.allocate_rect(shown, Sense::click_and_drag()).id;
             if let Some(video) = &video_only {
                 video_fullscreen(app, ui, rect, video, now);
+                if gpu_mask
+                    && let Some((origin, radius, farthest)) = reveal_geom
+                {
+                    paint_circle_reveal_mask(ui.painter(), screen, origin, radius, farthest, accent);
+                }
                 return;
             }
             // It covers the window's top too: that still moves the window.
@@ -90,16 +184,52 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             let behind = behind_panel(app, ui.ctx(), area, now);
             backdrop(app, ui, sheet, shown, now, behind);
             if look.cover.layout_in(app.fullscreen) == crate::preset::Layout::CanvasStage && app.shown_video().is_none() {
-                canvas_stage_backdrop(app, ui, sheet, shown, now);
+                canvas_stage_backdrop(app, ui, sheet, shown, now, bloom);
             }
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            child.set_clip_rect(rect.intersect(shown));
+            if app.studio_ui {
+                let content_alpha = if gpu_mask { (t * 3.5).clamp(0.0, 1.0) } else { t };
+                child.multiply_opacity(content_alpha);
+            }
+            let _ = t_spring;
             body(app, &mut child, now);
             // A finger swiping down it closes it, as on the bar; not one dragging the
             // lyrics, the seek line or the window. After `body`, so those drags are known.
             if t >= 1.0 {
                 super::bar_swipe::swipe(app, ctx, rect, "now-playing", Some(sheet_id));
             }
+            if gpu_mask
+                && let Some((origin, radius, farthest)) = reveal_geom
+            {
+                paint_circle_reveal_mask(ui.painter(), screen, origin, radius, farthest, accent);
+            }
         });
+}
+
+fn paint_circle_reveal_mask(
+    painter: &egui::Painter,
+    screen: Rect,
+    origin: egui::Pos2,
+    radius: f32,
+    farthest: f32,
+    accent: Color32,
+) {
+    let emerge = (radius / 28.0).clamp(0.0, 1.0);
+    let settle_fade = 1.0 - ((radius - farthest * 0.85) / (farthest * 0.20).max(1.0)).clamp(0.0, 1.0);
+    let rim_alpha = 0.28 * emerge * settle_fade;
+    let rim_color = theme::lerp_color(Color32::WHITE, accent, 0.55);
+    crate::shader::end_circle_reveal(
+        painter,
+        screen,
+        crate::shader::CircleReveal {
+            center: origin,
+            radius,
+            rim_color,
+            rim_alpha,
+            rim_width: 4.0,
+        },
+    );
 }
 
 /// A full-bleed cover behind the lyrics-only layout (reCover): it's there for the panel.
@@ -163,6 +293,9 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
         painter.rect_filled(rect, 0.0, look.solid());
     } else if themed && let Some(bg) = app.bg.as_ref().filter(|_| art) {
         let blend = theme::ease_in_out(((now - app.art_changed - b.crossfade_delay as f64) / b.crossfade_secs.max(0.05) as f64) as f32);
+        if blend < 1.0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let level = if app.reactive_bg && app.playing() && b.mode != BgMode::CoverStatic { (app.audio.status.level() - b.beat_threshold).max(0.0) * b.reactive } else { 0.0 };
         // Over a layer the dim is the canvas's opacity (the theme's `opacity`): the
         // layer shows through instead of black, so only `auto_dim` darkens it.
@@ -373,6 +506,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     // With the app's own title bar these go in the notches. While now playing closes the
     // notch is the page's again (the account button): they don't come back to the header
     // meanwhile.
+    if !app.show_comments && app.np_tab == NpTab::Comments {
+        app.np_tab = NpTab::Art;
+    }
     if super::titlebar::notch_shown(ui.ctx()) {
         if app.np_open {
             notch_header(app, ui, &heard, lyrics_menu, no_lyrics, video_mode);
@@ -391,6 +527,10 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         if app.fullscreen {
             app.set_fullscreen(ui.ctx(), false);
         }
+    }
+    // Studio UI keeps the top-right corner uncluttered; Classic UI shows the top-right options cluster.
+    if app.studio_ui {
+        return;
     }
     hui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
@@ -429,6 +569,9 @@ fn notch_header(app: &mut App, ui: &mut Ui, heard: &crate::model::Track, lyrics_
         && notch_button(&mut n, icon::CHEVRON_DOWN, 16.0, crate::tr!("ui-close-now-playing"), false).clicked()
     {
         app.np_open = false;
+    }
+    if app.studio_ui {
+        return;
     }
     // Their full width, whether one has focus, and where the pointer brings them out, as
     // they were last frame.
@@ -606,11 +749,8 @@ fn panel_motion(app: &App, ctx: &egui::Context, track_id: &str, no_lyrics: bool,
             next
         }
     };
-    let p = ctx.animate_bool_with_time(egui::Id::unique("np-panel"), state.want, 0.6 * theme::speed());
-    if p > 0.0 && p < 1.0 {
-        // Every frame while sliding, not the now-playing view's usual 30 fps.
-        ctx.request_repaint();
-    }
+    let p_raw = super::spring::animate_bool(ctx, egui::Id::unique("np-panel"), state.want, super::spring::SpringConfig::GLIDE);
+    let p = p_raw.clamp(0.0, 1.0);
     // Whichever is leaving slides and fades out over the first 45%, then the other
     // comes in over the last 70%, both easing out, in either direction.
     let (panel_vis, art_vis) = if state.want {
@@ -619,7 +759,7 @@ fn panel_motion(app: &App, ctx: &egui::Context, track_id: &str, no_lyrics: bool,
         let q = 1.0 - p;
         (1.0 - theme::ease_out(q / 0.45), theme::ease_out((q - 0.3) / 0.7))
     };
-    PanelMotion { tab: state.last_panel, p, panel_vis, art_vis }
+    PanelMotion { tab: state.last_panel, p: p_raw, panel_vis, art_vis }
 }
 
 /// What's under the header: the video, or the cover and the panel beside it.
@@ -657,8 +797,8 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
     let PanelMotion { tab: panel_tab, p, panel_vis, art_vis } = panel_motion(app, ui.ctx(), &track.id, no_lyrics, now);
     let ppp = ui.ctx().pixels_per_point();
     let window_w = ui.ctx().content_rect().width();
-    // The cover gliding between its two places (wide layouts): a gentle S-curve.
-    let glide = p * p * (3.0 - 2.0 * p);
+    let glide = p;
+    let glide_clamped = p.clamp(0.0, 1.0);
     let portrait = portrait_layout(ui.ctx(), content);
     let wide = content_wide(ui.ctx(), content);
     let narrow = !portrait && !wide;
@@ -723,9 +863,9 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         let (col_panel, side_panel, card_panel) = portrait_panel(look, content, app.fullscreen);
         let side_alone = art_side(cs, col_alone, app.fullscreen, window_w);
         let col = Rect::from_min_max(col_alone.min.lerp(col_panel.min, glide), col_alone.max.lerp(col_panel.max, glide));
-        let side_now = egui::lerp(side_alone..=side_panel, glide);
+        let side_now = egui::lerp(side_alone..=side_panel, glide_clamped);
         let px = (side_alone.max(side_panel) * ppp) as u32;
-        cover_column(app, ui, col, track, no_lyrics, now, px, Some((side_now, glide)));
+        cover_column(app, ui, col, track, no_lyrics, now, px, Some((side_now, glide_clamped)));
         // The card goes with the cover: in the corner while it's on its own (which leaves the
         // card room), by it once stacked. It fades between the two rather than moving, or it
         // would cross the panel coming in.
@@ -758,7 +898,7 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
     };
     // The theme's card for the song, in a corner of the cover's place (the cover then has no
     // title under it). It stays with the backdrop's cover too, so it's the one card through the transition.
-    let card_vis = if stacked_portrait { (2.0 * glide - 1.0).abs() } else if fs_corner { art_vis } else if corner { 0.0 } else if beside_cover || !lyrics_only { 1.0 } else { art_vis };
+    let card_vis = if stacked_portrait { (2.0 * glide_clamped - 1.0).abs() } else if fs_corner { art_vis } else if corner { 0.0 } else if beside_cover || !lyrics_only { 1.0 } else { art_vis };
     if np.shows_info_card(app.fullscreen) && card_vis > 0.001 {
         let mut card = ui.new_child(egui::UiBuilder::new().max_rect(card_at));
         card.multiply_opacity(card_vis);
@@ -776,31 +916,28 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
         let bottom = (rect.bottom() - bottom).max(top);
         Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), bottom))
     });
-    // Switching between Lyrics, Up next and Comments: the old one fades out over the first 55%,
-    // the new one fades in and rises into place from a third of the way.
+    // Switching between Lyrics, Up next and Comments: cohesive SNAPPY spring rise & crossfade.
     for (tab, key) in [(NpTab::Lyrics, "np-tab-lyrics"), (NpTab::UpNext, "np-tab-upnext"), (NpTab::Related, "np-tab-related"), (NpTab::Comments, "np-tab-comments")] {
-        let w = ui.ctx().animate_bool_with_time(egui::Id::unique(key), panel_tab == tab, 0.45 * theme::speed());
-        if w > 0.0 && w < 1.0 {
-            ui.ctx().request_repaint();
-        }
+        let w_s = super::spring::animate_bool(ui.ctx(), egui::Id::unique(key), panel_tab == tab, super::spring::SpringConfig::SNAPPY);
+        let w = w_s.clamp(0.0, 1.0);
         let vis = if panel_tab == tab {
-            theme::ease_out((w - 0.35) / 0.65)
+            theme::ease_out((w - 0.18) / 0.82)
         } else {
-            let x = ((w - 0.45) / 0.55).clamp(0.0, 1.0);
+            let x = ((w - 0.35) / 0.65).clamp(0.0, 1.0);
             x * x * (3.0 - 2.0 * x)
         };
         if vis <= 0.001 || (tab == NpTab::Lyrics && no_lyrics) {
             continue;
         }
-        let rise = if panel_tab == tab { 18.0 * (1.0 - vis) } else { 0.0 };
+        let rise = if panel_tab == tab { 18.0 * (1.0 - w_s) } else { 0.0 };
         let r = rect.translate(vec2(0.0, rise));
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(r));
-        let mut clip = if inset.is_some() { ui.clip_rect() } else { content.intersect(ui.clip_rect()) };
+        let mut clip = if inset.is_some() { ui.clip_rect() } else { content.expand2(vec2(0.0, 8.0)).intersect(ui.clip_rect()) };
         if stacked_portrait {
             clip = clip.with_min_y(clip.min.y.max(right.top()));
         }
         rui.set_clip_rect(clip);
-        rui.multiply_opacity(panel_vis * vis);
+        rui.multiply_opacity((panel_vis * vis).clamp(0.0, 1.0));
         match tab {
             NpTab::Lyrics => lyrics_panel(app, &mut rui, r, now, centered),
             NpTab::Related => super::related::panel(app, &mut rui, now),
@@ -2251,10 +2388,8 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
     let from_apple = matches!(c.clip, Some(crate::canvas::Found::Apple(_)));
     let mut recolour = false;
     if let Some(f) = player.take_due(now, playing) {
-        if c.frame.is_none() && from_apple {
-            if app.clip_art.as_ref().is_none_or(|(id, _)| *id != c.id)
-                && let Some(mut art) = crate::art::from_cover_frame(&f.image)
-            {
+        if from_apple && app.clip_art.as_ref().is_none_or(|(id, _)| *id != c.id) {
+            if let Some(mut art) = crate::art::from_cover_frame(&f.image) {
                 crate::art::soften(&mut art, crate::preset::active().background.blur_passes.saturating_sub(6));
                 app.clip_art = Some((c.id.clone(), art));
             }
@@ -2340,12 +2475,13 @@ fn canvas_stage_is_wide(sheet: Rect) -> bool {
 /// centered (`glide = 0`) to the left (`glide = 1`) on wide screens.
 fn canvas_stage_placed(sheet: Rect, tex_size: Vec2, glide: f32) -> (Rect, Rect, bool) {
     let (base, uv, feathered) = canvas_stage_rect(sheet, tex_size);
-    if !canvas_stage_is_wide(sheet) || glide <= 0.0001 {
+    if !canvas_stage_is_wide(sheet) || glide.abs() <= 0.0005 {
         return (base, uv, feathered);
     }
     let left_zone_w = (sheet.width() * 0.44).max(base.width() + 24.0).min(sheet.width() * 0.52);
     let left_cx = sheet.left() + (left_zone_w * 0.5).max(base.width() * 0.5 + 16.0);
-    let cx = egui::lerp(base.center().x..=left_cx, glide);
+    let half_w = base.width() * 0.5;
+    let cx = egui::lerp(base.center().x..=left_cx, glide).clamp(sheet.left() + half_w * 0.5, sheet.right() - half_w * 0.5);
     (Rect::from_center_size(pos2(cx, base.center().y), base.size()), uv, feathered)
 }
 
@@ -2353,6 +2489,7 @@ fn canvas_stage_placed(sheet: Rect, tex_size: Vec2, glide: f32) -> (Rect, Rect, 
 /// video, a rich smooth dark fade across the bottom behind track info and controls, and on
 /// wide split view a gentle right-side wash for crisp karaoke lyrics.
 pub(super) fn paint_stage_scrim(painter: &egui::Painter, rect: Rect, glide: f32, split_wide: bool) {
+    let glide = glide.clamp(0.0, 1.0);
     let mid_dim = if split_wide { 0.08 * glide } else { 0.44 * glide };
     let top_dim = if split_wide { 0.22 + 0.08 * glide } else { 0.24 + 0.30 * glide };
     let stops: [(f32, f32); 5] = [
@@ -2385,11 +2522,16 @@ pub(super) fn paint_stage_scrim(painter: &egui::Painter, rect: Rect, glide: f32,
 /// Now playing's sheet for `Layout::CanvasStage`. When lyrics open on a wide screen, the
 /// crisp Canvas smoothly glides to the left while the blurred live video fills the whole
 /// screen behind both.
-fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, now: f64) {
+fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, now: f64, bloom: f32) {
     let Some(track) = app.current().cloned() else { return };
     let panel_open = app.np_tab != NpTab::Art && !(app.np_tab == NpTab::Lyrics && app.no_lyrics());
-    let focus_t = theme::anim_bool(ui.ctx(), "np-stage-focus", panel_open, 0.42);
-    let glide = theme::ease_in_out(focus_t);
+    let glide = super::spring::animate_bool(
+        ui.ctx(),
+        egui::Id::unique("np-stage-focus-spring"),
+        panel_open,
+        NP_FOCUS_SPRING,
+    );
+    let glide_clamped = glide.clamp(0.0, 1.0);
     let split_wide = canvas_stage_is_wide(sheet);
     let drawn = (sheet.height() * ui.ctx().pixels_per_point()).clamp(360.0, 1080.0) as u32;
     let painter = ui.painter_at(clip);
@@ -2410,7 +2552,7 @@ fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, no
     );
     let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.warming());
 
-    let blur_luma = (175.0 - 35.0 * glide) as u8;
+    let blur_luma = (175.0 - 35.0 * glide_clamped) as u8;
     // Outgoing Canvas / blurred backdrop underneath while bleeding into the next song.
     if let Some(bleed) = &active_bleed {
         let fade_out = 1.0 - bleed.progress;
@@ -2422,7 +2564,8 @@ fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, no
         }
         if let Some(prev_canvas) = &bleed.prev.canvas {
             let (stage_rect, uv, feathered) = canvas_stage_placed(sheet, prev_canvas.size_vec2(), glide);
-            let base_alpha = if split_wide { 1.0 } else { 1.0 - glide };
+            let stage_rect = Rect::from_center_size(stage_rect.center(), stage_rect.size() * bloom);
+            let base_alpha = if split_wide { 1.0 } else { 1.0 - glide_clamped };
             let alpha = if hold_outgoing { base_alpha } else { base_alpha * fade_out };
             if alpha > 0.001 {
                 if feathered {
@@ -2448,7 +2591,8 @@ fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, no
         }
 
         let (stage_rect, uv, feathered) = canvas_stage_placed(sheet, tex.size_vec2(), glide);
-        let crisp_alpha = if split_wide { 1.0 } else { 1.0 - glide };
+        let stage_rect = Rect::from_center_size(stage_rect.center(), stage_rect.size() * bloom);
+        let crisp_alpha = if split_wide { 1.0 } else { 1.0 - glide_clamped };
         if crisp_alpha > 0.001 {
             if let Some(bleed) = &active_bleed {
                 let p = (bleed.progress * shown).clamp(0.0, 1.0);
@@ -2507,7 +2651,8 @@ pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_
         crate::tr!("settings-lyrics"),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY);
+    let h = h_s.clamp(0.0, 1.0);
     if h > 0.001 {
         ui.painter().rect_filled(bar, 10.0, theme::glass(0.11 * h));
     }
@@ -2628,31 +2773,46 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
     // Remember which panel tab was open so closing back to Canvas keeps rendering that tab
     // during the slide-out animation instead of briefly flashing Up next.
     let last_tab_id = egui::Id::unique("np-stage-last-tab");
+    let prev_tab = ui.ctx().data(|d| d.get_temp::<NpTab>(last_tab_id));
+    let tab_pop_id = egui::Id::unique("np-stage-tab-pop");
     let shown_tab = if panel_open {
+        if prev_tab.is_some_and(|prev| prev != app.np_tab) && !theme::anim_off() {
+            super::spring::impulse_from(ui.ctx(), tab_pop_id, 0.0);
+        }
         ui.ctx().data_mut(|d| d.insert_temp(last_tab_id, app.np_tab));
         app.np_tab
     } else {
-        ui.ctx().data(|d| d.get_temp::<NpTab>(last_tab_id)).unwrap_or(NpTab::Lyrics)
+        prev_tab.unwrap_or(NpTab::Lyrics)
     };
-    let focus_t = theme::anim_bool(ui.ctx(), "np-stage-focus", panel_open, 0.42);
-    let glide = theme::ease_in_out(focus_t);
+    let tab_pop = super::spring::animate_id(ui.ctx(), tab_pop_id, 1.0, super::spring::SpringConfig::SNAPPY);
+    let tab_rise = 14.0 * (1.0 - tab_pop);
+    let glide = super::spring::animate_bool(
+        ui.ctx(),
+        egui::Id::unique("np-stage-focus-spring"),
+        panel_open,
+        NP_FOCUS_SPRING,
+    );
+    let glide_clamped = glide.clamp(0.0, 1.0);
     let sheet = ui.ctx().content_rect();
     let split_wide = canvas_stage_is_wide(sheet);
     let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.showing());
     let tex_size = app.cover_clip.as_ref().and_then(|c| c.frame.as_ref()).map_or(vec2(720.0, 1280.0), |(tex, _)| tex.size_vec2());
     let (placed_stage, _, _) = canvas_stage_placed(sheet, tex_size, glide);
 
-    let stage_vis = if split_wide { 1.0 } else { 1.0 - glide };
+    let stage_vis = if split_wide { 1.0 } else { 1.0 - glide_clamped };
     if stage_vis > 0.001 {
         let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(content));
         sui.multiply_opacity(stage_vis);
+        if !split_wide && glide_clamped > 0.5 {
+            sui.disable();
+        }
         let centered_w = if has_canvas {
             (content.height() * (9.0 / 16.0)).max(460.0).min(content.width() - 24.0).min(620.0)
         } else {
-            (content.height() * 0.58).max(480.0).min(content.width() - 24.0).min(620.0)
+            (content.height() * 0.66).max(520.0).min(content.width() - 24.0).min(680.0)
         };
         let split_w = placed_stage.width().clamp(320.0, 460.0).min(content.width() * 0.44);
-        let stage_w = if split_wide { egui::lerp(centered_w..=split_w, glide) } else { centered_w };
+        let stage_w = if split_wide { egui::lerp(centered_w..=split_w, glide_clamped) } else { centered_w };
         let stage_cx = if split_wide { placed_stage.center().x } else { content.center().x };
         let col_x = (stage_cx - stage_w / 2.0).max(content.left());
 
@@ -2660,10 +2820,10 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
         if !has_lyric_bar {
             app.stage_lyric_extra = 0.0;
         }
-        let lyric_vis = 1.0 - glide;
+        let lyric_vis = 1.0 - glide_clamped;
         let extra_h = app.stage_lyric_extra;
-        let fs_controls_h = if app.fullscreen { 164.0 * (1.0 - glide) } else { 0.0 };
-        let lyric_bar_h = if has_lyric_bar || (split_wide && glide > 0.01) { 42.0 + extra_h * lyric_vis } else { 0.0 };
+        let fs_controls_h = if app.fullscreen { 164.0 * (1.0 - glide_clamped) } else { 0.0 };
+        let lyric_bar_h = if has_lyric_bar || (split_wide && glide_clamped > 0.01) { 42.0 + extra_h * lyric_vis } else { 0.0 };
         let title_block_h = 62.0;
         let bottom_pad = if app.fullscreen { 12.0 } else { 10.0 };
         let stack_h = title_block_h + lyric_bar_h + fs_controls_h + bottom_pad;
@@ -2680,14 +2840,28 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             .flatten();
         let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
         if !has_canvas && !hold_canvas_bleed {
-            // Generous hero album cover when a track has no Spotify Canvas or Apple Music clip.
-            let max_hero = if app.fullscreen { 600.0 } else { 540.0 };
-            let hero_side = (upper.height() - 18.0).min(content.width() * 0.58).clamp(200.0, max_hero);
-            let left_side = placed_stage.width().max(content.width() * 0.36).min(upper.height() - 20.0).clamp(180.0, 440.0);
-            let side = if split_wide { egui::lerp(hero_side..=left_side, glide) } else { hero_side };
+            let max_hero = if app.fullscreen { 760.0 } else { 660.0 };
+            let avail_h = (upper.height() - 20.0).max(80.0);
+            let hero_side = avail_h.min(content.width() * 0.68).min(max_hero);
+            let left_side = placed_stage.width().max(content.width() * 0.40).min(avail_h).min(500.0);
+            let base_side = if split_wide { egui::lerp(hero_side..=left_side, glide_clamped) } else { hero_side };
             let art_cx = if split_wide { stage_cx } else { upper.center().x };
+            let base_art = Rect::from_center_size(pos2(art_cx, upper.center().y), Vec2::splat(base_side));
+            let art_hovered = sui.ctx().pointer_hover_pos().is_some_and(|p| base_art.contains(p));
+            let hover_spring = super::spring::animate_bool(
+                sui.ctx(),
+                egui::Id::unique("np-stage-cover-hover"),
+                art_hovered,
+                super::spring::SpringConfig::BOUNCY,
+            );
+            let bloom = if app.fullscreen || !app.studio_ui {
+                1.0
+            } else {
+                reveal_bloom_scale(peek_open(sui.ctx(), app.np_open && app.current().is_some()))
+            };
+            let side = base_side * bloom * (1.0 + 0.016 * hover_spring);
             let art = Rect::from_center_size(pos2(art_cx, upper.center().y), Vec2::splat(side));
-            let radius = (app.look().cover.radius + 4.0).min(side * 0.22);
+            let radius = (app.look().cover.radius).min(12.0).min(side * 0.12);
             widgets::soft_shadow(&sui, art, radius, 58.0, 0.58 * stage_vis);
             let px = (side * sui.ctx().pixels_per_point()) as u32;
             if let Some(bleed) = active_bleed {
@@ -2755,9 +2929,12 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") },
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let lh = theme::anim_bool(sui.ctx(), like_resp.id.with("h"), like_resp.hovered(), 0.12);
-        sui.painter().circle_filled(like_rect.center(), 18.0, theme::glass(0.11 + 0.08 * lh));
-        widgets::icon_at(&sui, like_rect.center(), icon::HEART, 17.0, if liked { app.accent_color() } else { Color32::WHITE });
+        let lh_s = super::spring::animate_bool(sui.ctx(), like_resp.id.with("h"), like_resp.hovered(), super::spring::SpringConfig::BOUNCY);
+        let lp_s = super::spring::animate_bool(sui.ctx(), like_resp.id.with("p"), like_resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+        let lh = lh_s.clamp(0.0, 1.0);
+        let l_scale = (1.0 + 0.08 * lh_s - 0.12 * lp_s).clamp(0.84, 1.15);
+        sui.painter().circle_filled(like_rect.center(), 18.0 * l_scale, theme::glass(0.11 + 0.09 * lh));
+        widgets::icon_at(&sui, like_rect.center(), icon::HEART, 17.0 * l_scale, if liked { app.accent_color() } else { Color32::WHITE });
         if like_resp.clicked()
             && let Some(action) = app.heard_like_action(!liked)
         {
@@ -2781,25 +2958,30 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
         }
         if split_wide && glide > 0.45 {
             // Subtle Back-to-Canvas pill crossfading into the same slot under the slid-left video.
-            let back_w = 142.0;
+            let back_txt = crate::tr!("player-back-to-canvas");
+            let back_font = theme::weighted(crate::preset::Weight::Medium, 13.0);
+            let back_g = sui.painter().layout_no_wrap(back_txt.to_owned(), back_font.clone(), Color32::WHITE);
+            let back_w = (back_g.size().x + 40.0).clamp(124.0, stage_w.max(124.0));
             let back_rect = Rect::from_min_size(pos2(col_x, y + 3.0), vec2(back_w, 32.0));
             let mut bui = sui.new_child(egui::UiBuilder::new().max_rect(back_rect));
             bui.multiply_opacity(((glide - 0.45) / 0.55).clamp(0.0, 1.0));
-            let back = named(bui.interact(back_rect, bui.scope_id().with("stage-back-left"), Sense::click()), crate::tr!("player-back-to-canvas"))
+            let back = named(bui.interact(back_rect, bui.scope_id().with("stage-back-left"), Sense::click()), back_txt)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let bh = theme::anim_bool(bui.ctx(), back.id.with("h"), back.hovered(), 0.12);
-            bui.painter().rect_filled(back_rect, 16.0, theme::glass(0.14 + 0.08 * bh));
-            widgets::icon_at(&bui, pos2(back_rect.left() + 15.0, back_rect.center().y), icon::CHEVRON_LEFT, 15.0, Color32::WHITE);
-            text_at(&bui, pos2(back_rect.left() + 26.0, back_rect.center().y - 8.0), crate::tr!("player-back-to-canvas"), theme::weighted(crate::preset::Weight::Medium, 13.0), Color32::WHITE, back_w - 34.0);
+            let bh_s = super::spring::animate_bool(bui.ctx(), back.id.with("h"), back.hovered(), super::spring::SpringConfig::SNAPPY);
+            let bh = bh_s.clamp(0.0, 1.0);
+            let drawn_back = Rect::from_center_size(back_rect.center(), back_rect.size() * (1.0 + 0.025 * bh_s));
+            bui.painter().rect_filled(drawn_back, 16.0, theme::glass(0.14 + 0.09 * bh));
+            widgets::icon_at(&bui, pos2(drawn_back.left() + 15.0, drawn_back.center().y), icon::CHEVRON_LEFT, 15.0, Color32::WHITE);
+            text_at(&bui, pos2(drawn_back.left() + 26.0, drawn_back.center().y - back_g.size().y * 0.5), back_txt, back_font, Color32::WHITE, back_w - 34.0);
             if back.clicked() {
                 app.np_tab = NpTab::Art;
             }
         }
         y += lyric_bar_h;
 
-        if app.fullscreen && 1.0 - glide > 0.01 {
+        if app.fullscreen && 1.0 - glide_clamped > 0.01 {
             let mut fui = sui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(col_x, y), vec2(stage_w, 164.0))));
-            fui.multiply_opacity(1.0 - glide);
+            fui.multiply_opacity(1.0 - glide_clamped);
             stage_fullscreen_controls(app, &mut fui, Rect::from_min_size(pos2(col_x, y), vec2(stage_w, 164.0)), no_lyrics);
         }
     }
@@ -2807,14 +2989,14 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
     // Lyrics / Up Next / Related / Comments panel:
     // - Wide screen: glides in smoothly on the RIGHT beside the slid-left Canvas!
     // - Narrow/portrait screen: centered panel over the full-screen blurred video.
-    if glide > 0.001 && shown_tab != NpTab::Art {
+    if glide_clamped > 0.001 && shown_tab != NpTab::Art {
         if split_wide {
             let right_left = (placed_stage.right() + 36.0).max(content.left() + content.width() * 0.45);
             let slide_x = 44.0 * (1.0 - glide);
-            let panel_box = Rect::from_min_max(pos2(right_left + slide_x, content.top()), pos2(content.right() + slide_x, content.bottom()));
+            let panel_box = Rect::from_min_max(pos2(right_left + slide_x, content.top() + tab_rise), pos2(content.right() + slide_x, content.bottom()));
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(panel_box));
-            rui.set_clip_rect(Rect::from_min_max(pos2(right_left, content.top()), content.max).intersect(ui.clip_rect()));
-            rui.multiply_opacity(glide);
+            rui.set_clip_rect(Rect::from_min_max(pos2(right_left, content.top()), content.max).expand2(vec2(0.0, 8.0)).intersect(ui.clip_rect()));
+            rui.multiply_opacity(glide_clamped);
             match shown_tab {
                 NpTab::Lyrics => lyrics_panel(app, &mut rui, panel_box, now, false),
                 NpTab::Related => super::related::panel(app, &mut rui, now),
@@ -2824,38 +3006,44 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             }
         } else {
             let panel_w = content.width().min(760.0);
-            let rise = 24.0 * (1.0 - glide);
+            let rise = 24.0 * (1.0 - glide) + tab_rise;
             let panel_box = Rect::from_min_size(
                 pos2(content.center().x - panel_w / 2.0, content.top() + rise),
                 vec2(panel_w, content.height()),
             );
+            let panel_clip = content.expand2(vec2(0.0, 8.0)).intersect(ui.clip_rect());
             let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(panel_box));
-            pui.set_clip_rect(content.intersect(ui.clip_rect()));
-            pui.multiply_opacity(glide);
+            pui.set_clip_rect(panel_clip);
+            pui.multiply_opacity(glide_clamped);
 
             let top = Rect::from_min_size(panel_box.min, vec2(panel_w, 52.0));
             let mini_art = Rect::from_min_size(top.min + vec2(0.0, 4.0), Vec2::splat(44.0));
             widgets::paint_cover(&pui, mini_art, &track.thumbs, 8.0, 1.0);
-            let back_w = 138.0;
+            let back_txt = crate::tr!("player-back-to-canvas");
+            let back_font = theme::weighted(crate::preset::Weight::Medium, 13.0);
+            let back_g = pui.painter().layout_no_wrap(back_txt.to_owned(), back_font.clone(), Color32::WHITE);
+            let back_w = (back_g.size().x + 40.0).clamp(124.0, (panel_w * 0.45).max(124.0));
             let info_x = mini_art.right() + 12.0;
             let info_w = (top.right() - info_x - back_w - 12.0).max(80.0);
             text_at(&pui, pos2(info_x, top.top() + 6.0), &track.title, theme::semibold(15.5), Color32::WHITE, info_w);
             text_at(&pui, pos2(info_x, top.top() + 27.0), &track.artist_line(), theme::regular(13.0), theme::with_alpha(Color32::WHITE, 0.68), info_w);
 
             let back_rect = Rect::from_min_size(pos2(top.right() - back_w, top.center().y - 16.0), vec2(back_w, 32.0));
-            let back = named(pui.interact(back_rect, pui.scope_id().with("stage-back"), Sense::click()), crate::tr!("player-back-to-canvas"))
+            let back = named(pui.interact(back_rect, pui.scope_id().with("stage-back"), Sense::click()), back_txt)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let bh = theme::anim_bool(pui.ctx(), back.id.with("h"), back.hovered(), 0.12);
-            pui.painter().rect_filled(back_rect, 16.0, theme::glass(0.12 + 0.08 * bh));
-            widgets::icon_at(&pui, pos2(back_rect.left() + 15.0, back_rect.center().y), icon::CHEVRON_LEFT, 15.0, Color32::WHITE);
-            text_at(&pui, pos2(back_rect.left() + 26.0, back_rect.center().y - 8.0), crate::tr!("player-back-to-canvas"), theme::weighted(crate::preset::Weight::Medium, 13.0), Color32::WHITE, back_w - 34.0);
+            let bh_s = super::spring::animate_bool(pui.ctx(), back.id.with("h"), back.hovered(), super::spring::SpringConfig::SNAPPY);
+            let bh = bh_s.clamp(0.0, 1.0);
+            let drawn_back = Rect::from_center_size(back_rect.center(), back_rect.size() * (1.0 + 0.025 * bh_s));
+            pui.painter().rect_filled(drawn_back, 16.0, theme::glass(0.12 + 0.09 * bh));
+            widgets::icon_at(&pui, pos2(drawn_back.left() + 15.0, drawn_back.center().y), icon::CHEVRON_LEFT, 15.0, Color32::WHITE);
+            text_at(&pui, pos2(drawn_back.left() + 26.0, drawn_back.center().y - back_g.size().y * 0.5), back_txt, back_font, Color32::WHITE, back_w - 34.0);
             if back.clicked() {
                 app.np_tab = NpTab::Art;
             }
 
             let body_rect = Rect::from_min_max(pos2(panel_box.left(), top.bottom() + 8.0), panel_box.max);
             let mut rui = pui.new_child(egui::UiBuilder::new().max_rect(body_rect));
-            rui.set_clip_rect(body_rect.intersect(content).intersect(ui.clip_rect()));
+            rui.set_clip_rect(body_rect.intersect(panel_clip));
             match shown_tab {
                 NpTab::Lyrics => lyrics_panel(app, &mut rui, body_rect, now, true),
                 NpTab::Related => super::related::panel(app, &mut rui, now),
@@ -2920,8 +3108,11 @@ fn stage_fullscreen_controls(app: &mut App, ui: &mut Ui, area: Rect, no_lyrics: 
         let r = Rect::from_center_size(pos2(cx + dx, ctl_y), Vec2::splat(52.0));
         let b = named(ui.interact(r, ui.scope_id().with(("stage-fs-ctl", act)), Sense::click()), label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = theme::anim_bool(ui.ctx(), b.id.with("h"), b.hovered(), 0.12);
-        widgets::icon_at(ui, r.center(), glyph, sz * (1.0 + 0.06 * h), theme::with_alpha(Color32::WHITE, 0.88 + 0.12 * h));
+        let h_s = super::spring::animate_bool(ui.ctx(), b.id.with("h"), b.hovered(), super::spring::SpringConfig::BOUNCY);
+        let p_s = super::spring::animate_bool(ui.ctx(), b.id.with("p"), b.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+        let h = h_s.clamp(0.0, 1.0);
+        let scale = (1.0 + 0.08 * h_s - 0.10 * p_s).clamp(0.84, 1.14);
+        widgets::icon_at(ui, r.center(), glyph, sz * scale, theme::with_alpha(Color32::WHITE, 0.88 + 0.12 * h));
         if b.clicked() {
             match act {
                 0 => app.prev(),
@@ -3713,5 +3904,81 @@ mod tests {
         let (slid, _, _) = super::canvas_stage_placed(wide, canvas, 1.0);
         assert!(slid.center().x < wide.center().x - 200.0);
         assert!(slid.left() >= wide.left());
+    }
+
+    #[test]
+    fn circular_reveal_geometry_uses_exact_pill_center_and_covers_all_corners() {
+        use super::{Rect, pos2, reveal_geometry};
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1536.0, 864.0));
+        let pill = Rect::from_min_size(pos2(288.0, 774.0), vec2(960.0, 72.0));
+        let expected_center = pos2(768.0, 810.0);
+        assert_eq!(pill.center(), expected_center);
+
+        let (origin, r0, farthest) = reveal_geometry(screen, Some(pill.center()), 90.0, 0.0);
+        assert_eq!(origin, expected_center);
+        assert_eq!(r0, 0.0);
+        assert!((farthest - 768.0_f32.hypot(810.0)).abs() < 0.01);
+
+        let (_, r1, _) = reveal_geometry(screen, Some(pill.center()), 90.0, 1.0);
+        assert!(r1 > farthest, "full reveal radius ({r1}) must exceed farthest corner ({farthest})");
+
+        let (fb_origin, _, _) = reveal_geometry(screen, None, 90.0, 0.5);
+        assert_eq!(fb_origin, pos2(768.0, 819.0));
+    }
+
+    #[test]
+    fn circular_reveal_spring_opens_with_bubbly_overshoot_and_closes_cleanly_without_rebound() {
+        let ctx = egui::Context::default();
+        let dt = 1.0 / 60.0;
+        let step = |frame: usize, open: bool| -> f32 {
+            let mut val = 0.0;
+            let raw = egui::RawInput {
+                time: Some(frame as f64 * dt),
+                predicted_dt: dt as f32,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |_| {
+                val = super::open_spring(&ctx, open);
+            });
+            out.textures_delta.clear();
+            val
+        };
+
+        assert_eq!(step(0, false), 0.0);
+        assert!(!super::is_covered(&ctx, false));
+
+        let mut peak = 0.0f32;
+        let mut crossed_full = false;
+        let mut min_after_full = f32::INFINITY;
+        for f in 1..=120 {
+            let v = step(f, true);
+            peak = peak.max(v);
+            if v >= 1.0 {
+                crossed_full = true;
+            }
+            if crossed_full {
+                min_after_full = min_after_full.min(v);
+            }
+        }
+        assert!(peak > 1.10 && peak < 1.25, "expected bubbly overshoot in (1.10, 1.25), got {peak}");
+        assert!(
+            min_after_full * super::REVEAL_RADIUS_PAD >= 1.0,
+            "opening rebound ({min_after_full}) must stay past screen corners"
+        );
+        assert!(super::is_covered(&ctx, true), "opening spring should settle and report covered");
+
+        let mut closed_at = None;
+        for f in 121..=240 {
+            let v = step(f, false);
+            assert!(v >= 0.0, "closing radius must never go negative, got {v}");
+            if v == 0.0 && closed_at.is_none() {
+                closed_at = Some(f);
+            }
+            if closed_at.is_some() {
+                assert_eq!(v, 0.0, "closed bubble must not rebound visible at frame {f}");
+            }
+        }
+        assert!(closed_at.is_some(), "closing spring should reach 0.0 within 2s");
+        assert!(!super::is_covered(&ctx, false));
     }
 }

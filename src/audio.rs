@@ -986,8 +986,12 @@ fn build_seek(mut j: SeekJob, pending: &std::sync::Mutex<Option<SeekJob>>, statu
 fn effective_crossfade(status: &AudioStatus, length: Option<Duration>, generation: u64) -> (u32, CrossfadeStyle) {
     if status.automix.load(Ordering::Relaxed) {
         if let Some(plan) = status.active_plan(generation) {
-            let ms = (plan.fade_secs * 1000.0).round().max(0.0) as u32;
-            return (ms, CrossfadeStyle::AutoMix);
+            // Only honor a 0s plan if it was an intentional live/spoken skip (`transition_start >= 1.0`),
+            // never an uninitialized/zero-duration fallback.
+            if plan.fade_secs > 0.0 || plan.transition_start >= 1.0 {
+                let ms = (plan.fade_secs * 1000.0).round().max(0.0) as u32;
+                return (ms, CrossfadeStyle::AutoMix);
+            }
         }
         let secs = length.map_or(180.0, |d| d.as_secs_f32());
         let ms = (automix::blend_secs_for(secs) * 1000.0).round() as u32;
@@ -1078,7 +1082,7 @@ impl Tail {
     /// How `shared`'s song (`length` long) ends. Only its tail is decoded, by a second
     /// decoder over the same buffer.
     fn scan(shared: Arc<Shared>, length: Duration) -> Option<Self> {
-        let mut d = stream::decoder(shared, true).ok()?;
+        let mut d = stream::peek_decoder(shared, true).ok()?;
         let from = length.saturating_sub(TAIL);
         if !from.is_zero() {
             rodio::Source::try_seek(&mut d, from).ok()?;
@@ -1200,7 +1204,7 @@ const SLEEP_RISE: Duration = Duration::from_millis(300);
 
 /// How long a song keeps playing at full volume for the next one to load before it
 /// fades out anyway.
-const HANDOFF_WAIT: Duration = Duration::from_secs(3);
+const HANDOFF_WAIT: Duration = Duration::from_secs(5);
 
 /// The players' share of the volume: the slider's, or nothing (full) while an AirPlay
 /// speaker plays, the slider then setting the speaker's own volume, which it changes at once.
@@ -2239,6 +2243,13 @@ fn run(
                     fade_in = f.start(crossfade, style);
                     log::debug!("audio: {style:?} crossfade into generation {generation} over {fade_in} ms, {lead:?} of intro skipped");
                 }
+                // If an outgoing AutoMix track just timed out `HANDOFF_WAIT` and started fading
+                // while this incoming stream finished loading, still blend the incoming track in
+                // smoothly instead of hard-starting over the active fade-out.
+                if fade_in == 0 && crossfade > 0 && style == CrossfadeStyle::AutoMix && fading.iter().any(|f| !f.player.empty()) {
+                    fade_in = crossfade.clamp(QUICK_FADE_MS, 2500);
+                    log::debug!("audio: late AutoMix join into generation {generation} over {fade_in} ms");
+                }
                 fade_out = Arc::new(AtomicU32::new(0));
                 if fade_in == 0 {
                     status.set_mix_progress(None);
@@ -2470,15 +2481,19 @@ fn run(
                     wake();
                 }
             }
-            // One crossfade at a time: skipping again mid-fade cuts over (below) instead
-            // of piling a third song on.
+            // Prune finished fades first so a completed outgoing tail never blocks a new AutoMix blend.
+            // Only treat a handoff as a mid-crossfade abort if another handoff is still waiting.
             Ok(AudioCmd::Handoff)
                 if effective_crossfade(&status, length, current).0 > 0
                     && current != 0
                     && !player.is_paused()
                     && !player.empty()
-                    && fading.iter().all(|f| f.player.empty()) =>
+                    && fading.iter().all(|f| f.waiting.is_none()) =>
             {
+                fading.retain(|f| !f.player.empty());
+                for f in fading.iter_mut() {
+                    f.out.store(QUICK_FADE_MS, Ordering::Relaxed);
+                }
                 // Cancel any staged gapless track before handing the old player over to fade out.
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 // Keeps playing at full volume until the next song starts (see `Start`).
@@ -2908,9 +2923,11 @@ fn run(
                 pos >= start_at
             } else {
                 music_end(length, tail_known(&tail))
-                    .filter(|e| *e > crossfade * 2)
                     .or(length)
-                    .is_some_and(|end| end > crossfade * 2 && pos + crossfade >= end)
+                    .is_some_and(|end| {
+                        let eff_cf = crossfade.min(end / 3);
+                        !eff_cf.is_zero() && pos + eff_cf >= end
+                    })
             };
             if !ending_sent
                 && fades

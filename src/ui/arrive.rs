@@ -12,8 +12,8 @@ use crate::theme;
 
 /// One item's own fade, and how far apart two items of a group start, before
 /// [`theme::motion`] (written at the app's usual speed, these run 0.56 s and 45 ms).
-const FADE: f64 = 0.86;
-const STEP: f64 = 0.07;
+const FADE: f64 = 0.44;
+const STEP: f64 = 0.035;
 /// Past this many, items come in with the last: a long list doesn't keep arriving.
 const MAX_SEQ: usize = 14;
 /// A theme's slow fades slow the cascade, up to this much: a shelf still settles in
@@ -106,12 +106,14 @@ pub fn item<R>(ui: &mut Ui, since: Option<f64>, seq: usize, rise: f32, add: impl
     // Moving the shapes down moves their clip with them: clipped as far up as they're
     // drawn down, the clip ends up where it was, and nothing shows past the page.
     let (clip, opacity) = (ui.clip_rect(), ui.opacity());
-    ui.set_clip_rect(clip.translate(vec2(0.0, -dy)));
+    // Expand the shifted clip slightly upward so hover-lifted items arriving don't get shaved off.
+    let shifted = clip.translate(vec2(0.0, -dy));
+    ui.set_clip_rect(shifted.with_min_y(shifted.min.y.min(clip.min.y)));
     ui.multiply_opacity(smoothstep(0.0, 0.85, p));
     let out = add(ui);
     ui.set_clip_rect(clip);
     ui.set_opacity(opacity);
-    if dy > 0.0 {
+    if dy.abs() > 0.01 {
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(layer);
             let end = list.next_idx();

@@ -519,14 +519,18 @@ pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, acti
     let d = size + 16.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY);
+    let h = h_s.clamp(0.0, 1.0);
+    let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
     let c = &crate::preset::active().app.controls;
-    let turned = hover.map_or(0.0, |_| theme::anim_bool(ui.ctx(), resp.id.with("turn"), resp.hovered(), 0.3));
+    let turned = hover.map_or(0.0, |_| super::spring::animate_bool(ui.ctx(), resp.id.with("turn"), resp.hovered(), super::spring::SpringConfig::BOUNCY));
     let [grow, degrees] = hover.map_or([1.0, 0.0], |[s, a]| [1.0 + (s - 1.0) * turned, a * turned]);
-    if h > 0.0 {
-        ui.painter().circle_filled(rect.center(), d / 2.0 * grow, theme::glass(0.10 * h));
+    let press = egui::lerp(1.0..=c.press_scale.min(0.92), p_s).clamp(0.82, 1.06);
+    if h > 0.005 {
+        let halo_r = (d / 2.0 * grow * (0.86 + 0.14 * h_s) * press).max(1.0);
+        ui.painter().circle_filled(rect.center(), halo_r, theme::glass(0.10 * h));
         if c.ghost_outline.max(c.hover_border) > 0.0 {
-            ui.painter().circle_stroke(rect.center(), d / 2.0 * grow, egui::Stroke::new(1.0, theme::glass(c.ghost_outline.max(c.hover_border) * h)));
+            ui.painter().circle_stroke(rect.center(), halo_r, egui::Stroke::new(1.0, theme::glass(c.ghost_outline.max(c.hover_border) * h)));
         }
     }
     if c.press_fill > 0.0 && resp.is_pointer_button_down_on() {
@@ -534,11 +538,12 @@ pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, acti
     }
     focus_ring(ui, &resp, rect, d / 2.0);
     let color = if active { theme::text() } else { theme::lerp_color(theme::with_alpha(theme::text_dim(), c.idle_alpha.clamp(0.5, 1.0)), theme::text(), h) };
-    let press = if resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
+    let hover_scale = (1.0 + (c.hover_scale.max(1.05) - 1.0) * h_s).max(0.85);
+    let icon_scale = hover_scale * press * grow;
     if degrees != 0.0 {
-        icon_turned(ui, rect.center(), glyph, size * press * grow, color, degrees);
+        icon_turned(ui, rect.center(), glyph, size * icon_scale, color, degrees);
     } else {
-        icon_at(ui, rect.center(), glyph, size * press * grow, color);
+        icon_at(ui, rect.center(), glyph, size * icon_scale, color);
     }
     resp
 }
@@ -582,7 +587,9 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let gesture = unlike.map(|target| super::ratings::like_gesture(ui, &resp, target, true, None));
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_spring = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+    let h = h_spring.clamp(0.0, 1.0);
+    let p_spring = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
     let c = &crate::preset::active().app.controls;
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     let (fill, fg) = if primary && c.accent_primary {
@@ -592,7 +599,9 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     } else {
         (theme::glass(c.button_fill + c.button_hover * h), theme::text())
     };
-    let r = rect.shrink(if resp.is_pointer_button_down_on() { (1.0 - c.press_scale) * 10.0 } else { 0.0 });
+    let press = egui::lerp(1.0..=c.press_scale.min(0.95), p_spring).clamp(0.88, 1.05);
+    let scale = (1.0 + 0.032 * h_spring).max(0.92) * press;
+    let r = Rect::from_center_size(rect.center() - vec2(0.0, 2.0 * h_spring), rect.size() * scale);
     if let Some([y, blur, a]) = c.shadow {
         soft_shadow(ui, r.translate(vec2(0.0, y)), 19.0, blur, a);
     }
@@ -629,9 +638,13 @@ pub fn more_pill(ui: &mut Ui, name: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
     let resp = named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.15);
-    ui.painter().circle_filled(rect.center(), 19.0, theme::glass(0.10 + 0.08 * h));
-    icon_at(ui, rect.center(), icon::ELLIPSIS_VERTICAL, 18.0, theme::text());
+    let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, super::spring::SpringConfig::BOUNCY);
+    let h = h_s.clamp(0.0, 1.0);
+    let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+    let scale = (1.0 + 0.04 * h_s).max(0.92) * egui::lerp(1.0..=0.93, p_s).clamp(0.86, 1.05);
+    let center = rect.center() - vec2(0.0, 1.8 * h_s);
+    ui.painter().circle_filled(center, 19.0 * scale, theme::glass(0.10 + 0.08 * h));
+    icon_at(ui, center, icon::ELLIPSIS_VERTICAL, 18.0 * scale, theme::text());
     resp
 }
 
@@ -647,8 +660,9 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::weighted(weight, 13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), chips.height), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
+    let h_spring = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+    let h = h_spring.clamp(0.0, 1.0);
+    let s = super::spring::animate_bool(ui.ctx(), resp.id.with("s"), selected, super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
     use crate::preset::ChipStyle;
     let look = crate::preset::active();
     let style = look.app.chip;
@@ -670,9 +684,12 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
     };
     let off_fill = theme::glass(chips.fill.unwrap_or(rest) + chips.hover.unwrap_or(more) * h);
     let fill = theme::lerp_color(off_fill, on_fill, s);
-    let press = crate::preset::active().app.controls.press_chips;
-    let rect = if press < 1.0 && resp.is_pointer_button_down_on() { Rect::from_center_size(rect.center(), rect.size() * press) } else { rect };
-    let rect = rect.translate(vec2(0.0, -chips.hover_lift * h));
+    let press_cfg = crate::preset::active().app.controls.press_chips;
+    let p_spring = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+    let press = egui::lerp(1.0..=press_cfg, p_spring).clamp(0.86, 1.05);
+    let chip_scale = (1.0 + 0.032 * h_spring).max(0.92) * press;
+    let lift = chips.hover_lift.max(2.0) * h_spring;
+    let rect = Rect::from_center_size(rect.center() - vec2(0.0, lift), rect.size() * chip_scale);
     // In a segmented row the inner corners are small, the row's ends round by the gap's side.
     let radius = chips.segmented.map_or(radius, |[_, inner, _]| inner);
     ui.painter().rect_filled(rect, radius, fill);
@@ -702,14 +719,18 @@ pub fn default_chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
+    let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+    let h = h_s.clamp(0.0, 1.0);
+    let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+    let s = super::spring::animate_bool(ui.ctx(), resp.id.with("s"), selected, super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
     let radius = (look.chrome.radius * 0.55).clamp(4.0, 17.0);
+    let scale = (1.0 + 0.03 * h_s).max(0.92) * egui::lerp(1.0..=0.93, p_s).clamp(0.86, 1.05);
+    let drawn = Rect::from_center_size(rect.center() - vec2(0.0, 1.6 * h_s), rect.size() * scale);
     let off_fill = Color32::from_white_alpha(((0.09 + 0.06 * h) * 255.0) as u8);
-    ui.painter().rect_filled(rect, radius, theme::lerp_color(off_fill, theme::TEXT, s));
-    focus_ring(ui, &resp, rect, radius);
+    ui.painter().rect_filled(drawn, radius, theme::lerp_color(off_fill, theme::TEXT, s));
+    focus_ring(ui, &resp, drawn, radius);
     let fg = theme::lerp_color(theme::TEXT, Color32::from_gray(15), s);
-    ui.painter().galley(rect.center() - text.size() / 2.0, text, fg);
+    ui.painter().galley(drawn.center() - text.size() / 2.0, text, fg);
     resp
 }
 
@@ -946,32 +967,55 @@ pub fn paint_disc(ui: &Ui, center: Pos2, r: f32, thumbs: &[Thumb], angle: f32, t
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// Album/playlist/artist/song card with hover zoom, scrim and a play button. `pin`: see
-/// `card_menu_contents`.
+/// Album/playlist/artist/song card with glass shell, bouncy spring hover lift, and play FAB.
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, acts: &mut Vec<Action>) {
-    let height = width + 58.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    if !ui.is_rect_visible(rect) {
+    let look = &crate::preset::active().app;
+    let cl = &look.card_look;
+    let pad = if look.card_fill > 0.0 { 12.0 } else { 0.0 };
+    let art_side = (width - pad * 2.0).max(60.0);
+    // Enough footer room for a 2-line title + subtitle + 28px `⋮` button without poking past `rect.bottom()`.
+    let height = art_side + pad * 2.0 + 68.0;
+    let (base_rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if !ui.is_rect_visible(base_rect) {
         return;
     }
     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-    // `pointer_on`, not hovered: the play button on top takes the hover, and the
-    // card must stay "hovered" while the pointer is on it or the button would vanish.
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), pointer_on(&resp), 0.22);
-    let look = &crate::preset::active().app;
-    let cl = &look.card_look;
-    // The whole picture lifting on hover, inside the space it's been given.
-    let press = if resp.is_pointer_button_down_on() { look.controls.press_cards } else { 1.0 };
-    let img = Rect::from_center_size(rect.min + Vec2::splat(width / 2.0) - vec2(0.0, cl.lift_px * h), Vec2::splat(width * (1.0 + (cl.hover_scale - 1.0) * h) * press));
-    let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
+    let h_spring = super::spring::animate_bool(
+        ui.ctx(),
+        resp.id.with("h"),
+        pointer_on(&resp),
+        super::spring::SpringConfig::BOUNCY,
+    );
+    let h = h_spring.clamp(0.0, 1.0);
+    let press_spring = super::spring::animate_bool(
+        ui.ctx(),
+        resp.id.with("p"),
+        resp.is_pointer_button_down_on(),
+        super::spring::SpringConfig::SNAPPY,
+    );
+    let press = egui::lerp(1.0..=look.controls.press_cards, press_spring).clamp(0.90, 1.04);
+    let card_scale = (1.0 + (cl.hover_scale - 1.0) * h_spring).max(0.94) * press;
+    let rect = Rect::from_center_size(
+        base_rect.center() - vec2(0.0, cl.lift_px * h_spring),
+        base_rect.size() * card_scale,
+    );
+    let outer_r = if pad > 0.0 { 20.0 } else { theme::card_radius().min(width / 2.0) };
+    let img_side = (rect.width() - pad * 2.0 * card_scale).max(40.0);
+    let img = Rect::from_min_size(
+        rect.min + vec2(pad * card_scale, pad * card_scale),
+        Vec2::splat(img_side),
+    );
+    let radius = if c.round { img_side / 2.0 } else { theme::card_radius().min(img_side / 2.0) };
     if let Some([y, blur, a]) = cl.shadow.filter(|_| cl.shadow_rest || h > 0.0) {
-        soft_shadow(ui, img.translate(vec2(0.0, y)), radius, blur, if cl.shadow_rest { a } else { a * h });
+        let shadow_r = if pad > 0.0 { outer_r } else { radius };
+        let shadow_target = if pad > 0.0 { rect } else { img };
+        soft_shadow(ui, shadow_target.translate(vec2(0.0, y)), shadow_r, blur, if cl.shadow_rest { a } else { a * h });
     }
     if look.card_fill > 0.0 {
-        ui.painter().rect_filled(rect, radius, theme::glass(look.card_fill));
+        ui.painter().rect_filled(rect, outer_r, theme::glass(look.card_fill + 0.045 * h));
     }
     if look.card_stroke > 0.0 {
-        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(look.card_stroke)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, outer_r, egui::Stroke::new(1.0, theme::glass(look.card_stroke + 0.09 * h)), egui::StrokeKind::Inside);
     }
     paint_cover(ui, img, &c.thumbs, radius, 1.0 + cl.image_zoom * h * theme::hover_k());
     if h > 0.0 && !c.round {
@@ -983,51 +1027,61 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, a
     if cl.image_outline > 0.0 {
         ui.painter().rect_stroke(img, radius, egui::Stroke::new(1.0, theme::glass(cl.image_outline)), egui::StrokeKind::Inside);
     }
-    // Play button rises into the corner on hover; on the playing item it stays up
+    // Play button springs up into the corner on hover; on the playing item it stays up
     // and shows pause.
     let active = active_state(ui, &c.target);
-    let h = if active.is_some() { 1.0 } else { h };
+    let fab_spring = super::spring::animate_bool(
+        ui.ctx(),
+        resp.id.with("fab"),
+        active.is_some() || pointer_on(&resp),
+        super::spring::SpringConfig::BOUNCY,
+    );
+    let fab_vis = fab_spring.clamp(0.0, 1.0);
     let mut play_hit = false;
-    if h > 0.01 {
-        let center = if cl.play_center { img.center() } else { img.right_bottom() + vec2(-30.0, -30.0 + 8.0 * (1.0 - h)) };
-        let prect = Rect::from_center_size(center, Vec2::splat(cl.play_px.max(32.0)));
+    if fab_vis > 0.01 {
+        let rise_offset = 14.0 * (1.0 - fab_spring);
+        let center = if cl.play_center { img.center() } else { img.right_bottom() + vec2(-28.0, -28.0 + rise_offset) };
+        let prect = Rect::from_center_size(center, Vec2::splat(cl.play_px.max(36.0)));
         let p = ui.interact(prect, resp.id.with("play"), Sense::click());
         let playing = active == Some(true);
         let label = if playing { crate::tr!("player-pause-item", title = c.title.as_str()) } else { crate::tr!("player-play-item", title = c.title.as_str()) };
         let p = named(p, &label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let ph = theme::anim_bool(ui.ctx(), p.id.with("h"), p.hovered(), 0.12);
+        let ph_spring = super::spring::animate_bool(ui.ctx(), p.id.with("h"), p.hovered(), super::spring::SpringConfig::BOUNCY);
+        let ph = ph_spring.clamp(0.0, 1.0);
         let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
-        let rest_a = egui::lerp(cl.play_alpha..=cl.play_hover_alpha.unwrap_or(cl.play_alpha), ph) * h;
+        let rest_a = egui::lerp(cl.play_alpha.max(0.92)..=cl.play_hover_alpha.unwrap_or(1.0), ph) * fab_vis;
         let back = crate::preset::hex(&cl.play_color).map_or(theme::shade(rest_a), |c| theme::with_alpha(c, rest_a));
         let back = if cl.play_hover_accent { theme::lerp_color(back, accent, ph) } else { back };
         if let Some(g) = look.glass.card_play {
-            crate::shader::frost(ui.painter(), Rect::from_center_size(center, prect.size() + Vec2::splat(4.0 * ph)), crate::shader::Frost { look: g, radius: 999.0, opacity: h, fade: 0.0 });
+            crate::shader::frost(ui.painter(), Rect::from_center_size(center, prect.size() + Vec2::splat(4.0 * ph)), crate::shader::Frost { look: g, radius: 999.0, opacity: fab_vis, fade: 0.0 });
         }
-        let play_r = (prect.width() / 2.0 + 2.0 * ph) * (1.0 + (cl.play_hover_scale - 1.0) * ph);
+        let pop_scale = (0.62 + 0.38 * fab_spring).max(0.2);
+        let play_r = (prect.width() / 2.0) * pop_scale * (1.0 + (cl.play_hover_scale.max(1.10) - 1.0) * ph_spring);
         if !cl.play_bare {
+            ui.painter().circle_filled(center + vec2(0.0, 4.0), play_r, theme::shade(0.32 * fab_vis));
             ui.painter().circle_filled(center, play_r, back);
         }
-        if cl.play_ring > 0.0 {
-            ui.painter().circle_stroke(center, play_r - 0.5, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, cl.play_ring * h)));
-        }
         let glyph_c = crate::preset::hex(&cl.play_glyph_color).unwrap_or(Color32::WHITE);
-        play_pause_glyph(ui, center, cl.play_glyph_px * (1.0 + (cl.play_hover_scale - 1.0) * ph), theme::with_alpha(glyph_c, h), playing);
+        play_pause_glyph(ui, center, cl.play_glyph_px * pop_scale * (1.0 + (cl.play_hover_scale.max(1.10) - 1.0) * ph_spring), theme::with_alpha(glyph_c, fab_vis), playing);
         play_hit = p.clicked();
     }
     let tcolor = theme::text();
-    let title = galley_wrapped(ui, &c.title, theme::weighted(cl.title_weight, cl.title_px), tcolor, width, 2);
+    let text_x = img.left();
+    let text_w = img.width();
+    let title = galley_wrapped(ui, &c.title, theme::weighted(cl.title_weight, cl.title_px), tcolor, text_w, 2);
     let title_h = title.size().y;
-    let title_pos = pos2(rect.left(), img.bottom() + 10.0);
+    let title_pos = pos2(text_x, img.bottom() + 10.0);
     galley_tipped(ui, title_pos, title, tcolor, &c.title);
     let sub_y = img.bottom() + 14.0 + title_h;
     // A playlist kept downloaded is marked at the start of its subtitle.
     let mark_w = if kept_downloaded(ui, &c.target) { DOWNLOAD_MARK_W } else { 0.0 };
     if mark_w > 0.0 {
-        download_mark(ui, rect.left(), sub_y + 8.0, 1.0);
+        download_mark(ui, text_x, sub_y + 8.0, 1.0);
     }
-    linked_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::with_alpha(theme::text_dim(), cl.subtitle_alpha), width - 36.0 - mark_w, acts);
+    linked_text(ui, pos2(text_x + mark_w, sub_y), &c.subtitle, &c.links, theme::regular(12.5), theme::with_alpha(theme::text_dim(), cl.subtitle_alpha), (text_w - 30.0 - mark_w).max(20.0), acts);
     // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
-    let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + 8.0), Vec2::splat(30.0));
+    let more_cy = (sub_y + 8.0).min(rect.bottom() - 16.0);
+    let more_rect = Rect::from_center_size(pos2(img.right() - 12.0, more_cy), Vec2::splat(28.0));
     let more = more_button(ui, more_rect, resp.id.with("more"), crate::tr!("ui-options"));
     let behavior = if matches!(c.target, Target::Song(_)) { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
     menu_popup(&more).close_behavior(behavior).show(|ui| card_menu_contents(ui, c, liked, pin, acts));
@@ -1839,42 +1893,56 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
     let resp = named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), base.id.with("h"), hovered, 0.15);
-    // Grows or shrinks on the row's own place, the list around it staying put.
-    let press = if resp.is_pointer_button_down_on() { crate::preset::active().app.controls.press_rows } else { 1.0 };
-    let rect = if rl.hover_scale != 1.0 || press != 1.0 { Rect::from_center_size(rect.center(), rect.size() * (1.0 + (rl.hover_scale - 1.0) * h) * press) } else { rect };
-    let rect = rect.translate(vec2(0.0, -rl.hover_lift * h));
-    // What the title sits on, for the playing one's accent to stay readable on its fill. A
-    // light page over art is the art under a white wash, gray 212 at its darkest
-    // (shell::background), well below the theme's own background.
+    let h_spring = super::spring::animate_bool(ui.ctx(), base.id.with("h"), hovered, super::spring::SpringConfig::BOUNCY);
+    let h = h_spring.clamp(0.0, 1.0);
+    // Design v2: Rounded glass track row with bouncy hover lift (-2.2px). The visual glass pill
+    // expands subtly within `rect` so wide rows never clip at ScrollArea edges, while content
+    // keeps stable horizontal alignment.
+    let p_spring = super::spring::animate_bool(ui.ctx(), base.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+    let press = egui::lerp(1.0..=crate::preset::active().app.controls.press_rows, p_spring).clamp(0.95, 1.03);
+    let base_rect = rect;
+    let lift_y = -2.2 * h_spring;
+    let rect = Rect::from_center_size(
+        base_rect.center() + vec2(0.0, lift_y),
+        vec2(base_rect.width() * press, (base_rect.height() - 4.0).max(24.0) * press),
+    );
+    let bg_w = ((base_rect.width() - 4.0) + 4.0 * h_spring).max(40.0) * press;
+    let bg_h = ((base_rect.height() - 4.0) * (1.0 + 0.016 * h_spring)).max(24.0) * press;
+    let bg_rect = Rect::from_center_size(base_rect.center() + vec2(0.0, lift_y), vec2(bg_w, bg_h));
     let sum = |c: Color32| c.r() as u16 + c.g() as u16 + c.b() as u16;
     let mut row_bg = [theme::bg(), Color32::from_gray(212)].into_iter().min_by_key(|&c| sum(c)).unwrap_or_default();
-    if h > 0.0 || o.current {
-        let a = if o.current { rl.current + 0.05 * h } else { rl.hover * h };
-        let fill = if o.current && !rl.current_color.is_empty() { theme::with_alpha(crate::preset::paint(&rl.current_color, o.accent), a) } else { theme::glass(a) };
+    let rest_fill = if !theme::light() && rl.radius >= 14.0 { 0.036 } else { 0.0 };
+    let fill_a = if o.current { rl.current + 0.05 * h } else { rest_fill + (rl.hover - rest_fill).max(0.04) * h };
+    if fill_a > 0.0 || o.current {
+        if o.current && !theme::light() {
+            ui.painter().rect_filled(bg_rect.expand(1.5), rl.radius + 1.5, theme::with_alpha(o.accent, 0.14));
+        }
+        let fill = if o.current && !rl.current_color.is_empty() { theme::with_alpha(crate::preset::paint(&rl.current_color, o.accent), fill_a) } else { theme::glass(fill_a) };
         row_bg = theme::over(fill, row_bg);
-        fill_rounded(ui, rect, rl.radius, fill);
+        fill_rounded(ui, bg_rect, rl.radius, fill);
+        let rest_border = if !theme::light() && rl.radius >= 14.0 { 0.055 } else { 0.0 };
         let outline = crate::preset::active().app.controls.ghost_outline.max(rl.hover_border);
-        if outline > 0.0 && h > 0.0 {
-            ui.painter().rect_stroke(rect, rl.radius, egui::Stroke::new(1.0, theme::glass(outline * h)), egui::StrokeKind::Inside);
+        let border_a = if o.current { 0.24 } else { rest_border + (outline - rest_border).max(0.0) * h };
+        if border_a > 0.0 {
+            ui.painter().rect_stroke(bg_rect, rl.radius, egui::Stroke::new(1.0, theme::glass(border_a)), egui::StrokeKind::Inside);
         }
         if o.current && rl.current_bar > 0.0 {
-            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(rl.current_bar, rect.height())), rl.current_bar / 2.0, o.accent);
+            ui.painter().rect_filled(Rect::from_min_size(bg_rect.min, vec2(rl.current_bar, bg_rect.height())), rl.current_bar / 2.0, o.accent);
         }
     }
     if rl.separator > 0.0 {
-        ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, theme::glass(rl.separator)));
+        ui.painter().hline(bg_rect.x_range(), bg_rect.bottom(), egui::Stroke::new(1.0, theme::glass(rl.separator)));
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
     let bars = o.current && !(o.replays && h > 0.0);
     if o.selected == Some(true) {
-        ui.painter().rect_filled(rect, rl.radius, theme::with_alpha(o.accent, 0.14));
+        ui.painter().rect_filled(bg_rect, rl.radius, theme::with_alpha(o.accent, 0.14));
     }
     if o.pick {
-        let p = theme::anim_bool(ui.ctx(), base.id.with("p"), resp.hovered(), 0.12);
+        let p = super::spring::animate_bool(ui.ctx(), base.id.with("pick-h"), resp.hovered(), super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
         if p > 0.0 {
-            ui.painter().rect_stroke(rect, rl.radius, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(bg_rect, rl.radius, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
         }
     }
     let mut x = rect.left() + rl.pad;
@@ -2148,16 +2216,17 @@ pub fn time_at(ui: &Ui, pos: Pos2, align: Align2, s: &str, font: egui::FontId, c
 /// off. `id` keys its animation; `hover` and `press` are its row's or label's.
 fn checkbox(ui: &Ui, id: egui::Id, c: Pos2, on: bool, hover: bool, press: bool) {
     let ctx = ui.ctx();
-    let t = theme::anim_bool_linear(ctx, id.with("on"), on, 0.3);
-    let h = theme::anim_bool(ctx, id.with("h"), hover, 0.12);
-    let p = theme::anim_bool(ctx, id.with("p"), press, 0.08);
+    let t_s = super::spring::animate_bool(ctx, id.with("on"), on, super::spring::SpringConfig::SNAPPY);
+    let t = t_s.clamp(0.0, 1.0);
+    let h = super::spring::animate_bool(ctx, id.with("h"), hover, super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
+    let p_s = super::spring::animate_bool(ctx, id.with("p"), press, super::spring::SpringConfig::SNAPPY);
     let accent = ctx.data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     // The fill comes first and the tick draws in after it; going off, the other way round.
     let fill = theme::ease_out(t / 0.6);
     let tick = theme::ease_out((t - 0.3) / 0.7);
-    // Going on, it swells a little past its size; pressed, it gives.
-    let pop = if on { 0.14 * (t * std::f32::consts::PI).sin() } else { 0.0 };
-    let r = 10.0 * (1.0 + pop - 0.1 * p);
+    // Going on, it swells gently via natural spring overshoot; pressed, it gives cleanly.
+    let pop = if on { ((t_s - 1.0).max(0.0) * 0.55 + 0.08 * (t * std::f32::consts::PI).sin()).min(0.16) } else { 0.0 };
+    let r = 10.0 * (1.0 + pop - 0.1 * p_s).clamp(0.84, 1.16);
     let painter = ui.painter();
     if fill < 1.0 {
         painter.circle_filled(c, r, theme::glass(0.06 * h * (1.0 - fill)));
@@ -2283,7 +2352,7 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
             });
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(if arrows.is_some() { 0.0 } else { 12.0 });
     (res, clicked)
 }
 
@@ -2411,10 +2480,23 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
             stop_glide(ui.ctx());
         }
     }
-    let out = area.show(ui, |ui| ui.horizontal_top(|ui| {
-        ui.set_min_width(content_width);
-        add(ui)
-    }).inner);
+    let outer_clip = ui.clip_rect();
+    let h_pad = (gap * 0.45).min(8.0);
+    let out = area.show(ui, |ui| {
+        // Give hover-lifted/scaled cards and their drop shadows breathing room so the
+        // horizontal ScrollArea clip never slices off their top, bottom, or outer edges.
+        let inner_clip = ui.clip_rect().expand2(vec2(h_pad, 0.0)).intersect(outer_clip);
+        ui.set_clip_rect(inner_clip);
+        egui::Frame::NONE
+            .inner_margin(egui::Margin { left: 0, right: 0, top: 16, bottom: 24 })
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.set_min_width(content_width);
+                    add(ui)
+                }).inner
+            })
+            .inner
+    });
     ui.ctx().data_mut(|d| {
         // Not `inner_rect`'s height: that's all the room left below, over the next shelves.
         d.insert_temp(size_id, vec2(out.inner_rect.width(), out.content_size.y));
@@ -2596,26 +2678,38 @@ pub fn skeleton_rows(ui: &mut Ui, time: f64, rows: usize) {
     }
 }
 
-/// Shimmering placeholder blocks while a page loads.
+/// Shimmering placeholder blocks while a page loads, strictly bounded to `ui.available_width()`
+/// so skeletons never overflow past the centered browse stage.
 pub fn skeleton(ui: &mut Ui, time: f64, rows: usize, card: f32) {
     let shimmer = |ui: &Ui, r: Rect, radius: f32| {
         ui.painter().rect_filled(r, radius, theme::glass_panel(0.06));
         shimmer_band(ui, r, radius, time);
     };
+    let avail = ui.available_width().max(card);
+    let gap = 18.0;
+    let count = ((avail + gap) / (card + gap)).floor().clamp(1.0, 8.0) as usize;
     let top = ui.cursor().top();
     for _ in 0..rows {
         ui.add_space(26.0);
-        let (t, _) = ui.allocate_exact_size(vec2(220.0, 26.0), Sense::hover());
-        shimmer(ui, t, 6.0);
+        let (t, _) = ui.allocate_exact_size(vec2(220.0_f32.min(avail), 24.0), Sense::hover());
+        shimmer(ui, t, 8.0);
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            for _ in 0..8 {
-                let (r, _) = ui.allocate_exact_size(vec2(card, card + 50.0), Sense::hover());
-                shimmer(ui, Rect::from_min_size(r.min, Vec2::splat(card)), 8.0);
-                shimmer(ui, Rect::from_min_size(r.min + vec2(0.0, card + 12.0), vec2(card * 0.8, 12.0)), 4.0);
-                shimmer(ui, Rect::from_min_size(r.min + vec2(0.0, card + 32.0), vec2(card * 0.5, 10.0)), 4.0);
+        let row_h = card + 68.0;
+        let (strip, _) = ui.allocate_exact_size(vec2(avail, row_h), Sense::hover());
+        let clip_ui = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::left_to_right(egui::Align::Min)));
+        for i in 0..count {
+            let x = strip.left() + i as f32 * (card + gap);
+            let shell = Rect::from_min_size(pos2(x, strip.top()), vec2(card, row_h));
+            if shell.right() > strip.right() + 1.0 {
+                break;
             }
-        });
+            clip_ui.painter().rect_filled(shell, 20.0, theme::glass_panel(0.035));
+            let art_side = card - 24.0;
+            let art = Rect::from_min_size(shell.min + vec2(12.0, 12.0), Vec2::splat(art_side));
+            shimmer(&clip_ui, art, 14.0);
+            shimmer(&clip_ui, Rect::from_min_size(pos2(art.left(), art.bottom() + 12.0), vec2(art_side * 0.78, 12.0)), 6.0);
+            shimmer(&clip_ui, Rect::from_min_size(pos2(art.left(), art.bottom() + 30.0), vec2(art_side * 0.50, 10.0)), 5.0);
+        }
     }
     // The shimmer needs frames only while it's on screen, and 15 fps is plenty.
     if ui.is_rect_visible(Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top())) {
@@ -3215,5 +3309,274 @@ mod menu_width_tests {
         for (_, rows, _) in open_menu(&["Play next", "Add to queue"]) {
             assert_eq!(rows, 190.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod clipping_and_bounce_tests {
+    use egui::{CentralPanel, Event, Pos2, RawInput, Rect, Shape, pos2, vec2};
+
+    use crate::model::{Card, Target, Track};
+
+    fn shape_bounds(shape: &Shape) -> Option<Rect> {
+        let r = shape.visual_bounding_rect();
+        if r.is_positive() && r.min.x.is_finite() && r.max.x.is_finite() && r.min.y.is_finite() && r.max.y.is_finite() {
+            Some(r)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn h_scroll_card_hover_stays_within_clip_at_bouncy_peak() {
+        crate::preset::set_active("canvas-stage");
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 720.0));
+        let cards: Vec<Card> = (0..6)
+            .map(|i| Card {
+                title: format!("A Very Long Two-Line Album Title That Wraps Nicely #{i}"),
+                subtitle: "Artist Name • 2026".into(),
+                thumbs: Vec::new(),
+                target: Target::Album(format!("MPREb_test_{i}")),
+                round: false,
+                links: Vec::new(),
+                album: None,
+            })
+            .collect();
+
+        let mut first_card_center = Pos2::ZERO;
+        let mut h_scroll_clip = Rect::NOTHING;
+        let mut peak_lifted_top = f32::INFINITY;
+        let mut rest_top = f32::INFINITY;
+        let mut max_card_bottom = f32::NEG_INFINITY;
+        let mut peak_clip_violations: Vec<(Rect, Rect)> = Vec::new();
+
+        for frame in 0..35 {
+            let hover_events = if frame >= 3 {
+                vec![Event::PointerMoved(first_card_center + vec2((frame as f32) * 0.05, 0.0))]
+            } else {
+                Vec::new()
+            };
+            let raw = RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame as f64 / 60.0),
+                predicted_dt: 1.0 / 60.0,
+                events: hover_events,
+                ..Default::default()
+            };
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    // Match `pages::page` horizontal centering margin (`pad_x >= 12px`).
+                    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(24, 24)).show(ui, |ui| {
+                        super::h_scroll(ui, "test-card-hover-clip", 0, cards.len(), 248.0, 18.0, |ui| {
+                            h_scroll_clip = ui.clip_rect();
+                            ui.spacing_mut().item_spacing.x = 18.0;
+                            for (i, c) in cards.iter().enumerate() {
+                                let before = ui.cursor().min;
+                                super::card(ui, c, 248.0, false, None, &mut acts);
+                                if i == 0 && frame < 3 {
+                                    first_card_center = before + vec2(124.0, 150.0);
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+
+            // Inspect painted Rect shapes (card shell, cover, more button) — exclude blurred
+            // drop shadows (Shape::Mesh / large soft shadows).
+            for clipped in &out.shapes {
+                if let Shape::Rect(r) = &clipped.shape {
+                    // Identify the first card's outer glass shell (~248px wide, ~316px tall).
+                    if r.rect.width() >= 240.0 && r.rect.width() <= 270.0 && r.rect.height() >= 300.0 && r.rect.left() < 120.0 {
+                        if frame == 2 {
+                            rest_top = rest_top.min(r.rect.top());
+                        } else if frame >= 4 {
+                            peak_lifted_top = peak_lifted_top.min(r.rect.top());
+                            max_card_bottom = max_card_bottom.max(r.rect.bottom());
+                            if r.rect.top() < clipped.clip_rect.top() - 0.5
+                                || r.rect.bottom() > clipped.clip_rect.bottom() + 0.5
+                                || r.rect.left() < clipped.clip_rect.left() - 0.5
+                                || r.rect.right() > clipped.clip_rect.right() + 0.5
+                            {
+                                peak_clip_violations.push((r.rect, clipped.clip_rect));
+                            }
+                        }
+                    }
+                    // Any 28x28 `⋮` more button hover rect or small card child inside card 0 must
+                    // stay inside the card's vertical bounds and clip rect.
+                    if frame >= 4 && r.rect.width() <= 32.0 && r.rect.height() <= 32.0 && r.rect.left() > 150.0 && r.rect.right() < 300.0 {
+                        assert!(
+                            r.rect.bottom() <= clipped.clip_rect.bottom() + 0.5,
+                            "card child rect {:?} clipped past {:?}",
+                            r.rect,
+                            clipped.clip_rect
+                        );
+                    }
+                }
+            }
+            out.textures_delta.clear();
+        }
+
+        // Verify the card genuinely lifted with BOUNCY overshoot past its 7.5px resting lift.
+        let lift_delta = rest_top - peak_lifted_top;
+        assert!(
+            lift_delta > 10.0,
+            "expected lively BOUNCY card lift + scale (>10px), got {lift_delta:.2}px (rest={rest_top:.2}, peak={peak_lifted_top:.2})"
+        );
+        assert!(
+            peak_clip_violations.is_empty(),
+            "hovered card shell exceeded h_scroll clip rect: {peak_clip_violations:?} (h_scroll_clip={h_scroll_clip:?})"
+        );
+        assert!(max_card_bottom <= h_scroll_clip.bottom() + 0.5);
+        // Ensure shape_bounds helper stays exercised cleanly.
+        assert!(shape_bounds(&Shape::Noop).is_none());
+    }
+
+    fn collect_rounded_rects(shape: &Shape, clip: Rect, min_radius: u8, out: &mut Vec<(Rect, Rect)>) {
+        match shape {
+            Shape::Rect(r) if r.corner_radius.nw >= min_radius => out.push((r.rect, clip)),
+            Shape::Vec(children) => {
+                for child in children {
+                    collect_rounded_rects(child, clip, min_radius, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn track_row_hover_stays_within_horizontal_clip_at_bouncy_peak() {
+        crate::preset::set_active("canvas-stage");
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0));
+        let track = Track {
+            id: "test-track-clip".into(),
+            title: "Midnight Groove".into(),
+            artists: vec![crate::model::Link { name: "Studio Artist".into(), id: None }],
+            duration: Some(214),
+            ..Default::default()
+        };
+
+        let mut row_center = Pos2::ZERO;
+        let mut scroll_clip = Rect::NOTHING;
+        let mut horizontal_overflows: Vec<(usize, Rect, Rect)> = Vec::new();
+        let mut peak_lift = 0.0f32;
+        let mut rest_top = f32::INFINITY;
+
+        for frame in 0..35 {
+            let events = if frame >= 3 {
+                vec![Event::PointerMoved(row_center + vec2((frame as f32) * 0.05, 0.0))]
+            } else {
+                Vec::new()
+            };
+            let raw = RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame as f64 / 60.0),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            };
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("track-row-clip-test").auto_shrink(false).show(ui, |ui| {
+                        ui.add_space(6.0);
+                        scroll_clip = ui.clip_rect();
+                        let opts = super::RowOpts {
+                            number: Some(1),
+                            show_album: false,
+                            plays_col: false,
+                            current: false,
+                            playing: false,
+                            accent: egui::Color32::from_rgb(255, 80, 120),
+                            time: frame as f64 / 60.0,
+                            liked: false,
+                            added: None,
+                            pick: false,
+                            selected: None,
+                            remove: None,
+                            queue_remove: None,
+                            album_artists: false,
+                            replays: false,
+                        };
+                        let before = ui.cursor().min;
+                        let r = super::track_row(ui, &track, &opts, &mut acts);
+                        if frame < 3 {
+                            row_center = pos2(before.x + r.rect.width() * 0.5, r.rect.center().y);
+                        }
+                    });
+                });
+            });
+
+            let mut rects = Vec::new();
+            for clipped in &out.shapes {
+                collect_rounded_rects(&clipped.shape, clipped.clip_rect, 12, &mut rects);
+            }
+            for (r, clip) in rects {
+                if r.width() > 400.0 && r.height() >= 50.0 && r.height() <= 75.0 {
+                    if frame == 2 {
+                        rest_top = rest_top.min(r.top());
+                    } else if frame >= 4 {
+                        peak_lift = peak_lift.max(rest_top - r.top());
+                        if r.left() < clip.left() - 0.5 || r.right() > clip.right() + 0.5 {
+                            horizontal_overflows.push((frame, r, clip));
+                        }
+                    }
+                }
+            }
+            out.textures_delta.clear();
+        }
+
+        assert!(
+            peak_lift > 2.2,
+            "expected BOUNCY track_row hover lift (>2.2px), got {peak_lift:.2}px (rest_top={rest_top:.2})"
+        );
+        assert!(
+            horizontal_overflows.is_empty(),
+            "hovered track_row painted past horizontal ScrollArea clip {scroll_clip:?}: {horizontal_overflows:?}"
+        );
+    }
+
+    #[test]
+    fn skeleton_stays_within_available_width_on_ultrawide_centered_stage() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1080.0));
+        let stage_w = 1180.0;
+        let pad_x = (screen.width() - stage_w) * 0.5;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            },
+            |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad_x);
+                        ui.vertical(|ui| {
+                            ui.set_width(stage_w);
+                            ui.set_max_width(stage_w);
+                            super::skeleton(ui, 1.0, 2, 248.0);
+                        });
+                    });
+                });
+            },
+        );
+        let stage_right = pad_x + stage_w + 24.0;
+        let mut rects = Vec::new();
+        for clipped in &out.shapes {
+            collect_rounded_rects(&clipped.shape, clipped.clip_rect, 4, &mut rects);
+        }
+        assert!(!rects.is_empty(), "expected skeleton to paint placeholder shapes");
+        for (r, _) in rects {
+            assert!(
+                r.right() <= stage_right,
+                "skeleton shape {r:?} overflowed past centered stage right edge ({stage_right})"
+            );
+        }
+        out.textures_delta.clear();
     }
 }

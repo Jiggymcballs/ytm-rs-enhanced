@@ -489,12 +489,14 @@ fn row(ui: &mut Ui, e: &Entry, selected: bool, unlike: Option<egui::Id>, enter_p
     if !ui.is_rect_visible(rect) {
         return (resp, false);
     }
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.1);
-    if s > 0.0 {
+    let s_s = super::spring::animate_bool(ui.ctx(), resp.id.with("s"), selected, super::spring::SpringConfig::SNAPPY);
+    let s = s_s.clamp(0.0, 1.0);
+    if s > 0.005 {
         ui.painter().rect_filled(rect, theme::corner(8.0), theme::glass(0.10 * s));
     }
     let mid = rect.center().y;
-    let at = pos2(rect.left() + 20.0, mid);
+    let slide = 2.5 * s_s;
+    let at = pos2(rect.left() + 20.0 + slide, mid);
     let gesture = unlike.map(|target| super::ratings::like_gesture(ui, &resp, target, true, enter_pressed));
     if let Some(gesture) = &gesture {
         let color = theme::lerp_color(theme::text_dim(), theme::text(), s);
@@ -513,7 +515,7 @@ fn row(ui: &mut Ui, e: &Entry, selected: bool, unlike: Option<egui::Id>, enter_p
     } else {
         ui.painter().text(pos2(rect.right() - 12.0, mid), Align2::RIGHT_CENTER, e.detail, theme::regular(12.5), theme::text_faint()).width() + 16.0
     };
-    let x = rect.left() + 42.0;
+    let x = rect.left() + 42.0 + slide;
     let g = widgets::galley(ui, &e.label, theme::regular(14.0), theme::text(), rect.right() - 12.0 - detail_w - x);
     let pos = pos2(x, mid - g.size().y / 2.0);
     widgets::galley_tipped(ui, pos, g, theme::text(), &e.label);

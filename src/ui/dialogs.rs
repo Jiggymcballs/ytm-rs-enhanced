@@ -574,8 +574,8 @@ fn privacy_picker(ui: &mut Ui, privacy: &mut Option<String>) {
         let r = egui::Rect::from_min_size(track.min + vec2(3.0 + w * i as f32, 3.0), vec2(w, track.height() - 6.0));
         let resp = widgets::named(ui.interact(r, ui.scope_id().with(("privacy", value)), Sense::click()), label).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = privacy.as_deref() == Some(value);
-        let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), on, 0.15);
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        let s = super::spring::animate_bool(ui.ctx(), resp.id.with("s"), on, super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
+        let h = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
         let fill = theme::lerp_color(theme::glass(0.06 * h), theme::text(), s);
         if fill.a() > 0 { ui.painter().rect_filled(r, theme::corner(8.0), fill); }
         let color = theme::lerp_color(theme::with_alpha(theme::text(), 0.7 + 0.3 * h), theme::on_text(), s);
@@ -613,10 +613,14 @@ fn dialog_buttons(ui: &mut Ui, primary: &str, middle: Option<&str>, enabled: boo
         let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 40.0, 38.0), if enabled { Sense::click() } else { Sense::hover() });
         let resp = widgets::named(resp, primary);
         let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() && enabled, 0.15);
+        let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered() && enabled, super::spring::SpringConfig::BOUNCY);
+        let h = h_s.clamp(0.0, 1.0);
+        let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on() && enabled, super::spring::SpringConfig::SNAPPY);
+        let scale = (1.0 + 0.03 * h_s).max(0.92) * egui::lerp(1.0..=0.94, p_s).clamp(0.88, 1.05);
+        let drawn = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 1.6 * h_s), rect.size() * scale);
         let fill = theme::lerp_color(accent, Color32::WHITE, 0.12 * h);
-        ui.painter().rect_filled(rect, 19.0, theme::with_alpha(fill, if enabled { 1.0 } else { 0.35 }));
-        ui.painter().galley_with_override_text_color(rect.center() - g.size() / 2.0, g, theme::with_alpha(fg, if enabled { 1.0 } else { 0.6 }));
+        ui.painter().rect_filled(drawn, 19.0, theme::with_alpha(fill, if enabled { 1.0 } else { 0.35 }));
+        ui.painter().galley_with_override_text_color(drawn.center() - g.size() / 2.0, g, theme::with_alpha(fg, if enabled { 1.0 } else { 0.6 }));
         ok = resp.clicked();
         if let Some(pill) = middle {
             middle_clicked = widgets::pill(ui, pill, None, false).clicked();
@@ -914,9 +918,13 @@ fn confirm(ctx: &egui::Context, heading: &str, body: &str, label: &str, name: &s
                 let g = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.0), Color32::WHITE);
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 40.0, 38.0), egui::Sense::click());
                 let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-                ui.painter().rect_filled(rect, 19.0, theme::lerp_color(Color32::from_rgb(214, 40, 57), Color32::from_rgb(236, 56, 72), h));
-                ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+                let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+                let h = h_s.clamp(0.0, 1.0);
+                let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
+                let scale = (1.0 + 0.03 * h_s).max(0.92) * egui::lerp(1.0..=0.94, p_s).clamp(0.88, 1.05);
+                let drawn = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 1.6 * h_s), rect.size() * scale);
+                ui.painter().rect_filled(drawn, 19.0, theme::lerp_color(Color32::from_rgb(214, 40, 57), Color32::from_rgb(236, 56, 72), h));
+                ui.painter().galley(drawn.center() - g.size() / 2.0, g, Color32::WHITE);
                 if resp.clicked() {
                     answer = Some(true);
                 }

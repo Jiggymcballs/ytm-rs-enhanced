@@ -397,7 +397,7 @@ fn glass_scale() -> f32 {
 }
 
 fn glass_at(a: f32) -> Color32 {
-    let a = (a.min(1.0) * 255.0) as u8;
+    let a = (a.clamp(0.0, 1.0) * 255.0) as u8;
     if light() { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
 }
 
@@ -749,7 +749,7 @@ pub fn hover_k() -> f32 {
 }
 
 pub fn shade(a: f32) -> Color32 {
-    Color32::from_black_alpha((a * 255.0) as u8)
+    Color32::from_black_alpha((a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
 /// Scale a colour's opacity by `a` (works for opaque and already-translucent colours).

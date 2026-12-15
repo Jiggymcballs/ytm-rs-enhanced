@@ -841,6 +841,7 @@ pub fn frost(painter: &egui::Painter, rect: egui::Rect, f: Frost) {
 /// `frost` that blurs only what's inside `rect`, its edge pixels repeated past it, so what's
 /// beside the panel doesn't smear in. With `feather` points, it also fades out at its left
 /// and right ends.
+#[allow(dead_code)]
 pub fn frost_contained(painter: &egui::Painter, rect: egui::Rect, f: Frost, feather: f32) {
     frost_with(painter, rect, f, 1.0, Edges { contained: true, feather });
 }
@@ -978,5 +979,268 @@ unsafe fn draw_frost(gl: &glow::Context, g: &mut GlassGl, info: &egui::PaintCall
         gl.uniform_1_f32(brightness.as_ref(), bright);
         gl.uniform_1_f32(feather.as_ref(), edges.feather * ppp);
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
+    }
+}
+
+// ------------------------------------------------------------------ circular bubble reveal
+
+/// Full-screen circular clip-path mask for the Now Playing Canvas Stage transition.
+///
+/// Right before Now Playing paints, [`begin_circle_reveal`] snapshots the live browse UI from
+/// `FBO 0` into a screen-sized texture. Now Playing then draws normally at full screen, and
+/// [`end_circle_reveal`] composites the snapshot everywhere outside the expanding/shrinking
+/// circle with subpixel anti-aliasing and a subtle luminous glass bubble rim.
+const CIRCLE_REVEAL_FRAG: &str = r#"
+precision highp float;
+IN vec2 v_uv;
+out vec4 frag_color;
+uniform sampler2D u_tex;
+uniform vec2 u_screen;
+uniform vec2 u_center;
+uniform float u_radius;
+uniform float u_aa;
+uniform vec3 u_rim_color;
+uniform float u_rim_alpha;
+uniform float u_rim_width;
+void main() {
+  vec2 frag = gl_FragCoord.xy;
+  float dist = length(frag - u_center);
+  float aa = min(u_aa, max(u_radius, 0.001));
+  float outside = (u_radius <= 0.001) ? 1.0 : smoothstep(u_radius - aa, u_radius + aa, dist);
+  float rim_d = (dist - u_radius) / max(u_rim_width, 1.0);
+  float rim = (u_radius <= 1.0) ? 0.0 : exp(-rim_d * rim_d) * u_rim_alpha;
+  if (outside <= 0.0001 && rim <= 0.0001) {
+    discard;
+  }
+  vec3 bg = texture(u_tex, frag / max(u_screen, vec2(1.0))).rgb;
+  float out_a = clamp(outside + rim * (1.0 - outside), 0.0, 1.0);
+  vec3 out_rgb = bg * (outside * (1.0 - rim)) + u_rim_color * rim;
+  frag_color = vec4(out_rgb, out_a);
+}
+"#;
+
+#[derive(Clone, Copy)]
+pub struct CircleReveal {
+    /// Exact center of the mini-player pill in egui points (top-left origin).
+    pub center: egui::Pos2,
+    /// Current circle radius in egui points.
+    pub radius: f32,
+    /// Subtle specular bubble rim tint (album accent blended toward white).
+    pub rim_color: egui::Color32,
+    /// Peak opacity of the bubble rim (`0.0..=1.0`).
+    pub rim_alpha: f32,
+    /// Rim width in egui points.
+    pub rim_width: f32,
+}
+
+struct CircleRevealGl {
+    program: glow::Program,
+    /// u_tex, u_screen, u_center, u_radius, u_aa, u_rim_color, u_rim_alpha, u_rim_width.
+    loc: [Option<glow::UniformLocation>; 8],
+    vao: glow::VertexArray,
+    fbo: glow::Framebuffer,
+    tex: glow::Texture,
+    size: [i32; 2],
+}
+
+static CIRCLE_REVEAL: OnceLock<Mutex<Option<CircleRevealGl>>> = OnceLock::new();
+
+pub fn circle_reveal_ready() -> bool {
+    CIRCLE_REVEAL.get().is_some_and(|r| r.lock().unwrap().is_some())
+}
+
+pub fn install_circle_reveal(gl: &glow::Context) {
+    match make_circle_reveal(gl) {
+        Ok(r) => {
+            let _ = CIRCLE_REVEAL.set(Mutex::new(Some(r)));
+        }
+        Err(e) => log::warn!("circular reveal shader unavailable: {e:#}"),
+    }
+}
+
+pub fn destroy_circle_reveal(gl: &glow::Context) {
+    if let Some(r) = CIRCLE_REVEAL.get().and_then(|r| r.lock().unwrap().take()) {
+        unsafe {
+            gl.delete_program(r.program);
+            gl.delete_vertex_array(r.vao);
+            gl.delete_framebuffer(r.fbo);
+            gl.delete_texture(r.tex);
+        }
+    }
+}
+
+pub fn shrink_circle_reveal(gl: &glow::Context) {
+    let Some(lock) = CIRCLE_REVEAL.get() else { return };
+    let mut guard = lock.lock().unwrap();
+    let Some(r) = guard.as_mut().filter(|r| r.size != [0, 0]) else { return };
+    r.size = [0, 0];
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(r.tex));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            1,
+            1,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+        );
+        gl.bind_texture(glow::TEXTURE_2D, None);
+    }
+}
+
+fn make_circle_reveal(gl: &glow::Context) -> anyhow::Result<CircleRevealGl> {
+    let version = eframe::egui_glow::ShaderVersion::get(gl);
+    anyhow::ensure!(version.is_new_shader_interface(), "needs a newer OpenGL");
+    let header = format!("{}\n#define IN in\n#define OUT out\n", version.version_declaration());
+    unsafe {
+        let p = gl.create_program().map_err(anyhow::Error::msg)?;
+        let mut shaders = Vec::new();
+        for (kind, src) in [
+            (glow::VERTEX_SHADER, format!("{header}{GLASS_VERTEX}")),
+            (glow::FRAGMENT_SHADER, format!("{header}{CIRCLE_REVEAL_FRAG}")),
+        ] {
+            let s = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(s, &src);
+            gl.compile_shader(s);
+            anyhow::ensure!(gl.get_shader_compile_status(s), "circle reveal shader: {}", gl.get_shader_info_log(s));
+            gl.attach_shader(p, s);
+            shaders.push(s);
+        }
+        gl.link_program(p);
+        anyhow::ensure!(gl.get_program_link_status(p), "circle reveal link: {}", gl.get_program_info_log(p));
+        for s in shaders {
+            gl.detach_shader(p, s);
+            gl.delete_shader(s);
+        }
+        let loc = ["u_tex", "u_screen", "u_center", "u_radius", "u_aa", "u_rim_color", "u_rim_alpha", "u_rim_width"]
+            .map(|n| gl.get_uniform_location(p, n));
+        let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
+        let fbo = gl.create_framebuffer().map_err(anyhow::Error::msg)?;
+        let tex = gl.create_texture().map_err(anyhow::Error::msg)?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        for (param, val) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, param, val as i32);
+        }
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        Ok(CircleRevealGl { program: p, loc, vao, fbo, tex, size: [0, 0] })
+    }
+}
+
+/// Snapshots the rendered browse UI currently in `FBO 0` so [`end_circle_reveal`] can
+/// restore it cleanly outside the expanding/shrinking circular reveal bubble.
+pub fn begin_circle_reveal(painter: &egui::Painter, screen: egui::Rect) {
+    if !circle_reveal_ready() {
+        return;
+    }
+    let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+        let gl = painter.gl();
+        let Some(lock) = CIRCLE_REVEAL.get() else { return };
+        let mut guard = lock.lock().unwrap();
+        let Some(r) = guard.as_mut() else { return };
+        unsafe { snapshot_circle_reveal(gl, r, &info) };
+    });
+    painter.add(egui::PaintCallback { rect: screen, callback: Arc::new(cb) });
+}
+
+/// Restores the snapshotted browse UI everywhere outside `reveal`'s circle, with subpixel
+/// anti-aliasing and an optional luminous glass bubble rim along the circle edge.
+pub fn end_circle_reveal(painter: &egui::Painter, screen: egui::Rect, reveal: CircleReveal) {
+    if !circle_reveal_ready() {
+        return;
+    }
+    let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+        let gl = painter.gl();
+        let Some(lock) = CIRCLE_REVEAL.get() else { return };
+        let mut guard = lock.lock().unwrap();
+        let Some(r) = guard.as_mut() else { return };
+        unsafe { draw_circle_reveal(gl, r, &info, reveal) };
+    });
+    painter.add(egui::PaintCallback { rect: screen, callback: Arc::new(cb) });
+}
+
+unsafe fn snapshot_circle_reveal(gl: &glow::Context, r: &mut CircleRevealGl, info: &egui::PaintCallbackInfo) {
+    unsafe {
+        let [sw, sh] = info.screen_size_px.map(|v| v as i32);
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        if r.size != [sw, sh] {
+            r.size = [sw, sh];
+            gl.bind_texture(glow::TEXTURE_2D, Some(r.tex));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                sw,
+                sh,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        gl.disable(glow::SCISSOR_TEST);
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(r.fbo));
+        gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(r.tex), 0);
+        gl.blit_framebuffer(0, 0, sw, sh, 0, 0, sw, sh, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.enable(glow::SCISSOR_TEST);
+        let clip = info.clip_rect_in_pixels();
+        gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
+        let vp = info.viewport_in_pixels();
+        gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
+    }
+}
+
+unsafe fn draw_circle_reveal(gl: &glow::Context, r: &mut CircleRevealGl, info: &egui::PaintCallbackInfo, reveal: CircleReveal) {
+    unsafe {
+        let [sw, sh] = info.screen_size_px.map(|v| v as i32);
+        if sw <= 0 || sh <= 0 || r.size != [sw, sh] {
+            return;
+        }
+        let ppp = info.pixels_per_point;
+        let cx_px = reveal.center.x * ppp;
+        let cy_px = sh as f32 - reveal.center.y * ppp;
+        let radius_px = (reveal.radius * ppp).max(0.0);
+        let aa_px = (1.75 * ppp).max(1.0);
+        let rim_w_px = (reveal.rim_width * ppp).max(1.0);
+        let [rr, rg, rb, _] = reveal.rim_color.to_srgba_unmultiplied();
+
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.enable(glow::BLEND);
+        gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(0, 0, sw, sh);
+        gl.viewport(0, 0, sw, sh);
+        gl.use_program(Some(r.program));
+        gl.bind_vertex_array(Some(r.vao));
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(r.tex));
+
+        let [u_tex, u_screen, u_center, u_radius, u_aa, u_rim_color, u_rim_alpha, u_rim_width] = r.loc.each_ref();
+        gl.uniform_1_i32(u_tex.as_ref(), 0);
+        gl.uniform_2_f32(u_screen.as_ref(), sw as f32, sh as f32);
+        gl.uniform_2_f32(u_center.as_ref(), cx_px, cy_px);
+        gl.uniform_1_f32(u_radius.as_ref(), radius_px);
+        gl.uniform_1_f32(u_aa.as_ref(), aa_px);
+        gl.uniform_3_f32(u_rim_color.as_ref(), rr as f32 / 255.0, rg as f32 / 255.0, rb as f32 / 255.0);
+        gl.uniform_1_f32(u_rim_alpha.as_ref(), reveal.rim_alpha.clamp(0.0, 1.0));
+        gl.uniform_1_f32(u_rim_width.as_ref(), rim_w_px);
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+        let clip = info.clip_rect_in_pixels();
+        gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
+        let vp = info.viewport_in_pixels();
+        gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
     }
 }

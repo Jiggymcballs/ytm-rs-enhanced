@@ -2,26 +2,94 @@
   "id": "canvas-stage",
   "name": "Canvas Stage",
   "creators": ["ytm-rs"],
-  "blurb": "Full-height Canvas stage with a live single-line lyrics bar at the bottom and focused lyrics over the blurred video.",
+  "blurb": "Native full-height Canvas stage with live animated single-line karaoke lyrics, crisp desktop geometry, spring lift, and dynamic album-art ambient glow.",
   "source": "ytm-rs",
   "accent": "cover",
-  "background": { "mode": "kawarp", "solid": "#09080c", "np_dim": 0.78, "scrim": 0.22 },
+  "background": {
+    "mode": "kawarp",
+    "solid": "#08080a",
+    "page_dim": 0.36,
+    "np_dim": 0.78,
+    "scrim": 0.22
+  },
   "lyrics": {
     "rem": 16,
     "opacity_transition": { "secs": 0.195 },
     "blur_transition": { "secs": 0.35 }
   },
-  "cover": { "layout": "canvas_stage", "radius": 14, "shadow": 0.55, "shadow_blur": 56 },
+  "cover": { "layout": "canvas_stage", "radius": 12, "shadow": 0.58, "shadow_blur": 58 },
   "now_playing": { "title_align": "left", "title_px": 26, "artist_px": 16, "header_autohide": true },
-  "chrome": { "player_bar": "floating", "bar_height": 84, "bar_radius": 20, "bar_margin": [14, 14] },
+  "chrome": {
+    "player_bar": "floating",
+    "bar_height": 74,
+    "bar_max_px": 960,
+    "bar_radius": 22,
+    "bar_margin": [18, 16],
+    "bar_color": "#101017",
+    "bar_border_alpha": 0.16,
+    "bar_shadow": [14.0, 40.0, 0.56],
+    "progress_color": "accent",
+    "progress_px": 3.0,
+    "progress_radius": 2.0,
+    "progress_track": 0.09
+  },
   "app": {
     "page_bg": "same",
     "sidebar": "glass",
-    "bar_alpha": 0.52,
-    "card_radius": 10,
-    "thumb_radius": 6,
-    "panel_radius": 14,
-    "search_radius": 21,
-    "text_dim": "#b8b3c2"
+    "sidebar_alpha": 0.88,
+    "sidebar_border": 0.085,
+    "bar_alpha": 0.46,
+    "glass": {
+      "bar": [20.0, 1.35, 1.05]
+    },
+    "card_radius": 14,
+    "card_fill": 0.045,
+    "card_stroke": 0.09,
+    "thumb_radius": 11,
+    "panel_radius": 22,
+    "search_radius": 24,
+    "chip_radius": 999,
+    "text_dim": "#a8a4b6",
+    "nav_item": {
+      "width": 208.0,
+      "height": 36.0,
+      "radius": 10.0,
+      "side_margin": 4.0,
+      "slide": 4.5,
+      "selected": 0.0,
+      "hover": 0.06,
+      "playlists_label": "PLAYLISTS"
+    },
+    "chip_look": {
+      "height": 32.0,
+      "hover_lift": 2.5,
+      "border": 0.11
+    },
+    "row_look": {
+      "height": 64.0,
+      "radius": 16.0,
+      "hover": 0.085,
+      "current": 0.105,
+      "hover_border": 0.16,
+      "thumb_px": 48.0,
+      "thumb_radius": 11.0
+    },
+    "card_look": {
+      "lift_px": 7.5,
+      "hover_scale": 1.028,
+      "image_zoom": 0.04,
+      "image_outline": 0.10,
+      "shadow": [14.0, 32.0, 0.46],
+      "play_px": 42.0,
+      "play_color": "#ffffff",
+      "play_glyph_color": "#09090d",
+      "play_hover_scale": 1.12
+    },
+    "controls": {
+      "press_cards": 0.96,
+      "press_chips": 0.93,
+      "press_rows": 0.985,
+      "play_hover_scale": 1.12
+    }
   }
 }

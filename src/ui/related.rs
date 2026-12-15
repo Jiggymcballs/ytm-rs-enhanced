@@ -112,15 +112,21 @@ pub fn panel(app: &mut App, ui: &mut Ui, now: f64) {
                                 continue;
                             }
                             widgets::shelf_header(ui, title, s.strapline.as_deref(), None, None);
+                            let outer_clip = ui.clip_rect();
                             egui::ScrollArea::horizontal().id_salt(("np-related-cards", &video, i, &s.title)).auto_shrink([false, true]).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for c in cards {
-                                        let is_liked = matches!(&c.target, Target::Song(t) if app.liked.contains(&t.id));
-                                        widgets::card(ui, c, CARD, is_liked, None, &mut app.actions);
-                                    }
-                                });
-                                ui.add_space(4.0);
+                                let inner_clip = ui.clip_rect().expand2(egui::vec2(8.0, 0.0)).intersect(outer_clip);
+                                ui.set_clip_rect(inner_clip);
+                                egui::Frame::NONE
+                                    .inner_margin(egui::Margin { left: 2, right: 2, top: 16, bottom: 24 })
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 14.0;
+                                            for c in cards {
+                                                let is_liked = matches!(&c.target, Target::Song(t) if app.liked.contains(&t.id));
+                                                widgets::card(ui, c, CARD, is_liked, None, &mut app.actions);
+                                            }
+                                        });
+                                    });
                             });
                             ui.add_space(16.0);
                         }

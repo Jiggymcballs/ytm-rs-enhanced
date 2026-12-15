@@ -32,7 +32,7 @@ pub const KEYS: &[&str] = &[
     "download_liked", "kept_cleanup", "download_folder_per_list", "download_lyrics", "download_format", "download_opus_only",
     // Look
     "language", "appearance", "custom_accent", "theme", "font", "accent_controls", "anim_bg", "bg_speed", "bg_brightness",
-    "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "reactive_bg", "visualizer", "dim_bright",
+    "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "studio_ui", "reactive_bg", "visualizer", "dim_bright",
     "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "time_left", "sidebar_collapsed", "np_art",
     // Lyrics
     "show_roman", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_providers", "lyric_lang", "lyric_offset",

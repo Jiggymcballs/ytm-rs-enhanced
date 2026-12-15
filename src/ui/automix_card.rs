@@ -164,9 +164,10 @@ fn card_body(app: &mut App, ui: &mut Ui) {
         app.automix = !app.automix;
         app.set_crossfade();
     }
-    let tt = theme::anim_bool(ui.ctx(), tog.id.with("t"), app.automix, 0.16);
+    let tt_s = super::spring::animate_bool(ui.ctx(), tog.id.with("t"), app.automix, super::spring::SpringConfig::SNAPPY);
+    let tt = tt_s.clamp(0.0, 1.0);
     ui.painter().rect_filled(tog_r, 10.0, theme::lerp_color(theme::glass(0.22), Color32::from_rgb(0x34, 0xC7, 0x59), tt));
-    let knob_x = egui::lerp(tog_r.left() + 10.0..=tog_r.right() - 10.0, tt);
+    let knob_x = egui::lerp(tog_r.left() + 10.0..=tog_r.right() - 10.0, tt_s.clamp(-0.08, 1.08));
     ui.painter().circle_filled(pos2(knob_x, tog_r.center().y), 7.5, Color32::WHITE);
 
     ui.add_space(6.0);

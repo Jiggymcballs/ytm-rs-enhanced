@@ -2831,6 +2831,9 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
     if app.mini.stage_lyrics && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.mini.stage_lyrics = false;
     }
+    if track.is_none() || app.no_lyrics() {
+        app.mini.stage_lyrics = false;
+    }
     let lyrics_open = app.mini.stage_lyrics && track.is_some() && !app.no_lyrics();
     let lyrics_t = theme::ease_in_out(theme::anim_bool(&ctx, "mini-stage-lyrics", lyrics_open, 0.32));
 
@@ -2961,6 +2964,9 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
     if stage_vis > 0.001 {
         let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(r));
         sui.multiply_opacity(stage_vis);
+        if lyrics_t > 0.5 {
+            sui.disable();
+        }
 
         let has_lyric_bar = track.as_ref().is_some_and(|t| !matches!(super::nowplaying::stage_lyric_kind(app, &t.id), super::nowplaying::StageLyricKind::None));
         if !has_lyric_bar {

@@ -838,17 +838,32 @@ impl App {
         // Prefetched streams start in `head_only` mode (~10s buffered until a reader opens
         // them). Opening a non-seekable decoder for the incoming intro wakes the stream
         // download automatically, so we do NOT wait for `is_complete()` on `next_slot`!
+        let next_song_of = next_track.as_ref().and_then(|nt| self.song_of(nt));
         let next_ready = next_track.as_ref().and_then(|nt| {
             next_slot
                 .as_ref()
                 .filter(|(id, s)| {
-                    *id == nt.id
+                    (*id == nt.id || next_song_of.as_ref().is_some_and(|t| t.id == *id))
                         && s.error().is_none()
                         && !s.feed
                         && (s.is_complete() || s.head_in_memory() >= Duration::from_secs(2))
                 })
                 .map(|(_, s)| (nt.id.clone(), nt.duration.map_or(0.0, |d| d as f32), s.clone()))
         });
+        let cur_dur = if cur_shared.duration_ms > 0 {
+            cur_shared.duration_ms as f32 / 1000.0
+        } else {
+            self.audio
+                .status
+                .duration()
+                .map(|d| d.as_secs_f32())
+                .or_else(|| cur_track.duration.map(|d| d as f32))
+                .unwrap_or(0.0)
+        };
+        // Wait until duration is known before analyzing so we never cache a poisoned 0s plan.
+        if cur_dur < 1.0 {
+            return;
+        }
         let models = crate::audio::automix_models::paths();
         let want_neural = models.is_some();
         let next_cached_id = if next_ready.is_none() {
@@ -869,13 +884,6 @@ impl App {
         self.automix_analyzed = Some(key);
         self.automix_busy.store(true, Ordering::Release);
 
-        let cur_dur = self
-            .audio
-            .status
-            .duration()
-            .map(|d| d.as_secs_f32())
-            .or_else(|| cur_track.duration.map(|d| d as f32))
-            .unwrap_or(0.0);
         let skip_mix = crate::audio::automix_plan::should_skip_automix(
             &cur_track.title,
             cur_track.album.as_ref().map(|a| a.name.as_str()),
