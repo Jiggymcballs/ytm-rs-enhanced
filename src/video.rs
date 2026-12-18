@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BinaryHeap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use openh264::OpenH264API;
@@ -617,8 +617,42 @@ pub fn content_uv(frame: &egui::ColorImage) -> Option<egui::Rect> {
 #[derive(Default)]
 struct Shared {
     frames: Mutex<VecDeque<Frame>>,
+    /// Told when the UI takes frames (it looks every frame it draws), and when it stops:
+    /// the decoding thread waits on it instead of looking every few milliseconds.
+    taken: Condvar,
     stop: AtomicBool,
     failed: AtomicBool,
+}
+
+/// Without a word from the UI, a paused video's thread looks this often whether the clock
+/// jumped (a seek the UI didn't draw a frame for).
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// The same for an animated cover, whose clock is the UI's alone: only in case.
+const LOOP_LOOK_EVERY: Duration = Duration::from_secs(1);
+
+impl Shared {
+    /// Waits while `wait` holds for the frames, until the UI takes one, it stops, or
+    /// `most` passes. Once only: the caller looks again (the clock may have jumped).
+    fn nap(&self, wait: impl FnOnce(&VecDeque<Frame>) -> bool, most: Duration) {
+        let frames = self.frames.lock().unwrap();
+        // Under the lock, as `stop` and `took` tell under it too: no word goes missing.
+        if self.stop.load(Ordering::Relaxed) || !wait(&frames) {
+            return;
+        }
+        drop(self.taken.wait_timeout(frames, most).unwrap());
+    }
+
+    /// The UI looked for a frame: the thread sees to the room, or to a jumped clock.
+    fn took(&self) {
+        self.taken.notify_all();
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Taken and let go, so a thread between looking at `stop` and waiting has waited.
+        drop(self.frames.lock().unwrap());
+        self.taken.notify_all();
+    }
 }
 
 /// A video being decoded along with the audio. Stops when dropped.
@@ -658,6 +692,9 @@ impl Player {
         while frames.front().is_some_and(|f| f.pts <= now) {
             due = frames.pop_front();
         }
+        drop(frames);
+        // Taken or not: a frame drawn is also when a seek or a resume shows.
+        self.shared.took();
         due
     }
 
@@ -669,7 +706,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.stop();
     }
 }
 
@@ -749,8 +786,13 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
             pending.clear();
             shared.frames.lock().unwrap().clear();
         }
-        if shared.frames.lock().unwrap().len() >= READY || next >= fragments.len() {
-            std::thread::sleep(Duration::from_millis(15));
+        if next >= fragments.len() {
+            // All decoded: only a seek back starts it again.
+            shared.nap(|_| true, LOOK_EVERY);
+            continue;
+        }
+        if shared.frames.lock().unwrap().len() >= READY {
+            shared.nap(|f| f.len() >= READY, LOOK_EVERY);
             continue;
         }
         let f = fragments[next];
@@ -796,7 +838,7 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
                     if shared.frames.lock().unwrap().len() < READY {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    shared.nap(|f| f.len() >= READY, LOOK_EVERY);
                 }
                 shared.frames.lock().unwrap().push_back(frame);
                 if let Some((since, from)) = waiting_since.take() {
@@ -1084,6 +1126,11 @@ impl Loop {
         if let Some(f) = frames.front().filter(|f| self.clock - f.pts > 0.25) {
             self.clock = f.pts;
         }
+        let took = due.is_some();
+        drop(frames);
+        if took {
+            self.shared.took();
+        }
         due
     }
 
@@ -1105,7 +1152,7 @@ impl Loop {
 
 impl Drop for Loop {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.stop();
     }
 }
 
@@ -1127,6 +1174,19 @@ fn loop_times(pts: &[f64]) -> (Vec<f64>, f64) {
     }
     let step = counts.into_values().max_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1))).map_or(1.0 / 30.0, |(n, sum)| sum / n as f64);
     (pts.iter().map(|p| p - first).collect(), last - first + step)
+}
+
+/// Waits for room for a frame (fewer than `ready` waiting); false once stopped.
+fn room(shared: &Shared, ready: usize, most: Duration) -> bool {
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        if shared.frames.lock().unwrap().len() < ready {
+            return true;
+        }
+        shared.nap(|f| f.len() >= ready, most);
+    }
 }
 
 type LoopSamples = Vec<(Vec<u8>, f64)>;
@@ -1166,16 +1226,7 @@ fn run_loop(source: &LoopSource, http: &reqwest::Client, side: u32, shared: &Sha
     let (times, length) = loop_times(&samples.iter().map(|s| s.1).collect::<Vec<_>>());
     let samples: Vec<(Vec<u8>, f64)> = samples.into_iter().zip(times).map(|((data, _), t)| (data, t)).collect();
     log::info!("animated cover: {} frames, {length:.1} s", samples.len());
-    // Waits for room for a frame; false once stopped.
-    let room = || loop {
-        if shared.stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        if shared.frames.lock().unwrap().len() < LOOP_READY {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let room = || room(shared, LOOP_READY, LOOP_LOOK_EVERY);
     let step_for = |yuv: &openh264::decoder::DecodedYUV| {
         let (w, h) = yuv.dimensions();
         (w.min(h) / side as usize).max(1)
@@ -1236,6 +1287,60 @@ mod tests {
 
     fn u32s(values: &[u32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    fn blank(pts: f64) -> Frame {
+        Frame { pts, image: egui::ColorImage::filled([1, 1], egui::Color32::BLACK) }
+    }
+
+    /// A thread waiting for room with a long timeout, as the decoder does, reporting each
+    /// frame it puts in, and when it ends.
+    fn waiting_thread(shared: Arc<Shared>, ready: usize) -> std::sync::mpsc::Receiver<bool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while room(&shared, ready, Duration::from_secs(60)) {
+                shared.frames.lock().unwrap().push_back(blank(0.0));
+                tx.send(true).unwrap();
+            }
+            tx.send(false).unwrap();
+        });
+        rx
+    }
+
+    #[test]
+    fn a_frame_taken_wakes_the_decoder_at_once() {
+        let shared = Arc::new(Shared::default());
+        let rx = waiting_thread(shared.clone(), 2);
+        let wait = Duration::from_secs(5);
+        assert!(rx.recv_timeout(wait).unwrap());
+        assert!(rx.recv_timeout(wait).unwrap());
+        // Full: it waits.
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        // Taken as the UI does: room again, well before its minute is up.
+        let mut clip = Loop { shared: shared.clone(), clock: 0.0, last: None, started: false };
+        assert!(clip.take_due(0.0, true).is_some());
+        // Both were due (and taken): room for two.
+        assert!(rx.recv_timeout(wait).unwrap());
+        assert!(rx.recv_timeout(wait).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        // Dropped while it waits: it ends, again without waiting its minute out.
+        drop(clip);
+        assert!(!rx.recv_timeout(wait).unwrap());
+    }
+
+    #[test]
+    fn a_player_dropped_while_its_thread_waits_ends_it() {
+        let shared = Arc::new(Shared::default());
+        shared.frames.lock().unwrap().extend([blank(10.0), blank(11.0)]);
+        let rx = waiting_thread(shared.clone(), 2);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        let status = Arc::new(AudioStatus::default());
+        let player = Player { shared: shared.clone(), status, height: 0 };
+        // Nothing due yet (the clock is at 0), but the thread is told to look again.
+        assert!(player.take_due().is_none());
+        drop(player);
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert!(shared.stop.load(Ordering::Relaxed));
     }
 
     /// A video host that refuses the connection: the range comes from the URL's second

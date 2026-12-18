@@ -79,6 +79,10 @@ pub struct Stream {
     pub available_at: Option<f64>,
     /// Opus in WebM, not AAC in MP4.
     pub opus: bool,
+    /// YouTube's format number (its `format_id`, "140-1" for a dub's).
+    pub itag: Option<u32>,
+    /// The bitrate yt-dlp gives (bps).
+    pub bitrate: Option<u64>,
 }
 
 /// The longest wait for a stream's `available_at` (a 30 s ad, and some): one asking
@@ -94,6 +98,78 @@ fn wait_for(available_at: Option<f64>, now: f64) -> anyhow::Result<Duration> {
     }
     anyhow::ensure!(secs <= MAX_WAIT.as_secs_f64(), "YouTube holds this stream back for {secs:.0} s");
     Ok(Duration::from_secs_f64(secs))
+}
+
+/// How often a held-back stream is asked whether it's open yet.
+const PROBE_EVERY: Duration = Duration::from_millis(250);
+
+/// What googlevideo's answer to a probe (`status`; `None` when it failed) means, `left`
+/// before the stream's `available_at`: `None` when it's open, else how long to wait
+/// before going on. It holds the stream back with 403s only, and opens it 2–4 s before
+/// `available_at` (yt-dlp rounds up, and counts from its own clock; #1020).
+fn after_probe(status: Option<u16>, left: Duration) -> Option<Duration> {
+    match status {
+        Some(200 | 206) => None,
+        Some(403) => Some(left.min(PROBE_EVERY)),
+        // Not the hold: the rest of the wait, as before.
+        _ => Some(left),
+    }
+}
+
+/// Asked during a wait for a stream: whether what it's for is moot now (the song was
+/// skipped), so the wait ends without another request.
+pub type Cancel<'a> = &'a (dyn Fn() -> bool + Send + Sync);
+
+/// A wait for a stream ended early: what it was for is moot.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no longer wanted")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Sleeps `d`, looking at `cancel` every `PROBE_EVERY`.
+async fn pause(d: Duration, cancel: Cancel<'_>) -> Result<(), Cancelled> {
+    let until = tokio::time::Instant::now() + d;
+    loop {
+        if cancel() {
+            return Err(Cancelled);
+        }
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        tokio::time::sleep(left.min(PROBE_EVERY)).await;
+    }
+}
+
+/// Waits until googlevideo lets the File stream be fetched: at most until `until`, which
+/// is yt-dlp's `available_at`, asking for its first byte every `PROBE_EVERY` meanwhile.
+/// `probe` gets what's left of the wait as its timeout, and answers with the status.
+async fn wait_until_open<F: Future<Output = Option<u16>>>(until: tokio::time::Instant, cancel: Cancel<'_>, mut probe: impl FnMut(Duration) -> F) -> Result<(), Cancelled> {
+    loop {
+        if cancel() {
+            return Err(Cancelled);
+        }
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        let status = probe(left).await;
+        // What's left after the probe, which may have taken most of it.
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        match after_probe(status, left) {
+            Some(d) => pause(d, cancel).await?,
+            None => {
+                log::info!("the stream opened {:.1} s early", left.as_secs_f64());
+                return Ok(());
+            }
+        }
+    }
 }
 
 /// Path to an up-to-date `name` in the data folder, downloading `asset` from the latest
@@ -196,7 +272,8 @@ fn has_runtime() -> bool {
     std::env::split_paths(&path).any(|dir| ["node", "deno"].iter().any(|n| dir.join(exe(n)).is_file()))
 }
 
-pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format) -> anyhow::Result<Stream> {
+/// `cancel`: the stream isn't wanted any more, so a wait for it ends (`Cancelled`).
+pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
     let bin = ensure(http, data_dir, BIN, REPO, ASSET, MAX_AGE).await?;
     // Signed in, yt-dlp can't get at the audio without solving YouTube's challenges: with
     // Node or Deno installed, or the Node fetched for it. Until that's here, QuickJS, at
@@ -232,8 +309,17 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
     let wait = wait_for(s.available_at, now)?;
     if !wait.is_zero() {
-        log::info!("waiting {:.1} s for the stream, as YouTube asks", wait.as_secs_f64());
-        tokio::time::sleep(wait).await;
+        log::info!("waiting up to {:.1} s for the stream, as YouTube asks", wait.as_secs_f64());
+        match format {
+            Format::SafariHls => pause(wait, cancel).await?,
+            Format::File | Format::Opus => {
+                let probe = |left| {
+                    let get = http.get(&s.url).header("User-Agent", &s.user_agent).header(reqwest::header::RANGE, "bytes=0-0").timeout(left);
+                    async move { get.send().await.ok().map(|r| r.status().as_u16()) }
+                };
+                wait_until_open(tokio::time::Instant::now() + wait, cancel, probe).await?;
+            }
+        }
     }
     // The range downloader needs the exact size; yt-dlp sometimes only estimates it.
     if format != Format::SafariHls && s.size == 0 {
@@ -262,12 +348,19 @@ fn create_cookie_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// The one `--extractor-args` value: builds older than 2026.11.23 default to a player
 /// script they can't solve, so they're asked for the `tv` one. Newer builds choose a
 /// solvable one themselves (2026.12.06 picks `tv` or `tcl` by the player), and forcing
-/// `tv` fails a signed-in song there (`KeyError('tv')`); they get an empty variant, which
-/// means their default, even if a yt-dlp config file asks for another. Kept in a single
-/// value, as that's what yt-dlp merges.
+/// `tv` fails a signed-in song there (`KeyError('tv')`); they're asked for their default,
+/// even if a yt-dlp config file asks for another. Up to 2026.12.06 an empty variant
+/// means that. From 2026.12.12 an empty one is an invalid name that leaves the player
+/// unsolved, and the word is `default`, which older builds don't know. A build whose
+/// version can't be read is taken for a current one. Kept in a single value, as that's
+/// what yt-dlp merges.
 fn extractor_args(format: Format, version: Option<&str>) -> String {
     // Versions are dates (`2026.11.23`, nightlies add a time), so they sort as text.
-    let variant = if version.is_some_and(|v| v < "2026.11.23") { "tv" } else { "" };
+    let variant = match version {
+        Some(v) if v < "2026.11.23" => "tv",
+        Some(v) if v < "2026.12.12" => "",
+        _ => "default",
+    };
     match format {
         Format::File | Format::Opus => format!("youtube:player_js_variant={variant}"),
         Format::SafariHls => format!("youtube:player_client=web_safari;player_js_variant={variant}"),
@@ -400,6 +493,8 @@ fn run(bin: &Path, version: Option<&str>, runtime: Option<&str>, data_dir: &Path
         user_agent: v["http_headers"]["User-Agent"].as_str().unwrap_or_default().to_owned(),
         available_at: v["available_at"].as_f64(),
         opus: is_opus(&v),
+        itag: v["format_id"].as_str().and_then(|f| f.split('-').next()?.parse().ok()),
+        bitrate: v["abr"].as_f64().or(v["tbr"].as_f64()).filter(|&k| k > 0.0).map(|k| (k * 1000.0) as u64),
     })
 }
 
@@ -436,12 +531,14 @@ fn error(stderr: &str) -> &str {
 /// What yt-dlp warns about a song not playing, in its words. A warning is logged as the
 /// one of these it has, never as itself: any of them can quote a secret from its config
 /// or the cookie file (a skipped cookie line, a po_token, a .netrc password).
-const TOLD: [&str; 11] = [
+const TOLD: [&str; 13] = [
     "The provided YouTube account cookies are no longer valid",
     "Login with password is not supported",
     "No supported JavaScript runtime could be found",
     "n challenge solving failed",
     "Signature solving failed",
+    "Invalid player JS variant",
+    "Unknown STS suffix",
     "require a GVS PO Token which was not provided",
     "Unable to fetch GVS PO Token",
     "but missing Data Sync ID for account",
@@ -492,14 +589,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_older_builds_are_asked_for_the_tv_player_script() {
+    fn each_build_is_asked_for_a_player_script_in_its_own_words() {
         for old in [Some("2026.11.22"), Some("2025.10.22.234019")] {
             assert_eq!(extractor_args(Format::File, old), "youtube:player_js_variant=tv");
             assert_eq!(extractor_args(Format::SafariHls, old), "youtube:player_client=web_safari;player_js_variant=tv");
         }
-        for new in [Some("2026.11.23"), Some("2026.12.06"), Some("2026.12.06.233000"), None] {
-            assert_eq!(extractor_args(Format::File, new), "youtube:player_js_variant=");
-            assert_eq!(extractor_args(Format::SafariHls, new), "youtube:player_client=web_safari;player_js_variant=");
+        for empty in [Some("2026.11.23"), Some("2026.12.06"), Some("2026.12.06.233000"), Some("2026.12.11.233000")] {
+            assert_eq!(extractor_args(Format::File, empty), "youtube:player_js_variant=");
+            assert_eq!(extractor_args(Format::SafariHls, empty), "youtube:player_client=web_safari;player_js_variant=");
+        }
+        for new in [Some("2026.12.12"), Some("2026.12.12.090000"), Some("2026.12.20"), None] {
+            assert_eq!(extractor_args(Format::File, new), "youtube:player_js_variant=default");
+            assert_eq!(extractor_args(Format::SafariHls, new), "youtube:player_client=web_safari;player_js_variant=default");
         }
     }
 
@@ -560,6 +661,80 @@ WARNING: [youtube] n challenge solving failed
         // Longer: this stream is passed over, not waited for.
         assert!(wait_for(Some(now + MAX_WAIT.as_secs_f64() + 1.0), now).is_err());
         assert_eq!(wait_for(Some(f64::NAN), now).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_held_back_stream_is_asked_again_until_it_opens() {
+        let left = Duration::from_millis(4600);
+        // Open: no more waiting, whatever yt-dlp said.
+        assert_eq!(after_probe(Some(206), left), None);
+        assert_eq!(after_probe(Some(200), left), None);
+        // Still held back: asked again soon, but not past `available_at`.
+        assert_eq!(after_probe(Some(403), left), Some(PROBE_EVERY));
+        assert_eq!(after_probe(Some(403), Duration::from_millis(100)), Some(Duration::from_millis(100)));
+        // Some other answer, or none: the rest of the wait, as before probing.
+        assert_eq!(after_probe(Some(500), left), Some(left));
+        assert_eq!(after_probe(None, left), Some(left));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_probe_does_not_make_the_wait_longer() {
+        let start = tokio::time::Instant::now();
+        let until = start + Duration::from_secs(5);
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        // A probe that times out (all it's given: what's left), with no answer.
+        let probe = |left| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            async move {
+                tokio::time::sleep(left).await;
+                None
+            }
+        };
+        wait_until_open(until, &|| false, probe).await.unwrap();
+        // Done at `available_at`, not after another 5 s.
+        assert_eq!(tokio::time::Instant::now(), until);
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skipped_song_stops_the_wait_without_another_probe() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let start = tokio::time::Instant::now();
+        let skipped = Arc::new(AtomicBool::new(false));
+        let probes = AtomicUsize::new(0);
+        // Held back (403), and skipped as the first answer comes.
+        let probe = |_| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            skipped.store(true, Ordering::Relaxed);
+            async { Some(403) }
+        };
+        let cancel = || skipped.load(Ordering::Relaxed);
+        assert!(wait_until_open(start + Duration::from_secs(30), &cancel, probe).await.is_err());
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+        assert_eq!(tokio::time::Instant::now(), start);
+
+        // Skipped during the rest of a wait (a probe that failed): it ends within a step.
+        let start = tokio::time::Instant::now();
+        let skipped = Arc::new(AtomicBool::new(false));
+        let later = skipped.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            later.store(true, Ordering::Relaxed);
+        });
+        let probes = AtomicUsize::new(0);
+        let probe = |_| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            async { None }
+        };
+        let cancel = || skipped.load(Ordering::Relaxed);
+        assert!(wait_until_open(start + Duration::from_secs(30), &cancel, probe).await.is_err());
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+        assert!(tokio::time::Instant::now() - start <= Duration::from_secs(1) + PROBE_EVERY);
+        // The Safari HLS wait, which doesn't probe, ends too.
+        let start = tokio::time::Instant::now();
+        assert!(pause(Duration::from_secs(30), &|| true).await.is_err());
+        assert_eq!(tokio::time::Instant::now(), start);
     }
 
     #[test]
