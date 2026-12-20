@@ -806,8 +806,45 @@ pub fn language_allows_english(language: Option<&str>) -> bool {
     }
 }
 
+/// Maximum distinct effect kinds allowed to fire concurrently on a single lyric line.
+const MAX_EFFECTS_PER_LINE: usize = 3;
+
+/// Picks up to `max_kinds` distinct effects for a line in chronological order of first
+/// appearance, returning each effect and all matching word indices. When more than `max_kinds`
+/// distinct kinds match, keeps the highest-priority `max_kinds` while preserving chronological order.
+pub fn select_line_effects(words: &[&str], max_kinds: usize) -> Vec<(EffectKind, Vec<usize>)> {
+    if max_kinds == 0 {
+        return Vec::new();
+    }
+    let mut found: Vec<(EffectKind, Vec<usize>)> = Vec::new();
+    for (i, &w) in words.iter().enumerate() {
+        let Some(k) = classify_word(w) else { continue };
+        if let Some((_, idxs)) = found.iter_mut().find(|(ek, _)| *ek == k) {
+            idxs.push(i);
+        } else {
+            found.push((k, vec![i]));
+        }
+    }
+    if found.len() > max_kinds {
+        let mut by_prio: Vec<(usize, u8)> = found.iter().enumerate().map(|(i, (k, _))| (i, k.priority())).collect();
+        by_prio.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut keep = vec![false; found.len()];
+        for (idx, _) in by_prio.into_iter().take(max_kinds) {
+            keep[idx] = true;
+        }
+        let mut ki = 0usize;
+        found.retain(|_| {
+            let v = keep[ki];
+            ki += 1;
+            v
+        });
+    }
+    found
+}
+
 /// Picks at most one effect for a line by fixed priority, returning the winning effect and
 /// the indices of all words matching that effect (words of other kinds are ignored).
+#[cfg(test)]
 pub fn select_line_effect(words: &[&str]) -> Option<(EffectKind, Vec<usize>)> {
     let mut best: Option<EffectKind> = None;
     let mut classified: Vec<Option<EffectKind>> = Vec::with_capacity(words.len());
@@ -1302,6 +1339,13 @@ struct ActiveLineFx {
     row_bounds: Option<(f32, f32, f32, f32, f32)>,
     /// Screen-space center of the opened split gap captured during `paint_words`.
     gap_screen_center: Option<Pos2>,
+    /// Per-effect eased ignition `0.0..=1.0` (rises when any matched keyword of this effect is sung).
+    ignite: f32,
+    /// True when a later same-line effect took ownership of a single-owner lane (`BackdropRight` /
+    /// `FullBarSweep` / full-bar wash). Word-level tint/glow still renders on this effect's words.
+    lane_suppressed: bool,
+    /// True once this effect has ignited and claimed its lane (running conflict resolution once).
+    lane_claimed: bool,
 }
 
 /// Per-`karaoke::View` reactive effects runtime state.
@@ -1343,7 +1387,8 @@ pub struct State {
     cooldown: Cooldown,
     gate: BurstGate,
     particles: ParticlePool,
-    active: Option<ActiveLineFx>,
+    /// Active keyword triggers on the current line (up to `MAX_EFFECTS_PER_LINE` distinct kinds).
+    active: Vec<ActiveLineFx>,
     /// Earlier-slot effects kept alive until the current 3-line page clears.
     page_layers: Vec<PageLayerFx>,
     /// Outgoing effects fading smoothly across ~0.34 s (page clear or lane cross-fade).
@@ -1362,8 +1407,6 @@ pub struct State {
     scrim_hue: Color32,
     /// Last active effect kind for scrim tint washes (Rain mist, Crimson wash).
     scrim_kind: Option<EffectKind>,
-    /// Eased motif ignition `0.0..=1.0` (ignites when the first keyword is sung).
-    motif_ignite: f32,
     /// Running phase clock (seconds, advances only while playing & motion enabled).
     phase: f32,
     /// Latest song time passed to `tick`, used by short-window foreground accents (Lightning).
@@ -1396,7 +1439,7 @@ impl Default for State {
             cooldown: Cooldown::with_intensity(FxIntensity::default()),
             gate: BurstGate::default(),
             particles: ParticlePool::default(),
-            active: None,
+            active: Vec::new(),
             page_layers: Vec::new(),
             dying: Vec::new(),
             page_ctx: None,
@@ -1406,7 +1449,6 @@ impl Default for State {
             scrim_alpha: 0.0,
             scrim_hue: Color32::TRANSPARENT,
             scrim_kind: None,
-            motif_ignite: 0.0,
             phase: 0.0,
             last_song_t: 0.0,
             last_wall: 0.0,
@@ -1449,7 +1491,7 @@ impl State {
         self.gate.reset();
         self.particles.clear();
         self.particles.set_emission_scale(1.0);
-        self.active = None;
+        self.active.clear();
         self.page_layers.clear();
         self.dying.clear();
         self.ambient_rr = 0;
@@ -1457,7 +1499,6 @@ impl State {
         self.gap_eased = 0.0;
         self.scrim_alpha = 0.0;
         self.scrim_kind = None;
-        self.motif_ignite = 0.0;
         self.pending_seek_t = None;
         self.pre_seek_active = None;
         self.pending_bursts.clear();
@@ -1467,11 +1508,11 @@ impl State {
     /// Snaps the gap closed, clears all particles, resets one-shot gating, and records
     /// `song_t` so words skipped over by the seek will not trigger bursts.
     pub fn on_seek(&mut self, song_t: f64) {
-        self.pre_seek_active = self.active.as_ref().map(|a| (a.line_index, a.kind));
+        self.pre_seek_active = self.active.first().map(|a| (a.line_index, a.kind));
         self.gate.reset();
         self.particles.clear();
         self.particles.set_emission_scale(1.0);
-        self.active = None;
+        self.active.clear();
         self.page_layers.clear();
         self.dying.clear();
         self.ambient_rr = 0;
@@ -1479,7 +1520,6 @@ impl State {
         self.gap_eased = 0.0;
         self.scrim_alpha = 0.0;
         self.scrim_kind = None;
-        self.motif_ignite = 0.0;
         self.pending_seek_t = Some(song_t);
         self.pending_bursts.clear();
         self.ambient_accum = 0.0;
@@ -1511,7 +1551,7 @@ impl State {
         if (self.scrim_alpha - target_scrim).abs() > 0.005 {
             return true;
         }
-        if self.playing && (self.active.is_some() || !self.page_layers.is_empty()) {
+        if self.playing && (!self.active.is_empty() || !self.page_layers.is_empty()) {
             return true;
         }
         false
@@ -1525,9 +1565,10 @@ impl State {
         }
         let active_occ = self
             .active
-            .as_ref()
-            .filter(|a| a.kind.staging() == MotifStaging::BackdropRight)
-            .map_or(0.0, |_| ease_out_cubic(self.motif_ignite));
+            .iter()
+            .filter(|a| !a.lane_suppressed && a.kind.staging() == MotifStaging::BackdropRight)
+            .map(|a| ease_out_cubic(a.ignite))
+            .fold(0.0_f32, f32::max);
         let retained_occ = self
             .page_layers
             .iter()
@@ -1544,7 +1585,7 @@ impl State {
     }
 
     fn target_scrim_alpha(&self) -> f32 {
-        if self.active.is_some() {
+        if !self.active.is_empty() {
             1.0
         } else if !self.page_layers.is_empty() {
             0.62
@@ -1554,16 +1595,15 @@ impl State {
     }
 
     fn retire_active_to_dying(&mut self) {
-        if !self.reduced_motion && self.motif_ignite > 0.01 {
-            if let Some(prev) = self.active.take() {
+        let reduced = self.reduced_motion;
+        for fx in self.active.drain(..) {
+            if !reduced && fx.ignite > 0.01 && !fx.lane_suppressed {
                 self.dying.push(PageLayerFx {
-                    fx: prev,
-                    alpha: self.motif_ignite,
+                    alpha: fx.ignite,
+                    fx,
                     target_alpha: 0.0,
                 });
             }
-        } else {
-            self.active = None;
         }
     }
 
@@ -1582,14 +1622,14 @@ impl State {
     }
 
     fn promote_active_to_page_layer(&mut self) {
-        if let Some(prev) = self.active.take()
-            && self.motif_ignite > 0.01
-        {
-            self.page_layers.push(PageLayerFx {
-                fx: prev,
-                alpha: self.motif_ignite,
-                target_alpha: PAGE_OLDER_SLOT_ALPHA,
-            });
+        for fx in self.active.drain(..) {
+            if fx.ignite > 0.01 && (!fx.lane_suppressed || fx.kind.staging() == MotifStaging::WordAnchored) {
+                self.page_layers.push(PageLayerFx {
+                    alpha: fx.ignite,
+                    fx,
+                    target_alpha: PAGE_OLDER_SLOT_ALPHA,
+                });
+            }
         }
     }
 
@@ -1616,10 +1656,7 @@ impl State {
     }
 
     fn target_gap_open(&self) -> f32 {
-        match &self.active {
-            Some(a) if a.gap_plan.split_index.is_some() => 1.0,
-            _ => 0.0,
-        }
+        if self.active.iter().any(|a| a.gap_plan.split_index.is_some()) { 1.0 } else { 0.0 }
     }
 
     /// Updates state for the current frame. Call once per frame from `View::show` when
@@ -1656,7 +1693,7 @@ impl State {
                 l.alpha = move_toward(l.alpha, l.target_alpha, dt / 0.28);
             }
             if playing {
-                if let Some(target) = self.active.as_ref().and_then(|a| a.gap_screen_center) {
+                if let Some(target) = self.active.iter().find_map(|a| a.gap_screen_center) {
                     let step_dt = dt.clamp(0.0, 0.05);
                     for p in self.particles.items_mut() {
                         if matches!(p.shape, ParticleShape::PortalSpark | ParticleShape::BlackholeStreak) {
@@ -1706,7 +1743,7 @@ impl State {
         }
 
         // Gently throttle particle emission when 2+ effects coexist on the current page.
-        let concurrent = usize::from(self.active.is_some()) + self.page_layers.len();
+        let concurrent = self.active.len() + self.page_layers.len();
         let emit_scale = match concurrent {
             0 | 1 => 1.0,
             2 => 0.68,
@@ -1727,35 +1764,71 @@ impl State {
             self.gap_eased = move_toward(self.gap_eased, target_gap, dt * gap_rate);
         }
 
-        // Evaluate keyword triggers and ignition for the active effect line.
+        // Evaluate keyword triggers, ignition, and chronological lane hand-off for each active effect.
         let mut active_any_sung = false;
-        if let Some(active) = &mut self.active {
-            for &gi in &active.matched_groups {
-                let (w_start, _) = active.group_times[gi];
-                let sung = active.line_synced || song_t >= w_start;
+        let active_len = self.active.len();
+        for idx in 0..active_len {
+            let mut fx_any_sung = false;
+            let (line_index, line_synced) = (self.active[idx].line_index, self.active[idx].line_synced);
+            let matched_len = self.active[idx].matched_groups.len();
+            for mi in 0..matched_len {
+                let gi = self.active[idx].matched_groups[mi];
+                let (w_start, _) = self.active[idx].group_times[gi];
+                let sung = line_synced || song_t >= w_start;
                 if sung {
+                    fx_any_sung = true;
                     active_any_sung = true;
-                    if active.ignited_at.is_none() {
-                        active.ignited_at = Some(song_t);
+                    if self.active[idx].ignited_at.is_none() {
+                        self.active[idx].ignited_at = Some(song_t);
                     }
-                    if playing && !reduced_motion && self.gate.try_fire(active.line_index, gi) {
+                    if playing && !reduced_motion && self.gate.try_fire(line_index, gi) {
                         self.pending_bursts.push(gi);
                     }
                 }
             }
-            let target_ignite = if active_any_sung { 1.0 } else { 0.0 };
+            let target_ignite = if fx_any_sung { 1.0 } else { 0.0 };
             if reduced_motion {
-                self.motif_ignite = target_ignite;
+                self.active[idx].ignite = target_ignite;
             } else {
-                let rate = if target_ignite > self.motif_ignite { 1.0 / 0.22 } else { 1.0 / 0.20 };
-                self.motif_ignite = move_toward(self.motif_ignite, target_ignite, dt * rate);
+                let rate = if target_ignite > self.active[idx].ignite { 1.0 / 0.22 } else { 1.0 / 0.20 };
+                self.active[idx].ignite = move_toward(self.active[idx].ignite, target_ignite, dt * rate);
             }
-        } else {
-            self.motif_ignite = if reduced_motion { 0.0 } else { move_toward(self.motif_ignite, 0.0, dt * 5.0) };
+            if fx_any_sung && !self.active[idx].lane_claimed && !self.active[idx].lane_suppressed {
+                self.active[idx].lane_claimed = true;
+                let claimed_kind = self.active[idx].kind;
+                let claimed_staging = claimed_kind.staging();
+                let claimed_is_wash = is_full_bar_wash(claimed_kind);
+                self.resolve_lane_conflicts(claimed_kind);
+                for j in 0..active_len {
+                    if j == idx || !self.active[j].lane_claimed || self.active[j].lane_suppressed {
+                        continue;
+                    }
+                    let other_kind = self.active[j].kind;
+                    let conflict_right = claimed_staging == MotifStaging::BackdropRight
+                        && other_kind.staging() == MotifStaging::BackdropRight;
+                    let conflict_sweep = claimed_is_wash && is_full_bar_wash(other_kind);
+                    if conflict_right || conflict_sweep {
+                        self.active[j].lane_suppressed = true;
+                        if !reduced_motion && self.active[j].ignite > 0.01 {
+                            let dying_fx = self.active[j].clone();
+                            let dying_alpha = dying_fx.ignite;
+                            self.dying.push(PageLayerFx {
+                                fx: dying_fx,
+                                alpha: dying_alpha,
+                                target_alpha: 0.0,
+                            });
+                        }
+                    }
+                }
+                self.scrim_hue = claimed_kind.scrim_hue();
+                if claimed_is_wash || self.scrim_kind.is_none() {
+                    self.scrim_kind = Some(claimed_kind);
+                }
+            }
         }
         if playing && !reduced_motion && (active_any_sung || !self.page_layers.is_empty()) {
             self.ambient_accum += dt;
-        } else if self.active.is_none() && self.page_layers.is_empty() {
+        } else if self.active.is_empty() && self.page_layers.is_empty() {
             self.ambient_accum = 0.0;
         }
     }
@@ -1772,71 +1845,44 @@ impl State {
     ) {
         let seek_t = self.pending_seek_t.take();
         let texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
-        let selected = select_line_effect(&texts);
+        let selected = select_line_effects(&texts, MAX_EFFECTS_PER_LINE);
+        let keep_page = self.page_ctx.is_some_and(|p| !p.page_cleared);
 
-        let chosen = if is_new_line {
-            let cand = selected.as_ref().map(|(k, _)| *k);
-            let same_line_seek = seek_t.is_some()
-                && self.pre_seek_active.take().is_some_and(|(prev_line, prev_kind)| prev_line == line_idx && cand == Some(prev_kind));
-            let (picked, reason) = if same_line_seek {
-                (cand, "")
+        let chosen_list: Vec<(EffectKind, Vec<usize>)> = if is_new_line {
+            if keep_page {
+                self.promote_active_to_page_layer();
             } else {
-                self.cooldown.decide_with_reason(cand, song_t, self.bypass_cooldown)
+                self.retire_active_to_dying();
+            }
+            let primary_cand = selected.iter().max_by_key(|(k, _)| k.priority()).map(|(k, _)| *k);
+            let same_line_seek = seek_t.is_some()
+                && self.pre_seek_active.take().is_some_and(|(prev_line, prev_kind)| prev_line == line_idx && selected.iter().any(|(k, _)| *k == prev_kind));
+            let echoes_page = keep_page && selected.iter().any(|(k, _)| self.page_layers.iter().any(|l| l.fx.kind == *k));
+            let (picked, reason) = if same_line_seek || (echoes_page && primary_cand.is_some()) {
+                (primary_cand, "")
+            } else {
+                self.cooldown.decide_with_reason(primary_cand, song_t, self.bypass_cooldown)
             };
             #[cfg(debug_assertions)]
             log_transition(
                 line_idx,
                 song_t,
-                selected.as_ref().and_then(|(k, idxs)| idxs.first().map(|&gi| (*k, groups[gi].text))),
+                selected.first().and_then(|(k, idxs)| idxs.first().map(|&gi| (*k, groups[gi].text))),
                 picked.is_some(),
                 reason,
             );
             let _ = reason;
-            picked
+            if picked.is_some() { selected } else { Vec::new() }
         } else {
-            // Wrapped to a subsequent row of the same line: keep active effect only if
-            // this row also contains keywords of the already-chosen kind.
-            self.active.as_ref().map(|a| a.kind).filter(|k| selected.as_ref().is_some_and(|(sk, _)| sk == k))
+            // Wrapped to a subsequent row of the same line: keep only effects already active on this line.
+            let existing: Vec<EffectKind> = self.active.iter().map(|a| a.kind).collect();
+            self.active.clear();
+            selected.into_iter().filter(|(k, _)| existing.contains(k)).collect()
         };
 
-        let keep_page = self.page_ctx.is_some_and(|p| !p.page_cleared);
-        let Some(kind) = chosen else {
-            if is_new_line && keep_page {
-                self.promote_active_to_page_layer();
-            } else {
-                self.retire_active_to_dying();
-            }
+        if chosen_list.is_empty() {
             return;
-        };
-        let matched_groups = match selected {
-            Some((k, idxs)) if k == kind => idxs,
-            _ => {
-                if is_new_line && keep_page {
-                    self.promote_active_to_page_layer();
-                } else {
-                    self.retire_active_to_dying();
-                }
-                return;
-            }
-        };
-        if is_new_line {
-            if keep_page {
-                self.promote_active_to_page_layer();
-                self.resolve_lane_conflicts(kind);
-            } else {
-                self.retire_active_to_dying();
-            }
         }
-
-        let rush_groups: Vec<usize> = if kind == EffectKind::Wave {
-            matched_groups
-                .iter()
-                .copied()
-                .filter(|&gi| matches!(normalize_word(groups[gi].text).as_str(), "rush" | "rushes" | "rushing" | "rushed"))
-                .collect()
-        } else {
-            Vec::new()
-        };
 
         let line_synced = groups.iter().all(|g| g.line_synced);
         let mut word_to_group = vec![None; total_words];
@@ -1850,16 +1896,9 @@ impl State {
             group_chars.push(g.text.chars().count().max(1));
         }
 
-        // Compute split gap scaled to the active bar height for the 18 centerpiece effects.
         let planned_bar_h = self.last_bar_rect.map_or(38.0, |r| r.height());
         let group_widths: Vec<f32> = groups.iter().map(|g| g.width).collect();
         let space_w = estimate_space_width(groups);
-        let gap_plan = if kind.uses_split_gap() {
-            let (desired_gap, min_gap) = split_gap_bounds(planned_bar_h);
-            plan_split_gap(&group_widths, space_w, bar_width, desired_gap, min_gap)
-        } else {
-            SplitGapPlan { split_index: None, gap_width: 0.0, offsets: vec![0.0; groups.len()], gap_center_x: 0.0 }
-        };
 
         // If we just landed here via seek, suppress retroactive bursts & anticipation for skipped words.
         let mut skipped_groups = Vec::new();
@@ -1874,41 +1913,87 @@ impl State {
             self.gate.enter_line(line_idx);
         }
 
-        self.scrim_hue = kind.scrim_hue();
-        self.scrim_kind = Some(kind);
-        self.motif_ignite = 0.0;
+        // For line-synced tracks where all keywords ignite simultaneously, pre-pick the highest-priority
+        // owner for single-owner lanes (`BackdropRight` / full-bar wash).
+        let right_winner = line_synced
+            .then(|| {
+                chosen_list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (k, _))| k.staging() == MotifStaging::BackdropRight)
+                    .max_by_key(|(_, (k, _))| k.priority())
+                    .map(|(i, _)| i)
+            })
+            .flatten();
+        let wash_winner = line_synced
+            .then(|| {
+                chosen_list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (k, _))| is_full_bar_wash(*k))
+                    .max_by_key(|(_, (k, _))| k.priority())
+                    .map(|(i, _)| i)
+            })
+            .flatten();
+
+        if let Some((first_kind, _)) = chosen_list.first() {
+            self.scrim_hue = first_kind.scrim_hue();
+            self.scrim_kind = Some(*first_kind);
+        }
         self.ambient_accum = 0.0;
-        // Snap gap back to 0 when transitioning onto a fresh split line so it eases open cleanly.
         if is_new_line {
             self.gap_eased = 0.0;
         }
-        self.active = Some(ActiveLineFx {
-            line_index: line_idx,
-            kind,
-            line_synced,
-            matched_groups,
-            skipped_groups,
-            rush_groups,
-            word_to_group,
-            group_times,
-            group_chars,
-            group_widths,
-            space_w,
-            bar_width,
-            planned_bar_h,
-            gap_plan,
-            keyword_rects: vec![None; groups.len()],
-            ignited_at: None,
-            row_bounds: None,
-            gap_screen_center: None,
-        });
+        for (ci, (kind, matched_groups)) in chosen_list.into_iter().enumerate() {
+            let rush_groups: Vec<usize> = if kind == EffectKind::Wave {
+                matched_groups
+                    .iter()
+                    .copied()
+                    .filter(|&gi| matches!(normalize_word(groups[gi].text).as_str(), "rush" | "rushes" | "rushing" | "rushed"))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let gap_plan = if kind.uses_split_gap() {
+                let (desired_gap, min_gap) = split_gap_bounds(planned_bar_h);
+                plan_split_gap(&group_widths, space_w, bar_width, desired_gap, min_gap)
+            } else {
+                SplitGapPlan { split_index: None, gap_width: 0.0, offsets: vec![0.0; groups.len()], gap_center_x: 0.0 }
+            };
+            let lane_suppressed = (line_synced && kind.staging() == MotifStaging::BackdropRight && right_winner != Some(ci))
+                || (line_synced && is_full_bar_wash(kind) && wash_winner != Some(ci));
+            self.active.push(ActiveLineFx {
+                line_index: line_idx,
+                kind,
+                line_synced,
+                matched_groups,
+                skipped_groups: skipped_groups.clone(),
+                rush_groups,
+                word_to_group: word_to_group.clone(),
+                group_times: group_times.clone(),
+                group_chars: group_chars.clone(),
+                group_widths: group_widths.clone(),
+                space_w,
+                bar_width,
+                planned_bar_h,
+                gap_plan,
+                keyword_rects: vec![None; groups.len()],
+                ignited_at: None,
+                row_bounds: None,
+                gap_screen_center: None,
+                ignite: 0.0,
+                lane_suppressed,
+                lane_claimed: false,
+            });
+        }
     }
 
     /// Computes the per-word visual override for token index `word_idx` on the active line.
     /// Returns `None` if no effect is active on this line.
     pub fn word_override(&self, word_idx: usize, song_t: f64) -> Option<WordOverride> {
-        let active = self.active.as_ref()?;
-        let gi = active.word_to_group.get(word_idx).copied().flatten()?;
+        let first = self.active.first()?;
+        let gi = first.word_to_group.get(word_idx).copied().flatten()?;
+        let active = self.active.iter().find(|a| a.matched_groups.contains(&gi)).unwrap_or(first);
         let gap_scale = ease_out_cubic(self.gap_eased);
         let gap_dx = active.gap_plan.offsets.get(gi).copied().unwrap_or(0.0) * gap_scale;
 
@@ -2677,7 +2762,7 @@ impl State {
 
     /// Resets per-frame screen geometry before `paint_words` runs.
     pub fn begin_paint(&mut self) {
-        if let Some(active) = &mut self.active {
+        for active in &mut self.active {
             active.keyword_rects.fill(None);
             active.row_bounds = None;
             active.gap_screen_center = None;
@@ -2686,26 +2771,28 @@ impl State {
 
     /// Records a rendered token's screen rect during `paint_words`.
     pub fn record_word_rect(&mut self, word_idx: usize, screen_rect: Rect) {
-        let Some(active) = &mut self.active else { return };
-        let Some(gi) = active.word_to_group.get(word_idx).copied().flatten() else { return };
-        active.row_bounds = Some(match active.row_bounds {
-            None => (screen_rect.left(), screen_rect.right(), screen_rect.bottom(), screen_rect.top(), screen_rect.bottom()),
-            Some((l, r, base, top, bot)) => (l.min(screen_rect.left()), r.max(screen_rect.right()), base.max(screen_rect.bottom()), top.min(screen_rect.top()), bot.max(screen_rect.bottom())),
-        });
-        if active.matched_groups.contains(&gi) {
-            active.keyword_rects[gi] = Some(match active.keyword_rects[gi] {
-                None => screen_rect,
-                Some(prev) => prev.union(screen_rect),
+        for active in &mut self.active {
+            let Some(gi) = active.word_to_group.get(word_idx).copied().flatten() else { continue };
+            active.row_bounds = Some(match active.row_bounds {
+                None => (screen_rect.left(), screen_rect.right(), screen_rect.bottom(), screen_rect.top(), screen_rect.bottom()),
+                Some((l, r, base, top, bot)) => (l.min(screen_rect.left()), r.max(screen_rect.right()), base.max(screen_rect.bottom()), top.min(screen_rect.top()), bot.max(screen_rect.bottom())),
             });
+            if active.matched_groups.contains(&gi) {
+                active.keyword_rects[gi] = Some(match active.keyword_rects[gi] {
+                    None => screen_rect,
+                    Some(prev) => prev.union(screen_rect),
+                });
+            }
         }
     }
 
     /// Records the gap center position in screen space from `paint_words`.
     pub fn record_gap_center(&mut self, content_to_screen: impl Fn(Pos2) -> Pos2, row_center_y: f32) {
-        let Some(active) = &mut self.active else { return };
-        if active.gap_plan.split_index.is_some() {
-            let gx = active.gap_plan.gap_center_x;
-            active.gap_screen_center = Some(content_to_screen(pos2(gx, row_center_y)));
+        for active in &mut self.active {
+            if active.gap_plan.split_index.is_some() {
+                let gx = active.gap_plan.gap_center_x;
+                active.gap_screen_center = Some(content_to_screen(pos2(gx, row_center_y)));
+            }
         }
     }
 
@@ -2758,7 +2845,7 @@ impl State {
     /// wave & wind ribbons, shockwave fills, nebula washes, anticipation blooms, and tether arcs.
     pub fn paint_mid_back(&self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) -> Shape {
         if self.hidden
-            || (self.scrim_alpha <= 0.004 && self.active.is_none() && self.page_layers.is_empty() && self.dying.is_empty())
+            || (self.scrim_alpha <= 0.004 && self.active.is_empty() && self.page_layers.is_empty() && self.dying.is_empty())
         {
             return Shape::Noop;
         }
@@ -2832,9 +2919,10 @@ impl State {
 
         let active_sweep_ignite = self
             .active
-            .as_ref()
-            .filter(|fx| is_full_bar_wash(fx.kind))
-            .map_or(0.0, |_| ease_out_cubic(self.motif_ignite));
+            .iter()
+            .filter(|fx| !fx.lane_suppressed && is_full_bar_wash(fx.kind))
+            .map(|fx| ease_out_cubic(fx.ignite))
+            .fold(0.0_f32, f32::max);
 
         for dying in &self.dying {
             let mut d_ignite = ease_out_cubic(dying.alpha);
@@ -2853,8 +2941,8 @@ impl State {
             }
         }
 
-        if let Some(active) = &self.active {
-            let ignite = ease_out_cubic(self.motif_ignite);
+        for active in &self.active {
+            let ignite = ease_out_cubic(active.ignite);
             let phase = self.phase;
             let reduced = self.reduced_motion;
 
@@ -2929,7 +3017,7 @@ impl State {
 
                 // Re-staged former split-gap motifs placed strictly behind glyphs (zero text split).
                 match active.kind.staging() {
-                    MotifStaging::BackdropRight => {
+                    MotifStaging::BackdropRight if !active.lane_suppressed => {
                         let rc = pos2(bar.right() - bar.height() * 0.14, bar.center().y);
                         let r_big = (bar.height() * 0.54).clamp(36.0, 62.0);
                         let alpha = ignite * (0.28 + 0.14 * a);
@@ -3116,7 +3204,7 @@ impl State {
                             }
                         }
                     }
-                    MotifStaging::FullBarSweep => {
+                    MotifStaging::FullBarSweep if !active.lane_suppressed => {
                         let sweep_c = bar.center();
                         match active.kind {
                             EffectKind::Galaxy => {
@@ -3151,7 +3239,7 @@ impl State {
                             _ => {}
                         }
                     }
-                    MotifStaging::Standard => {}
+                    MotifStaging::Standard | MotifStaging::BackdropRight | MotifStaging::FullBarSweep => {}
                 }
 
                 // Per-keyword behind-glyph environmental anchors & shockwave fills.
@@ -3297,13 +3385,12 @@ impl State {
             return;
         }
         // Re-plan active split gap cleanly if bar height changed (initial frame or window resize/fullscreen).
-        if let Some(active) = &mut self.active
-            && active.kind.uses_split_gap()
-            && (bar.height() - active.planned_bar_h).abs() > 1.5
-        {
-            active.planned_bar_h = bar.height();
-            let (desired_gap, min_gap) = split_gap_bounds(bar.height());
-            active.gap_plan = plan_split_gap(&active.group_widths, active.space_w, active.bar_width, desired_gap, min_gap);
+        for active in &mut self.active {
+            if active.kind.uses_split_gap() && (bar.height() - active.planned_bar_h).abs() > 1.5 {
+                active.planned_bar_h = bar.height();
+                let (desired_gap, min_gap) = split_gap_bounds(bar.height());
+                active.gap_plan = plan_split_gap(&active.group_widths, active.space_w, active.bar_width, desired_gap, min_gap);
+            }
         }
         let clipped = painter.with_clip_rect(fx_clip.intersect(painter.clip_rect()));
 
@@ -3316,23 +3403,24 @@ impl State {
         }
 
         // Gentle ambient particle top-up while effects are active or retained on the page.
-        let concurrent = usize::from(self.active.is_some()) + self.page_layers.len();
+        let concurrent = self.active.len() + self.page_layers.len();
         let ambient_interval = 0.16 * (1.0 + 0.45 * concurrent.saturating_sub(1) as f32);
         if self.playing && !self.reduced_motion && concurrent > 0 && self.ambient_accum >= ambient_interval {
             self.ambient_accum -= ambient_interval;
             let pick = self.ambient_rr % concurrent;
             self.ambient_rr = self.ambient_rr.wrapping_add(1);
-            let layer_idx = match (self.active.is_some(), pick) {
-                (true, 0) => None,
-                (true, k) => Some(k - 1),
-                (false, k) => Some(k),
+            let active_n = self.active.len();
+            let layer_idx = if pick < active_n {
+                (true, pick)
+            } else {
+                (false, pick - active_n)
             };
             self.spawn_ambient_for(layer_idx, bar, fx_clip);
         }
 
         // Paint effect-specific foreground motifs & lines.
-        if let Some(active) = &self.active {
-            let ignite = ease_out_cubic(self.motif_ignite);
+        for active in &self.active {
+            let ignite = ease_out_cubic(active.ignite);
             let phase = self.phase;
             let reduced = self.reduced_motion;
             match active.kind {
@@ -3502,8 +3590,8 @@ impl State {
         if self.playing && !self.reduced_motion {
             let base_y = self
                 .active
-                .as_ref()
-                .and_then(|a| a.row_bounds)
+                .iter()
+                .find_map(|a| a.row_bounds)
                 .map_or(bar.bottom() - 4.0, |(_, _, b, _, _)| b + 1.5)
                 .min(fx_clip.bottom() - 4.0);
             let top_pop_y = fx_clip.top() + 8.5;
@@ -3689,7 +3777,7 @@ impl State {
     }
 
     fn spawn_burst(&mut self, gi: usize, bar: Rect) {
-        let Some(active) = &self.active else { return };
+        let Some(active) = self.active.iter().find(|a| a.matched_groups.contains(&gi)) else { return };
         let kind = active.kind;
         let kw_rect = active.keyword_rects.get(gi).copied().flatten().unwrap_or_else(|| Rect::from_center_size(bar.center(), vec2(48.0, 18.0)));
         let gap_c = active.gap_screen_center.unwrap_or_else(|| kw_rect.center());
@@ -4822,10 +4910,11 @@ impl State {
         }
     }
 
-    fn spawn_ambient_for(&mut self, layer_idx: Option<usize>, bar: Rect, fx_clip: Rect) {
-        let Some(active) = (match layer_idx {
-            None => self.active.as_ref(),
-            Some(i) => self.page_layers.get(i).map(|l| &l.fx),
+    fn spawn_ambient_for(&mut self, layer_idx: (bool, usize), bar: Rect, fx_clip: Rect) {
+        let Some(active) = (if layer_idx.0 {
+            self.active.get(layer_idx.1)
+        } else {
+            self.page_layers.get(layer_idx.1).map(|l| &l.fx)
         }) else {
             return;
         };
@@ -7742,7 +7831,7 @@ mod tests {
         st.on_track_change();
         assert!(st.particles.is_empty());
         assert_eq!(st.gap_eased, 0.0);
-        assert!(st.active.is_none());
+        assert!(st.active.is_empty());
     }
 
     #[test]
@@ -7921,12 +8010,12 @@ mod tests {
 
         // Line 1 at t=11.0 is suppressed by Normal cooldown (0 lines, 1.0 s).
         st.tick(2.0, 11.0, true, false, Some("en"), Some((1, 0, 1, &line1, 300.0)), false);
-        assert!(st.active.is_none());
+        assert!(st.active.is_empty());
 
         // Manually seeking back onto missed line 1 at t=11.0 must NOT wipe cooldown and make it appear.
         st.on_seek(11.0);
         st.tick(2.1, 11.0, true, false, Some("en"), Some((1, 0, 1, &line1, 300.0)), false);
-        assert!(st.active.is_none(), "seeking back onto a suppressed line must not bypass cooldown");
+        assert!(st.active.is_empty(), "seeking back onto a suppressed line must not bypass cooldown");
 
         // 0.5 s frame hitch without seek on an eligible line (line 2 at t=15.0) fires cleanly without skipping.
         let line2 = [
@@ -7958,8 +8047,8 @@ mod tests {
         let plain_line = [RowGroup { text: "hello", first_word: 0, end_word: 1, start: 2.0, dur: 1.0, line_synced: false, left: 0.0, width: 36.0 }];
 
         st.tick(1.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &time_line, 300.0)), false);
-        assert!(st.active.is_some());
-        // Advance wall clock so motif_ignite rises above 0.01.
+        assert!(!st.active.is_empty());
+        // Advance wall clock so motif ignite rises above 0.01.
         for k in 1..=6 {
             st.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &time_line, 300.0)), false);
         }
@@ -7967,7 +8056,7 @@ mod tests {
 
         // Advance to plain line (single-line mode): active moves to dying instead of hard-chopping.
         st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &plain_line, 300.0)), false);
-        assert!(st.active.is_none());
+        assert!(st.active.is_empty());
         assert!(!st.dying.is_empty(), "outgoing FX must decay smoothly via dying list");
         assert!(st.backdrop_right_occupancy() > 0.2, "chevron stays faded during dying decay");
         assert!(st.is_animating());
@@ -7994,7 +8083,7 @@ mod tests {
         // Track change clears active immediately.
         st.tick(3.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &time_line, 300.0)), false);
         st.on_track_change();
-        assert!(st.active.is_none() && st.dying.is_empty());
+        assert!(st.active.is_empty() && st.dying.is_empty());
     }
 
     #[test]
@@ -8010,13 +8099,13 @@ mod tests {
         for k in 1..=6 {
             st.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &sun_line, 300.0)), false);
         }
-        assert!(st.active.is_some());
+        assert!(!st.active.is_empty());
         assert!(st.page_layers.is_empty());
 
         // Slot 1 (plain line): Sun stays alive in page_layers and dims toward 0.60.
         st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
         st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &plain_line, 300.0)), false);
-        assert!(st.active.is_none());
+        assert!(st.active.is_empty());
         assert_eq!(st.page_layers.len(), 1);
         assert_eq!(st.page_layers[0].fx.kind, EffectKind::Sun);
         assert!((st.page_layers[0].target_alpha - PAGE_OLDER_SLOT_ALPHA).abs() < 1e-4);
@@ -8056,12 +8145,12 @@ mod tests {
         }
         st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
         st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &heart, 300.0)), false);
-        assert_eq!(st.active.as_ref().map(|a| a.kind), Some(EffectKind::Heart));
+        assert_eq!(st.active.first().map(|a| a.kind), Some(EffectKind::Heart));
         assert_eq!(st.page_layers.len(), 1, "WordAnchored FX must coexist");
         assert_eq!(st.page_layers[0].fx.kind, EffectKind::Sun);
         assert!(st.dying.is_empty());
 
-        // 2. BackdropRight cross-fade: Time -> Moon replaces right-side owner smoothly.
+        // 2. BackdropRight cross-fade: Time -> Moon replaces right-side owner smoothly once Moon ignites.
         st.on_track_change();
         let time = [RowGroup { text: "time", first_word: 0, end_word: 1, start: 1.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
         let moon = [RowGroup { text: "moon", first_word: 0, end_word: 1, start: 2.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
@@ -8072,7 +8161,7 @@ mod tests {
         }
         st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
         st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &moon, 300.0)), false);
-        assert_eq!(st.active.as_ref().map(|a| a.kind), Some(EffectKind::Moon));
+        assert_eq!(st.active.first().map(|a| a.kind), Some(EffectKind::Moon));
         assert!(st.page_layers.is_empty(), "older BackdropRight must move out of page_layers");
         assert_eq!(st.dying.len(), 1);
         assert_eq!(st.dying[0].fx.kind, EffectKind::Time);
@@ -8088,11 +8177,138 @@ mod tests {
         }
         st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
         st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &world, 300.0)), false);
-        assert_eq!(st.active.as_ref().map(|a| a.kind), Some(EffectKind::World));
+        assert_eq!(st.active.first().map(|a| a.kind), Some(EffectKind::World));
         assert!(st.page_layers.is_empty(), "older FullBarSweep must cross-fade via dying");
         assert_eq!(st.dying.len(), 1);
         assert_eq!(st.dying[0].fx.kind, EffectKind::Galaxy);
         assert!(st.target_scrim_alpha() <= 1.0);
+    }
+
+    #[test]
+    fn multi_trigger_same_line_and_repeated_lights_sequence() {
+        let mk_g = |text: &'static str, i: usize, start: f64| RowGroup {
+            text,
+            first_word: i,
+            end_word: i + 1,
+            start,
+            dur: 0.4,
+            line_synced: false,
+            left: i as f32 * 40.0,
+            width: 36.0,
+        };
+
+        // 1. "Turn up the lights in here, baby" triggers BOTH City ("lights") and Heart ("baby").
+        let line = [
+            mk_g("Turn", 0, 1.0),
+            mk_g("up", 1, 1.2),
+            mk_g("the", 2, 1.4),
+            mk_g("lights", 3, 1.6),
+            mk_g("in", 4, 1.8),
+            mk_g("here,", 5, 2.0),
+            mk_g("baby", 6, 2.2),
+        ];
+        let mut st = State::default();
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 2.3, true, false, Some("en"), Some((0, 0, 7, &line, 400.0)), false);
+        assert_eq!(st.active.len(), 2);
+        let kinds: Vec<EffectKind> = st.active.iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, vec![EffectKind::City, EffectKind::Heart]);
+        assert_eq!(st.pending_bursts, vec![3, 6]);
+        assert!(st.word_override(3, 2.3).is_some(), "lights must keep its override");
+        assert!(st.word_override(6, 2.3).is_some(), "baby must keep its override");
+
+        // 2. Repeated "lights" sequence under DEFAULT Normal cooldown:
+        //    "Lights, lights" (slot 0) -> "All of the lights" (slot 1) -> "Turn up the lights in here, baby" (slot 2)
+        let mut st2 = State::default();
+        assert_eq!(st2.cooldown.min_lines, 1); // Normal default
+        let l0 = [mk_g("Lights,", 0, 1.0), mk_g("lights", 1, 1.4)];
+        let l1 = [mk_g("All", 0, 2.0), mk_g("of", 1, 2.2), mk_g("the", 2, 2.4), mk_g("lights", 3, 2.6)];
+        let l2 = [
+            mk_g("Turn", 0, 3.2),
+            mk_g("up", 1, 3.4),
+            mk_g("the", 2, 3.6),
+            mk_g("lights", 3, 3.8),
+            mk_g("in", 4, 4.0),
+            mk_g("here,", 5, 4.2),
+            mk_g("baby", 6, 4.4),
+        ];
+        st2.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st2.tick(1.0, 1.0, true, false, Some("en"), Some((0, 0, 2, &l0, 400.0)), false);
+        for k in 1..=6 {
+            st2.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.08, true, false, Some("en"), Some((0, 0, 2, &l0, 400.0)), false);
+        }
+        assert_eq!(st2.pending_bursts, vec![0, 1], "both 'lights' on line 0 must fire");
+        st2.pending_bursts.clear();
+
+        st2.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
+        st2.tick(1.30, 2.7, true, false, Some("en"), Some((1, 0, 4, &l1, 400.0)), false);
+        for k in 1..=3 {
+            st2.tick(1.30 + k as f64 * 0.04, 2.7, true, false, Some("en"), Some((1, 0, 4, &l1, 400.0)), false);
+        }
+        assert_eq!(st2.pending_bursts, vec![3], "3rd 'lights' on line 1 must fire via same-page echo");
+        st2.pending_bursts.clear();
+
+        st2.set_page_context(Some(PageContext { active_slot: Some(2), page_cleared: false }));
+        st2.tick(1.50, 4.5, true, false, Some("en"), Some((2, 0, 7, &l2, 400.0)), false);
+        assert_eq!(st2.pending_bursts, vec![3, 6], "4th 'lights' AND 'baby' on line 2 must both fire");
+        assert_eq!(st2.active.len(), 2);
+
+        // Page clear retires all accumulated page FX together.
+        st2.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: true }));
+        st2.tick(1.70, 5.0, true, false, Some("en"), None, false);
+        assert!(st2.active.is_empty() && st2.page_layers.is_empty());
+        assert!(!st2.dying.is_empty());
+    }
+
+    #[test]
+    fn same_line_lane_conflicts_hand_off_chronologically_and_keep_word_glow() {
+        let mk_g = |text: &'static str, i: usize, start: f64| RowGroup {
+            text,
+            first_word: i,
+            end_word: i + 1,
+            start,
+            dur: 0.4,
+            line_synced: false,
+            left: i as f32 * 40.0,
+            width: 36.0,
+        };
+
+        // 1. BackdropRight: "time" then "moon" on the same line.
+        let mut st = State::default();
+        let line = [mk_g("time", 0, 1.0), mk_g("and", 1, 1.5), mk_g("moon", 2, 2.0)];
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.1, true, false, Some("en"), Some((0, 0, 3, &line, 300.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.1, true, false, Some("en"), Some((0, 0, 3, &line, 300.0)), false);
+        }
+        assert!(!st.active[0].lane_suppressed && st.active[0].lane_claimed);
+        assert!(!st.active[1].lane_claimed);
+
+        // Reach "moon": "time" hands off to "moon" via dying while keeping its word override.
+        st.tick(1.30, 2.1, true, false, Some("en"), Some((0, 0, 3, &line, 300.0)), false);
+        assert!(st.active[0].lane_suppressed, "earlier BackdropRight must yield when later word ignites");
+        assert!(!st.active[1].lane_suppressed && st.active[1].lane_claimed);
+        assert!(st.dying.iter().any(|d| d.fx.kind == EffectKind::Time));
+        assert!(st.word_override(0, 2.1).is_some(), "yielded word must keep its word-level glow/tint");
+        assert!(st.word_override(2, 2.1).is_some());
+
+        // 2. FullBarSweep: "galaxy" then "world" on the same line.
+        st.on_track_change();
+        let sweep = [mk_g("galaxy", 0, 1.0), mk_g("world", 1, 2.0)];
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.1, true, false, Some("en"), Some((0, 0, 2, &sweep, 300.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.1, true, false, Some("en"), Some((0, 0, 2, &sweep, 300.0)), false);
+        }
+        st.tick(1.30, 2.1, true, false, Some("en"), Some((0, 0, 2, &sweep, 300.0)), false);
+        assert!(st.active[0].lane_suppressed);
+        assert!(!st.active[1].lane_suppressed);
+        assert!(st.dying.iter().any(|d| d.fx.kind == EffectKind::Galaxy));
+        assert!(st.target_scrim_alpha() <= 1.0);
+
+        // 3. MAX_EFFECTS_PER_LINE cap = 3 distinct kinds.
+        let four = ["sun", "love", "moon", "galaxy"];
+        assert_eq!(select_line_effects(&four, MAX_EFFECTS_PER_LINE).len(), MAX_EFFECTS_PER_LINE);
     }
 
     #[test]
