@@ -2737,7 +2737,17 @@ pub(super) fn stage_lyric_kind(app: &App, track_id: &str) -> StageLyricKind {
 /// instrumental dots, and vertical line scrolling as the full lyrics panel.
 /// Returns `true` if clicked (to open full lyrics).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_x: f32, bar: Rect, stage_w: f32, now: f64, font_px: f32) -> bool {
+pub(super) fn stage_karaoke_bar(
+    app: &mut App,
+    ui: &mut Ui,
+    track_id: &str,
+    col_x: f32,
+    bar: Rect,
+    stage_w: f32,
+    now: f64,
+    font_px: f32,
+    allow_effects: bool,
+) -> bool {
     let resp = named(
         ui.interact(bar, ui.scope_id().with(("stage-lyric-bar", track_id)), Sense::click()),
         crate::tr!("settings-lyrics"),
@@ -2751,13 +2761,89 @@ pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_
 
     let text_max = (stage_w - 24.0).max(80.0);
     let mut clicked = resp.clicked();
+    #[cfg(debug_assertions)]
+    if allow_effects && let Some((preview_lyrics, preview_t)) = app.lyric_fx_preview.frame(now) {
+        let scrim_slot = ui.painter().add(egui::Shape::Noop);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            "stage-fx-preview".hash(&mut hasher);
+            app.theme_id.hash(&mut hasher);
+            app.lyric_prefs.look.hash(&mut hasher);
+            font_px.to_bits().hash(&mut hasher);
+            hasher.finish()
+        };
+        let krect = Rect::from_center_size(pos2(col_x + text_max / 2.0, bar.center().y), vec2(text_max, 92.0));
+        let clip_band = Rect::from_min_max(pos2(col_x - 2.0, bar.top() - 8.0), pos2(col_x + text_max + 2.0, bar.bottom() + 4.0));
+        let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(krect));
+        line_ui.set_clip_rect(clip_band.intersect(ui.clip_rect()));
+        let style = app.lyric_prefs.style(app.look());
+        let frame = karaoke::Frame {
+            lyrics: preview_lyrics,
+            key,
+            roman: Vec::new(),
+            roman_only: false,
+            trans: Vec::new(),
+            t: preview_t,
+            playing: true,
+            now,
+            rect: krect,
+            style,
+            accent: app.accent_color(),
+            centered: false,
+            own: karaoke::Own {
+                scale: 1.0,
+                weight: app.lyric_prefs.weight,
+                deco_scale: 0.9,
+                size: Some(font_px),
+                anchor: Some(0.5),
+                padding: Some(0.0),
+                ink: None,
+                follow: true,
+                active_row: true,
+                single_line: true,
+            },
+            fullscreen: false,
+            glass_chip: None,
+            quick_scroll: app.quick_lyric_scroll,
+            soft: false,
+            copy_menu: false,
+        };
+        let mut view = std::mem::take(&mut app.stage_lyric_view);
+        view.set_effects(true);
+        view.set_fx_bypass_cooldown(true);
+        let out = view.show(&mut line_ui, frame);
+        ui.painter().set(scrim_slot, view.fx_scrim_shape(ui.painter(), bar));
+        let bottom_margin = if app.fullscreen { 6.0 } else { 10.0 };
+        let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - 10.0), pos2(bar.right() + 6.0, bar.bottom() + bottom_margin));
+        view.paint_fx_foreground(ui.painter(), bar, fx_clip);
+        app.stage_lyric_view = view;
+        app.stage_lyric_extra = out.bg_extra;
+        if out.seek.is_some() {
+            clicked = true;
+        }
+        if !app.window_hidden {
+            super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
+        }
+        widgets::icon_at(
+            ui,
+            pos2(col_x + stage_w - 8.0, bar.center().y),
+            icon::CHEVRON_RIGHT,
+            16.0,
+            theme::with_alpha(Color32::WHITE, 0.55 + 0.35 * h),
+        );
+        return clicked;
+    }
+
     let Some((id, set)) = app.lyrics.take() else {
+        app.stage_lyric_view.set_effects(false);
         return clicked;
     };
     if id == track_id {
         let hide_break_only = app.lyric_prefs.style(app.look()).hide_instrumental_only;
         if let Some(lyrics) = app.lyric_prefs.choose(&id, &set).and_then(|p| set.get(p)).filter(|l| !hide_break_only || !l.lines.iter().all(|x| x.instrumental)) {
             if lyrics.sync == Sync::None {
+                app.stage_lyric_view.set_effects(false);
                 app.stage_lyric_extra = 0.0;
                 text_at(
                     ui,
@@ -2768,6 +2854,7 @@ pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_
                     text_max,
                 );
             } else {
+                let scrim_slot = allow_effects.then(|| ui.painter().add(egui::Shape::Noop));
                 let playing = app.playing();
                 let raw = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
                 let pos = app.lyric_clock.tick(raw, playing, now, app.audio.status.speed() as f64);
@@ -2789,7 +2876,8 @@ pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_
                 // Give `karaoke::View` a comfortable viewport around the bar and clip strictly
                 // to the single-line band so only the active row shows with full wipe & glow.
                 let krect = Rect::from_center_size(pos2(col_x + text_max / 2.0, bar.center().y), vec2(text_max, 92.0));
-                let clip_band = Rect::from_min_max(pos2(col_x - 2.0, bar.top() - 2.0), pos2(col_x + text_max + 2.0, bar.bottom() + 2.0));
+                let (top_pad, bot_pad) = if allow_effects { (8.0, 4.0) } else { (2.0, 2.0) };
+                let clip_band = Rect::from_min_max(pos2(col_x - 2.0, bar.top() - top_pad), pos2(col_x + text_max + 2.0, bar.bottom() + bot_pad));
                 let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(krect));
                 line_ui.set_clip_rect(clip_band.intersect(ui.clip_rect()));
                 let style = app.lyric_prefs.style(app.look());
@@ -2825,7 +2913,18 @@ pub(super) fn stage_karaoke_bar(app: &mut App, ui: &mut Ui, track_id: &str, col_
                     copy_menu: false,
                 };
                 let mut view = std::mem::take(&mut app.stage_lyric_view);
+                view.set_effects(allow_effects);
+                #[cfg(debug_assertions)]
+                view.set_fx_bypass_cooldown(false);
                 let out = view.show(&mut line_ui, frame);
+                if let Some(slot) = scrim_slot {
+                    ui.painter().set(slot, view.fx_scrim_shape(ui.painter(), bar));
+                }
+                if allow_effects {
+                    let bottom_margin = if app.fullscreen { 6.0 } else { 10.0 };
+                    let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - 10.0), pos2(bar.right() + 6.0, bar.bottom() + bottom_margin));
+                    view.paint_fx_foreground(ui.painter(), bar, fx_clip);
+                }
                 app.stage_lyric_view = view;
                 app.stage_lyric_extra = out.bg_extra;
                 if out.seek.is_some() {
@@ -2909,7 +3008,14 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
         let stage_cx = if split_wide { placed_stage.center().x } else { content.center().x };
         let col_x = (stage_cx - stage_w / 2.0).max(content.left());
 
-        let has_lyric_bar = !matches!(stage_lyric_kind(app, &track.id), StageLyricKind::None);
+        #[cfg(debug_assertions)]
+        app.lyric_fx_preview.update(sui.ctx(), now);
+        #[cfg(debug_assertions)]
+        let preview_on = app.lyric_fx_preview.active;
+        #[cfg(not(debug_assertions))]
+        let preview_on = false;
+
+        let has_lyric_bar = preview_on || !matches!(stage_lyric_kind(app, &track.id), StageLyricKind::None);
         if !has_lyric_bar {
             app.stage_lyric_extra = 0.0;
         }
@@ -3045,7 +3151,8 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             let bar = Rect::from_min_size(pos2(col_x - 8.0, y), vec2(stage_w + 16.0, 38.0 + extra_h));
             let mut lui = sui.new_child(egui::UiBuilder::new().max_rect(bar));
             lui.multiply_opacity(lyric_vis);
-            if stage_karaoke_bar(app, &mut lui, &track.id, col_x, bar, stage_w, now, 16.0) {
+            let allow_fx = (app.lyric_effects || preview_on) && !app.window_hidden;
+            if stage_karaoke_bar(app, &mut lui, &track.id, col_x, bar, stage_w, now, 16.0, allow_fx) {
                 app.np_tab = NpTab::Lyrics;
             }
         }

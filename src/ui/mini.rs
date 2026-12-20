@@ -3236,7 +3236,7 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
         // Animated single-line karaoke lyrics bar (expands smoothly for background vocals below).
         if has_lyric_bar && let Some(t) = &track {
             let bar = Rect::from_min_size(pos2(col_x - 6.0, y), vec2(inner_w + 12.0, 30.0 + extra_h));
-            if super::nowplaying::stage_karaoke_bar(app, &mut sui, &t.id, col_x, bar, inner_w, now, 13.5) {
+            if super::nowplaying::stage_karaoke_bar(app, &mut sui, &t.id, col_x, bar, inner_w, now, 13.5, false) {
                 app.mini.stage_lyrics = true;
             }
             y += lyric_h;

@@ -37,7 +37,7 @@ pub const KEYS: &[&str] = &[
     "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "studio_ui", "reactive_bg", "visualizer", "dim_bright",
     "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "artist_column", "time_left", "sidebar_collapsed", "np_art",
     // Lyrics
-    "show_roman", "roman_only", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_providers", "lyric_lang", "lyric_skip_languages", "lyric_offset",
+    "show_roman", "roman_only", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_effects", "lyric_providers", "lyric_lang", "lyric_skip_languages", "lyric_offset",
     "lyric_trim_word", "lyric_trim_line", "lyric_scale", "lyric_weight", "lyric_deco_scale", "lyric_look", "lyric_font",
     // Window, mini player, tray
     "close_to_tray", "tray_click_plays", "song_notifications", "media_controls", "auto_mini_on_focus_loss", "mini_pinned",
@@ -336,6 +336,15 @@ mod tests {
         let app = include_str!("mod.rs");
         assert!(app.contains("storage.set_string(\"audio_cache\", b(self.audio_cache))"));
         assert!(app.contains("storage.set_string(\"audio_cache_gb\", self.audio_cache_gb.to_string())"));
+    }
+
+    #[test]
+    fn lyric_effects_setting_saves_and_defaults_off_when_missing() {
+        assert!(KEYS.contains(&"lyric_effects"));
+        assert!(fits("lyric_effects", "0") && fits("lyric_effects", "1") && !fits("lyric_effects", "yes"));
+        let old = r#"{"app":"ytm-rs settings","version":1,"settings":{"theme":"midnight"}}"#;
+        let parsed = parse(old).unwrap();
+        assert!(!parsed.contains_key("lyric_effects"));
     }
 
     #[test]

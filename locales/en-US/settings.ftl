@@ -315,6 +315,8 @@ settings-quick-line-changes = Quick line changes
 settings-quick-line-changes-desc = The next line snaps into place quickly, the Better Lyrics way. Off, each theme moves its lines at its own pace.
 settings-lyrics-full-frame-rate = Lyrics at the screen's refresh rate
 settings-lyrics-full-frame-rate-desc = Synced lyrics animate as fast as your screen refreshes, such as 144 fps on a 144 Hz monitor, instead of 60. Smoother on fast screens, for more CPU and graphics work.
+settings-lyric-effects = Reactive lyric effects
+settings-lyric-effects-desc = Highlight selected keywords in the stage lyrics bar with subtle color tints, glows, and particle accents on synced lyrics.
 
 ## Lyrics timing
 

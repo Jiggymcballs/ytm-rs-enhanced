@@ -1412,6 +1412,9 @@ pub struct View {
     word_scratch: Vec<WordScratch>,
     active_scratch: Vec<usize>,
     sung_scratch: Vec<usize>,
+    /// Opt-in reactive keyword effects (only enabled by `stage_karaoke_bar`).
+    effects: bool,
+    fx: super::lyric_fx::State,
 }
 
 /// Everything `Cfg::new` reads besides the listener's font, which is kept beside it.
@@ -1541,7 +1544,38 @@ pub fn copy_menu(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> Option<Co
 
 impl View {
     pub fn reset(&mut self) {
-        *self = Self { glow: std::mem::take(&mut self.glow), ..Default::default() };
+        let effects = self.effects;
+        *self = Self { glow: std::mem::take(&mut self.glow), effects, ..Default::default() };
+    }
+
+    /// Enables or disables opt-in reactive keyword effects for this view.
+    pub fn set_effects(&mut self, enabled: bool) {
+        if self.effects && !enabled {
+            self.fx.on_track_change();
+        }
+        self.effects = enabled;
+    }
+
+    /// Returns whether reactive keyword effects are enabled on this view (default `false`).
+    pub fn effects_enabled(&self) -> bool {
+        self.effects
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_fx_bypass_cooldown(&mut self, bypass: bool) {
+        self.fx.set_bypass_cooldown(bypass);
+    }
+
+    /// Returns the readability scrim shape for `bar` when reactive effects are active.
+    pub fn fx_scrim_shape(&self, painter: &egui::Painter, bar: Rect) -> Shape {
+        if self.effects_enabled() { self.fx.paint_scrim(painter, bar) } else { Shape::Noop }
+    }
+
+    /// Paints reactive foreground motifs, wave lines, and particles clipped to `fx_clip`.
+    pub fn paint_fx_foreground(&mut self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) {
+        if self.effects_enabled() {
+            self.fx.paint_foreground(painter, bar, fx_clip);
+        }
     }
 
     /// Called every frame: once the view isn't drawn (another tab or page), its glows,
@@ -1648,6 +1682,9 @@ impl View {
         self.last_playing = f.playing;
         self.last_t = t;
         self.last_wall = f.now;
+        if self.effects && jumped {
+            self.fx.on_seek(t);
+        }
 
         // ---- selection and exits (tickView's per-line loop)
         let early = if f.playing { 2.0 } else { 0.0 };
@@ -1727,6 +1764,68 @@ impl View {
         } else {
             None
         };
+        if self.effects && cfg.single_line {
+            struct RowMeta {
+                first_word: usize,
+                end_word: usize,
+                start: f64,
+                dur: f64,
+                line_synced: bool,
+                left: f32,
+                width: f32,
+            }
+            let bar_w = rect.width() - cfg.pad.0 - cfg.pad.1 - cfg.size * 0.5;
+            let mut row_texts: Vec<String> = Vec::new();
+            let mut row_meta: Vec<RowMeta> = Vec::new();
+            let active_info = solo_active.map(|i| {
+                let b = &layout.blocks[i];
+                let row_y = solo_sel.map_or(0.0, |s| s.main.0);
+                let row_key = (row_y * 2.0).round() as i32;
+                if !b.instrumental {
+                    for gr in &b.groups {
+                        let slice = &b.words[gr.words.clone()];
+                        if slice.is_empty() || slice[0].bg || (slice[0].pos.y - row_y).abs() > 0.5 {
+                            continue;
+                        }
+                        let text: String = slice.iter().map(|w| w.text.as_str()).collect();
+                        let left = slice.iter().map(|w| w.pos.x).fold(f32::INFINITY, f32::min);
+                        let right = slice.iter().map(|w| w.pos.x + w.w).fold(f32::NEG_INFINITY, f32::max);
+                        let start = slice[0].start;
+                        let end = slice.iter().map(|w| w.start + w.dur.max(0.0)).fold(start, f64::max);
+                        let line_synced = slice.iter().all(|w| w.line_synced);
+                        row_texts.push(text);
+                        row_meta.push(RowMeta {
+                            first_word: gr.words.start,
+                            end_word: gr.words.end,
+                            start,
+                            dur: (end - start).max(0.0),
+                            line_synced,
+                            left,
+                            width: (right - left).max(0.0),
+                        });
+                    }
+                }
+                (i, row_key, b.words.len(), b.instrumental)
+            });
+            let row_groups: Vec<super::lyric_fx::RowGroup<'_>> = row_meta
+                .iter()
+                .zip(row_texts.iter())
+                .map(|(m, text)| super::lyric_fx::RowGroup {
+                    text: text.as_str(),
+                    first_word: m.first_word,
+                    end_word: m.end_word,
+                    start: m.start,
+                    dur: m.dur,
+                    line_synced: m.line_synced,
+                    left: m.left,
+                    width: m.width,
+                })
+                .collect();
+            let active_arg = active_info.map(|(i, row_key, total_w, _)| (i, row_key, total_w, row_groups.as_slice(), bar_w));
+            let is_inst = active_info.is_some_and(|(_, _, _, inst)| inst);
+            self.fx.tick(f.now, t, f.playing, theme::anim_off(), f.lyrics.language.as_deref(), active_arg, is_inst);
+            animating |= self.fx.is_animating();
+        }
         let bg_gap = (cfg.size * 0.16).max(2.0);
         let bg_pop = if cfg.single_line {
             let p = theme::anim_bool_song(&ctx, ("solo-bg-pop", f.key), solo_sel.is_some_and(|s| s.bg.is_some()), 0.18);
@@ -2367,7 +2466,16 @@ impl View {
                     } else {
                         None
                     };
-                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, 0), solo_paint);
+                    let fx_arg = if self.effects && cfg.single_line {
+                        self.fx.begin_paint();
+                        if let Some(sel) = solo_sel {
+                            self.fx.record_gap_center(|p| xf.point(p), sel.main.0 + sel.main.1 * 0.5);
+                        }
+                        Some(&mut self.fx)
+                    } else {
+                        None
+                    };
+                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, 0), solo_paint, fx_arg);
                     if !cfg.single_line {
                         for (k, d) in b.decos.iter().enumerate() {
                             let born = *self.deco_born.entry(d.id).or_insert(f.now);
@@ -2392,7 +2500,7 @@ impl View {
                             }
                             match &d.body {
                                 DecoBody::Timed { words, groups } => {
-                                    paint_words(&painter, &ctx, &cfg, words, groups, &dxf, &lit, dim, a, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, k as u32 + 1), None);
+                                    paint_words(&painter, &ctx, &cfg, words, groups, &dxf, &lit, dim, a, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, k as u32 + 1), None, None);
                                 }
                                 DecoBody::Text(text, font) => {
                                     let g = ctx.fonts_mut(|fv| deco_galley(fv, text.clone(), font.clone(), d.wrap, b.align));
@@ -2520,7 +2628,8 @@ impl View {
             }
         } else {
             let glow = std::mem::take(&mut self.glow);
-            *self = Self { glow, ..Default::default() };
+            let effects = self.effects;
+            *self = Self { glow, effects, ..Default::default() };
             self.states = vec![LineState::default(); blocks.len()];
             self.shifts = vec![Vec::new(); blocks.len()];
         }
@@ -2975,7 +3084,8 @@ type WordScratch = (Vec<GlyphQuad>, Option<WordWobble>);
 /// letter floats applied, then the group's wobble. Laid out once, at the font's size,
 /// and scaled with the line: a second size would put a second copy of every glyph in
 /// the shared font atlas, which only ever grows.
-fn word_glyphs(ctx: &egui::Context, w: &Word, lit: &LitState, cfg: &Cfg, wob: Option<(f32, f32, f32)>, atlas: [usize; 2], out: &mut Vec<GlyphQuad>) {
+#[allow(clippy::too_many_arguments)]
+fn word_glyphs(ctx: &egui::Context, w: &Word, lit: &LitState, cfg: &Cfg, wob: Option<(f32, f32, f32)>, atlas: [usize; 2], fx: Option<&super::lyric_fx::WordOverride>, out: &mut Vec<GlyphQuad>) {
     let g = w.galley(ctx);
     let n: usize = g.rows.iter().map(|r| r.row.glyphs.len()).sum();
     // From the line's start: until then its letters aren't at their resting scale yet.
@@ -3019,6 +3129,19 @@ fn word_glyphs(ctx: &egui::Context, w: &Word, lit: &LitState, cfg: &Cfg, wob: Op
                 let f = |x: f32| cx + (x - cx) * sx + tx;
                 r = Rect::from_x_y_ranges(f(r.left())..=f(r.right()), r.y_range());
             }
+            if let Some(ov) = fx {
+                let mut dx = ov.gap_dx;
+                let mut dy = ov.lift_y;
+                if ov.letter_spread != 0.0 || ov.letter_drop != 0.0 {
+                    let centered = idx as f32 - (n.saturating_sub(1) as f32) * 0.5;
+                    let stagger = ((idx * 37 + 11) % 5) as f32 / 4.0;
+                    dx += centered * ov.letter_spread;
+                    dy += ov.letter_drop * (0.4 + 0.6 * stagger);
+                }
+                if dx != 0.0 || dy != 0.0 {
+                    r = r.translate(vec2(dx, dy));
+                }
+            }
             let uvr = Rect::from_min_max(
                 pos2(uv.min[0] as f32 / atlas[0] as f32, uv.min[1] as f32 / atlas[1] as f32),
                 pos2(uv.max[0] as f32 / atlas[0] as f32, uv.max[1] as f32 / atlas[1] as f32),
@@ -3061,6 +3184,53 @@ fn push_quad(mesh: &mut Mesh, r: Rect, uv: Rect, color: Color32, alpha: impl Fn(
         mesh.vertices.push(Vertex { pos: pos2(x1, r.top()), uv: pos2(u(x1), uv.top()), color: c(a1) });
         mesh.vertices.push(Vertex { pos: pos2(x1, r.bottom()), uv: pos2(u(x1), uv.bottom()), color: c(a1) });
         mesh.vertices.push(Vertex { pos: pos2(x0, r.bottom()), uv: pos2(u(x0), uv.bottom()), color: c(a0) });
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// Variant of [`push_quad`] supporting vertical color gradients and affine horizontal shear
+/// (`skew_tan`, anchored at `baseline_y`) for opt-in stage lyric effects.
+#[allow(clippy::too_many_arguments)]
+fn push_quad_styled(
+    mesh: &mut Mesh,
+    r: Rect,
+    uv: Rect,
+    color_top: Color32,
+    color_bottom: Color32,
+    skew_tan: f32,
+    baseline_y: f32,
+    alpha: impl Fn(f32) -> f32,
+    cuts: &[f32],
+) {
+    debug_assert!(cuts.len() <= MAX_CUTS);
+    let mut stops = [0.0f32; MAX_CUTS + 2];
+    stops[0] = r.left();
+    let mut n = 1;
+    for &c in cuts.iter().take(MAX_CUTS) {
+        if c > r.left() && c < r.right() {
+            stops[n] = c;
+            n += 1;
+        }
+    }
+    stops[n] = r.right();
+    let xs = &stops[..=n];
+    let dx_top = (baseline_y - r.top()) * skew_tan;
+    let dx_bot = (baseline_y - r.bottom()) * skew_tan;
+    for s in xs.windows(2) {
+        let (x0, x1) = (s[0], s[1]);
+        if x1 - x0 <= 0.0 {
+            continue;
+        }
+        let (a0, a1) = (alpha(x0), alpha(x1));
+        if a0 <= 0.0 && a1 <= 0.0 {
+            continue;
+        }
+        let u = |x: f32| uv.left() + (x - r.left()) / r.width().max(1e-6) * uv.width();
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.push(Vertex { pos: pos2(x0 + dx_top, r.top()), uv: pos2(u(x0), uv.top()), color: theme::with_alpha(color_top, a0) });
+        mesh.vertices.push(Vertex { pos: pos2(x1 + dx_top, r.top()), uv: pos2(u(x1), uv.top()), color: theme::with_alpha(color_top, a1) });
+        mesh.vertices.push(Vertex { pos: pos2(x1 + dx_bot, r.bottom()), uv: pos2(u(x1), uv.bottom()), color: theme::with_alpha(color_bottom, a1) });
+        mesh.vertices.push(Vertex { pos: pos2(x0 + dx_bot, r.bottom()), uv: pos2(u(x0), uv.bottom()), color: theme::with_alpha(color_bottom, a0) });
         mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
@@ -3234,6 +3404,7 @@ fn paint_words(
     scratch: &mut Vec<WordScratch>,
     key: (u64, usize, u32),
     solo_paint: Option<SoloPaint>,
+    mut fx: Option<&mut super::lyric_fx::State>,
 ) {
     let no_cut: [f32; 0] = [];
     let mut base = Mesh::with_texture(TextureId::default());
@@ -3274,15 +3445,30 @@ fn paint_words(
             None
         };
         scratch[wi].1 = wob;
-        word_glyphs(ctx, w, lit, cfg, wob, atlas, &mut scratch[wi].0);
+        let ov = fx.as_deref().and_then(|s| s.word_override(wi, lit.t));
+        word_glyphs(ctx, w, lit, cfg, wob, atlas, ov.as_ref(), &mut scratch[wi].0);
         if row_dy.abs() > 1e-4 {
             for q in &mut scratch[wi].0 {
                 q.rect = q.rect.translate(vec2(0.0, row_dy));
             }
         }
         let quads = &scratch[wi].0;
-        let eff_op = opacity * row_alpha;
+        if let Some(fx_state) = fx.as_deref_mut()
+            && !quads.is_empty()
+        {
+            let screen_box = quads.iter().fold(Rect::NOTHING, |acc, q| acc.union(xf.rect(q.rect)));
+            if screen_box.is_positive() {
+                fx_state.record_word_rect(wi, screen_box);
+            }
+        }
+        let eff_op = opacity * row_alpha * ov.map_or(1.0, |o| o.alpha_mul);
         let dim_c = if w.bg { dim * cfg.bg_alpha } else { dim } * eff_op;
+        let dim_tint = match ov.filter(|o| o.gray_mix > 0.0) {
+            Some(o) => theme::lerp_color(tints.1, Color32::from_rgb(164, 170, 182), o.gray_mix),
+            None => tints.1,
+        };
+        let skew_tan = ov.map_or(0.0, |o| o.skew_tan);
+        let word_baseline_y = xf.point(pos2(0.0, w.pos.y + row_dy + w.h)).y;
         // A soft shadow: two faint copies, so it's no more than a little extra geometry.
         // On words not yet lit, in a theme that keeps it off lit ones.
         let shadowed = !cfg.shadow_unsung || lit.t < w.start || !lit.live;
@@ -3290,12 +3476,24 @@ fn paint_words(
             let k = cfg.rem() / 10.0;
             for (d, part) in [(down * (1.0 - 0.4 * cfg.shadow_blur), 0.6), (down * (1.0 + 0.2 * cfg.shadow_blur), 0.4)] {
                 for q in quads {
-                    push_quad(&mut base, xf.rect(q.rect.translate(vec2(0.0, d * k))), q.uv, theme::shade(a * part * eff_op), |_| 1.0, &no_cut);
+                    let sr = xf.rect(q.rect.translate(vec2(0.0, d * k)));
+                    if skew_tan != 0.0 {
+                        let sc = theme::shade(a * part * eff_op);
+                        push_quad_styled(&mut base, sr, q.uv, sc, sc, skew_tan, word_baseline_y, |_| 1.0, &no_cut);
+                    } else {
+                        push_quad(&mut base, sr, q.uv, theme::shade(a * part * eff_op), |_| 1.0, &no_cut);
+                    }
                 }
             }
         }
         for q in quads {
-            push_quad(&mut base, xf.rect(q.rect), q.uv, theme::with_alpha(tints.1, dim_c), |_| 1.0, &no_cut);
+            let sr = xf.rect(q.rect);
+            let dc = theme::with_alpha(dim_tint, dim_c);
+            if skew_tan != 0.0 {
+                push_quad_styled(&mut base, sr, q.uv, dc, dc, skew_tan, word_baseline_y, |_| 1.0, &no_cut);
+            } else {
+                push_quad(&mut base, sr, q.uv, dc, |_| 1.0, &no_cut);
+            }
         }
     }
     // The dim run, then the highlight run over it (`.blyrics-highlight-run`, z-index 1):
@@ -3350,26 +3548,52 @@ fn paint_words(
         if look.opacity <= 0.0 || look.end <= 0.0 {
             continue;
         }
+        let ov = fx.as_deref().and_then(|s| s.word_override(wi, lit.t));
+        let gap_dx = ov.map_or(0.0, |o| o.gap_dx);
+        let alpha_mul = ov.map_or(1.0, |o| o.alpha_mul);
+        let skew_tan = ov.map_or(0.0, |o| o.skew_tan);
+        let smear_alpha = ov.map_or(0.0, |o| o.smear_alpha);
         let word_box = {
             let (cx, tx, sx) = wob.unwrap_or((0.0, 0.0, 1.0));
-            let f = |x: f32| cx + (x - cx) * sx + tx;
+            let f = |x: f32| cx + (x - cx) * sx + tx + gap_dx;
             xf.rect(Rect::from_min_size(pos2(f(w.pos.x), w.pos.y + row_dy), vec2(w.w * sx, w.h)))
         };
+        let word_baseline_y = word_box.bottom();
         let mut m = Mesh::with_texture(TextureId::default());
-        let color = theme::with_alpha(tints.0, look.opacity * eff_op);
+        let lit_base = ov.and_then(|o| o.lit_color).unwrap_or(tints.0);
+        let color = theme::with_alpha(lit_base, look.opacity * eff_op * alpha_mul);
+        let grad_bottom = ov.and_then(|o| o.grad_bottom).map(|c| theme::with_alpha(c, look.opacity * eff_op * alpha_mul));
         let mut screen_quads = Vec::with_capacity(quads.len());
         for q in quads {
             let r = xf.rect(q.rect);
             let ramp = lit_gradient(&r, q.letter, q.letters, word_box, &look, w.letters, w.rtl);
             let (alpha, cuts) = (|x: f32| ramp.at(x), ramp.cuts());
-            if let Some((width, stroke)) = cfg.stroke {
-                // A text stroke: the lit glyph in the stroke's colour around itself.
-                let c = theme::with_alpha(stroke, look.opacity * eff_op);
-                for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
-                    push_quad(&mut m, r.translate(d * width), q.uv, c, alpha, &cuts);
+            if smear_alpha > 0.01 {
+                let trail_col = Color32::from_rgb(164, 242, 255);
+                for &(dx, a_k) in &[(-9.0f32, 0.10f32), (-5.5, 0.20), (-2.5, 0.34)] {
+                    let tc = theme::with_alpha(trail_col, look.opacity * eff_op * smear_alpha * a_k);
+                    let tr = r.translate(vec2(dx * xf.scale, 0.0));
+                    let tr_cuts = [cuts[0] + dx * xf.scale, cuts[1] + dx * xf.scale];
+                    let tr_alpha = |x: f32| ramp.at(x - dx * xf.scale);
+                    push_quad_styled(&mut m, tr, q.uv, tc, tc, skew_tan, word_baseline_y, tr_alpha, &tr_cuts);
                 }
             }
-            push_quad(&mut m, r, q.uv, color, alpha, &cuts);
+            if let Some((width, stroke)) = cfg.stroke {
+                // A text stroke: the lit glyph in the stroke's colour around itself.
+                let c = theme::with_alpha(stroke, look.opacity * eff_op * alpha_mul);
+                for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+                    if skew_tan != 0.0 {
+                        push_quad_styled(&mut m, r.translate(d * width), q.uv, c, c, skew_tan, word_baseline_y, alpha, &cuts);
+                    } else {
+                        push_quad(&mut m, r.translate(d * width), q.uv, c, alpha, &cuts);
+                    }
+                }
+            }
+            if skew_tan != 0.0 || grad_bottom.is_some() {
+                push_quad_styled(&mut m, r, q.uv, color, grad_bottom.unwrap_or(color), skew_tan, word_baseline_y, alpha, &cuts);
+            } else {
+                push_quad(&mut m, r, q.uv, color, alpha, &cuts);
+            }
             // A coloured band behind the sweep's edge, one stop after another.
             let stops = cfg.band.len();
             if stops > 0 && look.start < cfg.sweep_end.0 - 1e-3 && lit.exit.is_none() && !w.line_synced {
@@ -3379,12 +3603,29 @@ fn paint_words(
                     let hi = lead - step * si as f32;
                     let lo = hi - step;
                     let band = move |x: f32| if x > hi || x < lo { 0.0 } else { 1.0 - (x - (lo + hi) / 2.0).abs() / (step / 2.0).max(1e-3) };
-                    push_quad(&mut m, r, q.uv, theme::with_alpha(*stop, look.opacity * eff_op), band, &[lo, (lo + hi) / 2.0, hi]);
+                    push_quad(&mut m, r, q.uv, theme::with_alpha(*stop, look.opacity * eff_op * alpha_mul), band, &[lo, (lo + hi) / 2.0, hi]);
                 }
             }
             screen_quads.push((r, q.uv, q.letter, q.letters, 1.0));
         }
-        if look.glow > 0.05 && look.glow_alpha >= GLOW_INVISIBLE && !dev_off("glow") {
+        if let Some((fx_col, fx_rad, fx_alpha, fx_tag)) = ov.and_then(|o| o.glow)
+            && !dev_off("glow")
+        {
+            // Keep effect-colored glow entries in a dedicated key namespace isolated from
+            // normal karaoke glow cache slots.
+            glow.push(GlowJob {
+                key: (key.0, key.1, 0x8000_0000 | fx_tag, wi as u32),
+                quads: screen_quads,
+                word: word_box,
+                by_letter: w.letters,
+                rtl: w.rtl,
+                radius: ((fx_rad * xf.scale * 4.0).round() / 4.0).max(0.25),
+                pills: Vec::new(),
+                color: theme::with_alpha(fx_col, fx_alpha * look.opacity * eff_op * alpha_mul),
+                look,
+                layer: painter.add(Shape::Noop),
+            });
+        } else if look.glow > 0.05 && look.glow_alpha >= GLOW_INVISIBLE && !dev_off("glow") {
             glow.push(GlowJob {
                 key: (key.0, key.1, key.2, wi as u32),
                 quads: screen_quads,
@@ -4551,11 +4792,11 @@ mod tests {
             let _ = short.galley(ui.ctx());
             let atlas = ui.ctx().fonts(|fv| fv.font_image_size());
             let mut scratch = Vec::new();
-            word_glyphs(ui.ctx(), &long, &lit, &cfg, None, atlas, &mut scratch);
+            word_glyphs(ui.ctx(), &long, &lit, &cfg, None, atlas, None, &mut scratch);
             let old = word_quads(&scratch);
             let mut fresh = Vec::new();
-            word_glyphs(ui.ctx(), &short, &lit, &cfg, None, atlas, &mut fresh);
-            word_glyphs(ui.ctx(), &short, &lit, &cfg, None, atlas, &mut scratch);
+            word_glyphs(ui.ctx(), &short, &lit, &cfg, None, atlas, None, &mut fresh);
+            word_glyphs(ui.ctx(), &short, &lit, &cfg, None, atlas, None, &mut scratch);
             assert!(old.len() > fresh.len());
             assert_ne!(scratch[0].rect, old[0].0);
             assert_eq!(word_quads(&scratch), word_quads(&fresh));
@@ -5406,6 +5647,12 @@ mod tests {
             solo_selection(&words, 10.0, 3.0, 12.5),
             Some(SoloSelection { main: (22.0, 18.0), bg: Some((44.0, 14.0)) })
         );
+    }
+
+    #[test]
+    fn view_effects_defaults_to_off() {
+        let view = View::default();
+        assert!(!view.effects_enabled(), "karaoke::View must default to effects off so non-stage consumers are untouched");
     }
 
     #[test]

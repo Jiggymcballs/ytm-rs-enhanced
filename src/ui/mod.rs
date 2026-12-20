@@ -25,6 +25,7 @@ mod integrations;
 mod jam;
 mod karaoke;
 mod lists;
+mod lyric_fx;
 mod lyric_prefs;
 mod lyrics_ask;
 mod mini;
@@ -1084,6 +1085,11 @@ pub struct App {
     quick_lyric_scroll: bool,
     /// Synced lyrics animate at the screen's refresh rate rather than 60 fps.
     lyrics_full_rate: bool,
+    /// Opt-in reactive keyword effects on the Canvas Stage karaoke bar (default off).
+    lyric_effects: bool,
+    /// Debug-only showcase cycler for stage lyric effects.
+    #[cfg(debug_assertions)]
+    lyric_fx_preview: lyric_fx::debug_preview::Preview,
     /// The last frame's lyrics asked for the next at the screen's rate: `frame_pace` doesn't hold it.
     full_rate_frame: bool,
     lyric_prefs: lyric_prefs::Prefs,
@@ -1761,6 +1767,9 @@ impl App {
             show_trans: get("show_trans").is_none_or(|v| v == "1"),
             quick_lyric_scroll: get("quick_lyric_scroll").is_some_and(|v| v == "1"),
             lyrics_full_rate: get("lyrics_full_rate").is_some_and(|v| v == "1"),
+            lyric_effects: get("lyric_effects").is_some_and(|v| v == "1"),
+            #[cfg(debug_assertions)]
+            lyric_fx_preview: Default::default(),
             full_rate_frame: false,
             lyric_prefs: {
                 // Downloaded files' lyrics follow the same source order and picks.
@@ -3551,6 +3560,7 @@ impl App {
         storage.set_string("show_trans", b(self.show_trans));
         storage.set_string("quick_lyric_scroll", b(self.quick_lyric_scroll));
         storage.set_string("lyrics_full_rate", b(self.lyrics_full_rate));
+        storage.set_string("lyric_effects", b(self.lyric_effects));
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);

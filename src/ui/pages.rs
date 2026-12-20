@@ -4599,6 +4599,10 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-lyrics-full-frame-rate"), Some(tr!("settings-lyrics-full-frame-rate-desc")), |ui| {
             toggle(ui, &mut app.lyrics_full_rate, tr!("settings-lyrics-full-frame-rate"));
         });
+        divider(ui);
+        setting_row(ui, tr!("settings-lyric-effects"), Some(tr!("settings-lyric-effects-desc")), |ui| {
+            toggle(ui, &mut app.lyric_effects, tr!("settings-lyric-effects"));
+        });
     });
     settings_section(ui, tr!("settings-lyrics-timing"), None, None, |ui| {
         // Offsets: seconds taken off the lyrics clock, as the extension's dock sets them.
