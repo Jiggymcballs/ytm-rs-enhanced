@@ -1025,15 +1025,24 @@ pub struct Particle {
 pub struct ParticlePool {
     items: Vec<Particle>,
     rng: u64,
+    emission_scale: f32,
+    emit_accum: f32,
 }
 
 impl Default for ParticlePool {
     fn default() -> Self {
-        Self { items: Vec::with_capacity(MAX_PARTICLES), rng: 0x9E37_79B9_7F4A_7C15 }
+        Self { items: Vec::with_capacity(MAX_PARTICLES), rng: 0x9E37_79B9_7F4A_7C15, emission_scale: 1.0, emit_accum: 0.0 }
     }
 }
 
 impl ParticlePool {
+    pub fn set_emission_scale(&mut self, scale: f32) {
+        self.emission_scale = scale.clamp(0.1, 1.0);
+        if self.emission_scale >= 0.999 {
+            self.emit_accum = 0.0;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -1044,6 +1053,7 @@ impl ParticlePool {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.emit_accum = 0.0;
     }
 
     pub fn items(&self) -> &[Particle] {
@@ -1054,10 +1064,18 @@ impl ParticlePool {
         &mut self.items
     }
 
-    /// Attempts to add a particle; silently drops if at [`MAX_PARTICLES`] cap.
+    /// Attempts to add a particle; throttles gently when `emission_scale < 1.0` and silently drops
+    /// if at [`MAX_PARTICLES`] cap.
     pub fn spawn(&mut self, p: Particle) -> bool {
         if self.items.len() >= MAX_PARTICLES {
             return false;
+        }
+        if self.emission_scale < 0.999 {
+            self.emit_accum += self.emission_scale;
+            if self.emit_accum < 1.0 {
+                return false;
+            }
+            self.emit_accum -= 1.0;
         }
         self.items.push(p);
         true
@@ -1287,14 +1305,53 @@ struct ActiveLineFx {
 }
 
 /// Per-`karaoke::View` reactive effects runtime state.
+const PAGE_CLEAR_FADE_SECS: f32 = 0.34;
+const PAGE_OLDER_SLOT_ALPHA: f32 = 0.60;
+
+/// Current 3-line Canvas Stage page state passed from `karaoke::View`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageContext {
+    pub active_slot: Option<usize>,
+    pub page_cleared: bool,
+}
+
+struct PageLayerFx {
+    fx: ActiveLineFx,
+    alpha: f32,
+    target_alpha: f32,
+}
+
+fn is_full_bar_wash(kind: EffectKind) -> bool {
+    kind.staging() == MotifStaging::FullBarSweep
+        || matches!(
+            kind,
+            EffectKind::Rain
+                | EffectKind::Ghost
+                | EffectKind::Aurora
+                | EffectKind::Smoke
+                | EffectKind::Sunset
+                | EffectKind::Party
+                | EffectKind::Speed
+                | EffectKind::Code
+                | EffectKind::Velvet
+                | EffectKind::Sandstorm
+                | EffectKind::Sleep
+        )
+}
+
 pub struct State {
     cooldown: Cooldown,
     gate: BurstGate,
     particles: ParticlePool,
     active: Option<ActiveLineFx>,
-    /// Outgoing effect decaying smoothly across a ~0.34 s line advance / page clear.
-    dying: Option<ActiveLineFx>,
-    dying_alpha: f32,
+    /// Earlier-slot effects kept alive until the current 3-line page clears.
+    page_layers: Vec<PageLayerFx>,
+    /// Outgoing effects fading smoothly across ~0.34 s (page clear or lane cross-fade).
+    dying: Vec<PageLayerFx>,
+    /// Current 3-line page context supplied by `karaoke::View` (`None` in single-line mode).
+    page_ctx: Option<PageContext>,
+    /// Round-robin cursor for ambient particle emission across active + retained page layers.
+    ambient_rr: usize,
     /// Last scanned `(line_index, row_key)` so we classify each active line/row once.
     scanned: Option<(usize, i32)>,
     /// Current eased split-gap progress `0.0..=1.0`.
@@ -1340,8 +1397,10 @@ impl Default for State {
             gate: BurstGate::default(),
             particles: ParticlePool::default(),
             active: None,
-            dying: None,
-            dying_alpha: 0.0,
+            page_layers: Vec::new(),
+            dying: Vec::new(),
+            page_ctx: None,
+            ambient_rr: 0,
             scanned: None,
             gap_eased: 0.0,
             scrim_alpha: 0.0,
@@ -1370,6 +1429,11 @@ impl State {
         self.cooldown.set_intensity(intensity);
     }
 
+    /// Sets the current 3-line Canvas Stage page context (`None` for single-line mode).
+    pub fn set_page_context(&mut self, ctx: Option<PageContext>) {
+        self.page_ctx = ctx;
+    }
+
     /// Marks whether the window is temporarily hidden/minimized without wiping cooldown or gate state.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
@@ -1384,9 +1448,11 @@ impl State {
         self.cooldown.reset();
         self.gate.reset();
         self.particles.clear();
+        self.particles.set_emission_scale(1.0);
         self.active = None;
-        self.dying = None;
-        self.dying_alpha = 0.0;
+        self.page_layers.clear();
+        self.dying.clear();
+        self.ambient_rr = 0;
         self.scanned = None;
         self.gap_eased = 0.0;
         self.scrim_alpha = 0.0;
@@ -1404,9 +1470,11 @@ impl State {
         self.pre_seek_active = self.active.as_ref().map(|a| (a.line_index, a.kind));
         self.gate.reset();
         self.particles.clear();
+        self.particles.set_emission_scale(1.0);
         self.active = None;
-        self.dying = None;
-        self.dying_alpha = 0.0;
+        self.page_layers.clear();
+        self.dying.clear();
+        self.ambient_rr = 0;
         self.scanned = None;
         self.gap_eased = 0.0;
         self.scrim_alpha = 0.0;
@@ -1423,31 +1491,34 @@ impl State {
         self.bypass_cooldown = bypass;
     }
 
-    /// True whenever particles, gap transitions, scrim transitions, dying tails, or an active effect
-    /// animation needs another frame. Returns `false` when inert or under `anim_off`.
+    /// True whenever particles, gap transitions, scrim transitions, dying tails, page layers,
+    /// or an active effect animation needs another frame. Returns `false` when inert or under `anim_off`.
     pub fn is_animating(&self) -> bool {
         if self.hidden || self.reduced_motion {
             return false;
         }
-        if !self.particles.is_empty() || self.dying.is_some() {
+        if !self.particles.is_empty() || !self.dying.is_empty() {
+            return true;
+        }
+        if self.page_layers.iter().any(|l| (l.alpha - l.target_alpha).abs() > 0.005) {
             return true;
         }
         let target_gap = self.target_gap_open();
         if (self.gap_eased - target_gap).abs() > 0.005 {
             return true;
         }
-        let target_scrim = if self.active.is_some() { 1.0 } else { 0.0 };
+        let target_scrim = self.target_scrim_alpha();
         if (self.scrim_alpha - target_scrim).abs() > 0.005 {
             return true;
         }
-        if self.playing && self.active.is_some() {
+        if self.playing && (self.active.is_some() || !self.page_layers.is_empty()) {
             return true;
         }
         false
     }
 
     /// Returns `0.0..=1.0` visual occupancy while a `BackdropRight` motif (such as `Time`) is
-    /// visible or decaying on the right side of the bar, allowing the `>` chevron to fade cleanly.
+    /// visible, retained on the current page, or decaying on the right side of the bar.
     pub fn backdrop_right_occupancy(&self) -> f32 {
         if self.hidden {
             return 0.0;
@@ -1457,22 +1528,90 @@ impl State {
             .as_ref()
             .filter(|a| a.kind.staging() == MotifStaging::BackdropRight)
             .map_or(0.0, |_| ease_out_cubic(self.motif_ignite));
+        let retained_occ = self
+            .page_layers
+            .iter()
+            .filter(|l| l.fx.kind.staging() == MotifStaging::BackdropRight)
+            .map(|l| ease_out_cubic(l.alpha))
+            .fold(0.0_f32, f32::max);
         let dying_occ = self
             .dying
-            .as_ref()
-            .filter(|a| a.kind.staging() == MotifStaging::BackdropRight)
-            .map_or(0.0, |_| ease_out_cubic(self.dying_alpha));
-        active_occ.max(dying_occ).clamp(0.0, 1.0)
+            .iter()
+            .filter(|d| d.fx.kind.staging() == MotifStaging::BackdropRight)
+            .map(|d| ease_out_cubic(d.alpha))
+            .fold(0.0_f32, f32::max);
+        active_occ.max(retained_occ).max(dying_occ).clamp(0.0, 1.0)
+    }
+
+    fn target_scrim_alpha(&self) -> f32 {
+        if self.active.is_some() {
+            1.0
+        } else if !self.page_layers.is_empty() {
+            0.62
+        } else {
+            0.0
+        }
     }
 
     fn retire_active_to_dying(&mut self) {
         if !self.reduced_motion && self.motif_ignite > 0.01 {
             if let Some(prev) = self.active.take() {
-                self.dying = Some(prev);
-                self.dying_alpha = self.motif_ignite;
+                self.dying.push(PageLayerFx {
+                    fx: prev,
+                    alpha: self.motif_ignite,
+                    target_alpha: 0.0,
+                });
             }
         } else {
             self.active = None;
+        }
+    }
+
+    fn retire_all_page_fx_to_dying(&mut self) {
+        self.retire_active_to_dying();
+        if self.reduced_motion {
+            self.page_layers.clear();
+        } else {
+            for mut layer in self.page_layers.drain(..) {
+                if layer.alpha > 0.01 {
+                    layer.target_alpha = 0.0;
+                    self.dying.push(layer);
+                }
+            }
+        }
+    }
+
+    fn promote_active_to_page_layer(&mut self) {
+        if let Some(prev) = self.active.take()
+            && self.motif_ignite > 0.01
+        {
+            self.page_layers.push(PageLayerFx {
+                fx: prev,
+                alpha: self.motif_ignite,
+                target_alpha: PAGE_OLDER_SLOT_ALPHA,
+            });
+        }
+    }
+
+    fn resolve_lane_conflicts(&mut self, new_kind: EffectKind) {
+        let new_staging = new_kind.staging();
+        let new_is_wash = is_full_bar_wash(new_kind);
+        let reduced = self.reduced_motion;
+        let mut i = 0;
+        while i < self.page_layers.len() {
+            let existing_kind = self.page_layers[i].fx.kind;
+            let conflict_right = new_staging == MotifStaging::BackdropRight
+                && existing_kind.staging() == MotifStaging::BackdropRight;
+            let conflict_sweep = new_is_wash && is_full_bar_wash(existing_kind);
+            if conflict_right || conflict_sweep {
+                let mut removed = self.page_layers.remove(i);
+                if !reduced && removed.alpha > 0.01 {
+                    removed.target_alpha = 0.0;
+                    self.dying.push(removed);
+                }
+            } else {
+                i += 1;
+            }
         }
     }
 
@@ -1505,16 +1644,16 @@ impl State {
         if reduced_motion {
             self.particles.clear();
             self.pending_bursts.clear();
-            self.dying = None;
-            self.dying_alpha = 0.0;
+            self.page_layers.clear();
+            self.dying.clear();
         } else {
             self.particles.step(dt, playing);
-            if self.dying.is_some() {
-                self.dying_alpha = move_toward(self.dying_alpha, 0.0, dt / 0.34);
-                if self.dying_alpha <= 0.004 {
-                    self.dying = None;
-                    self.dying_alpha = 0.0;
-                }
+            for d in &mut self.dying {
+                d.alpha = move_toward(d.alpha, 0.0, dt / PAGE_CLEAR_FADE_SECS);
+            }
+            self.dying.retain(|d| d.alpha > 0.004);
+            for l in &mut self.page_layers {
+                l.alpha = move_toward(l.alpha, l.target_alpha, dt / 0.28);
             }
             if playing {
                 if let Some(target) = self.active.as_ref().and_then(|a| a.gap_screen_center) {
@@ -1545,6 +1684,11 @@ impl State {
             }
         }
 
+        if self.page_ctx.is_some_and(|p| p.page_cleared) {
+            self.retire_all_page_fx_to_dying();
+            self.scanned = None;
+        }
+
         let lang_ok = language_allows_english(language);
         match active_line {
             Some((line_idx, row_key, total_words, groups, bar_width)) if !is_instrumental && lang_ok => {
@@ -1555,33 +1699,42 @@ impl State {
                 }
             }
             _ => {
-                self.retire_active_to_dying();
+                self.retire_all_page_fx_to_dying();
                 self.scanned = None;
                 self.pending_seek_t = None;
             }
         }
 
+        // Gently throttle particle emission when 2+ effects coexist on the current page.
+        let concurrent = usize::from(self.active.is_some()) + self.page_layers.len();
+        let emit_scale = match concurrent {
+            0 | 1 => 1.0,
+            2 => 0.68,
+            _ => 0.50,
+        };
+        self.particles.set_emission_scale(emit_scale);
+
         // Advance eased scrim, split-gap, and motif ignition.
-        let target_scrim = if self.active.is_some() { 1.0 } else { 0.0 };
+        let target_scrim = self.target_scrim_alpha();
         let target_gap = self.target_gap_open();
         if reduced_motion {
             self.scrim_alpha = target_scrim;
             self.gap_eased = target_gap;
         } else {
-            let scrim_rate = if target_scrim > self.scrim_alpha { 1.0 / 0.28 } else { 1.0 / 0.34 };
+            let scrim_rate = if target_scrim > self.scrim_alpha { 1.0 / 0.28 } else { 1.0 / PAGE_CLEAR_FADE_SECS };
             self.scrim_alpha = move_toward(self.scrim_alpha, target_scrim, dt * scrim_rate);
             let gap_rate = if target_gap > self.gap_eased { 1.0 / 0.34 } else { 1.0 / 0.22 };
             self.gap_eased = move_toward(self.gap_eased, target_gap, dt * gap_rate);
         }
 
         // Evaluate keyword triggers and ignition for the active effect line.
+        let mut active_any_sung = false;
         if let Some(active) = &mut self.active {
-            let mut any_sung = false;
             for &gi in &active.matched_groups {
                 let (w_start, _) = active.group_times[gi];
                 let sung = active.line_synced || song_t >= w_start;
                 if sung {
-                    any_sung = true;
+                    active_any_sung = true;
                     if active.ignited_at.is_none() {
                         active.ignited_at = Some(song_t);
                     }
@@ -1590,18 +1743,19 @@ impl State {
                     }
                 }
             }
-            let target_ignite = if any_sung { 1.0 } else { 0.0 };
+            let target_ignite = if active_any_sung { 1.0 } else { 0.0 };
             if reduced_motion {
                 self.motif_ignite = target_ignite;
             } else {
                 let rate = if target_ignite > self.motif_ignite { 1.0 / 0.22 } else { 1.0 / 0.20 };
                 self.motif_ignite = move_toward(self.motif_ignite, target_ignite, dt * rate);
             }
-            if playing && !reduced_motion && any_sung {
-                self.ambient_accum += dt;
-            }
         } else {
             self.motif_ignite = if reduced_motion { 0.0 } else { move_toward(self.motif_ignite, 0.0, dt * 5.0) };
+        }
+        if playing && !reduced_motion && (active_any_sung || !self.page_layers.is_empty()) {
+            self.ambient_accum += dt;
+        } else if self.active.is_none() && self.page_layers.is_empty() {
             self.ambient_accum = 0.0;
         }
     }
@@ -1645,19 +1799,33 @@ impl State {
             self.active.as_ref().map(|a| a.kind).filter(|k| selected.as_ref().is_some_and(|(sk, _)| sk == k))
         };
 
+        let keep_page = self.page_ctx.is_some_and(|p| !p.page_cleared);
         let Some(kind) = chosen else {
-            self.retire_active_to_dying();
+            if is_new_line && keep_page {
+                self.promote_active_to_page_layer();
+            } else {
+                self.retire_active_to_dying();
+            }
             return;
         };
         let matched_groups = match selected {
             Some((k, idxs)) if k == kind => idxs,
             _ => {
-                self.retire_active_to_dying();
+                if is_new_line && keep_page {
+                    self.promote_active_to_page_layer();
+                } else {
+                    self.retire_active_to_dying();
+                }
                 return;
             }
         };
         if is_new_line {
-            self.retire_active_to_dying();
+            if keep_page {
+                self.promote_active_to_page_layer();
+                self.resolve_lane_conflicts(kind);
+            } else {
+                self.retire_active_to_dying();
+            }
         }
 
         let rush_groups: Vec<usize> = if kind == EffectKind::Wave {
@@ -2589,10 +2757,12 @@ impl State {
     /// the crisp lyric glyphs (clipped to `fx_clip`): atmospheric halos, rays, aurora curtains,
     /// wave & wind ribbons, shockwave fills, nebula washes, anticipation blooms, and tether arcs.
     pub fn paint_mid_back(&self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) -> Shape {
-        if self.hidden || (self.scrim_alpha <= 0.004 && self.active.is_none() && self.dying.is_none()) {
+        if self.hidden
+            || (self.scrim_alpha <= 0.004 && self.active.is_none() && self.page_layers.is_empty() && self.dying.is_empty())
+        {
             return Shape::Noop;
         }
-        let a = ease_out_cubic(self.scrim_alpha);
+        let a = ease_out_cubic(self.scrim_alpha).min(1.0);
         let mut shapes = Vec::new();
         let feather = if self.scrim_kind == Some(EffectKind::Rain) {
             (bar.width() * 0.22).clamp(36.0, 72.0)
@@ -2660,10 +2830,26 @@ impl State {
             _ => {}
         }
 
-        if let Some(dying) = &self.dying {
-            let d_ignite = ease_out_cubic(self.dying_alpha);
+        let active_sweep_ignite = self
+            .active
+            .as_ref()
+            .filter(|fx| is_full_bar_wash(fx.kind))
+            .map_or(0.0, |_| ease_out_cubic(self.motif_ignite));
+
+        for dying in &self.dying {
+            let mut d_ignite = ease_out_cubic(dying.alpha);
+            if is_full_bar_wash(dying.fx.kind) {
+                d_ignite *= 1.0 - active_sweep_ignite * 0.75;
+            }
             if d_ignite > 0.01 {
-                self.paint_active_motifs(&mut shapes, dying, bar, fx_clip, d_ignite, a * d_ignite);
+                self.paint_active_motifs(&mut shapes, &dying.fx, bar, fx_clip, d_ignite, a * d_ignite, true);
+            }
+        }
+
+        for layer in &self.page_layers {
+            let l_ignite = ease_out_cubic(layer.alpha);
+            if l_ignite > 0.01 {
+                self.paint_active_motifs(&mut shapes, &layer.fx, bar, fx_clip, l_ignite, a * l_ignite, true);
             }
         }
 
@@ -2714,7 +2900,7 @@ impl State {
             }
 
             if ignite > 0.01 {
-                self.paint_active_motifs(&mut shapes, active, bar, fx_clip, ignite, a);
+                self.paint_active_motifs(&mut shapes, active, bar, fx_clip, ignite, a, false);
             }
             let _ = phase;
         }
@@ -2722,7 +2908,8 @@ impl State {
         if shapes.is_empty() { Shape::Noop } else { Shape::Vec(shapes) }
     }
 
-    fn paint_active_motifs(&self, shapes: &mut Vec<Shape>, active: &ActiveLineFx, bar: Rect, fx_clip: Rect, ignite: f32, a: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_active_motifs(&self, shapes: &mut Vec<Shape>, active: &ActiveLineFx, bar: Rect, fx_clip: Rect, ignite: f32, a: f32, is_retained: bool) {
         let phase = self.phase;
         let reduced = self.reduced_motion;
         if ignite > 0.01 {
@@ -2879,11 +3066,11 @@ impl State {
                             .iter()
                             .filter_map(|&gi| {
                                 let (w_start, _) = active.group_times[gi];
-                                if !active.line_synced && self.last_song_t < w_start {
+                                if !is_retained && !active.line_synced && self.last_song_t < w_start {
                                     return None;
                                 }
                                 let r = active.keyword_rects.get(gi).copied().flatten()?;
-                                let kw_ignite = if active.line_synced || reduced {
+                                let kw_ignite = if is_retained || active.line_synced || reduced {
                                     ignite
                                 } else {
                                     ease_out_cubic(((self.last_song_t - w_start) / 0.22).clamp(0.0, 1.0) as f32) * ignite
@@ -3128,10 +3315,19 @@ impl State {
             }
         }
 
-        // Gentle ambient particle top-up while an effect line is singing (capped by MAX_PARTICLES).
-        if self.playing && !self.reduced_motion && self.ambient_accum >= 0.16 {
-            self.ambient_accum -= 0.16;
-            self.spawn_ambient(bar, fx_clip);
+        // Gentle ambient particle top-up while effects are active or retained on the page.
+        let concurrent = usize::from(self.active.is_some()) + self.page_layers.len();
+        let ambient_interval = 0.16 * (1.0 + 0.45 * concurrent.saturating_sub(1) as f32);
+        if self.playing && !self.reduced_motion && concurrent > 0 && self.ambient_accum >= ambient_interval {
+            self.ambient_accum -= ambient_interval;
+            let pick = self.ambient_rr % concurrent;
+            self.ambient_rr = self.ambient_rr.wrapping_add(1);
+            let layer_idx = match (self.active.is_some(), pick) {
+                (true, 0) => None,
+                (true, k) => Some(k - 1),
+                (false, k) => Some(k),
+            };
+            self.spawn_ambient_for(layer_idx, bar, fx_clip);
         }
 
         // Paint effect-specific foreground motifs & lines.
@@ -4626,8 +4822,13 @@ impl State {
         }
     }
 
-    fn spawn_ambient(&mut self, bar: Rect, fx_clip: Rect) {
-        let Some(active) = &self.active else { return };
+    fn spawn_ambient_for(&mut self, layer_idx: Option<usize>, bar: Rect, fx_clip: Rect) {
+        let Some(active) = (match layer_idx {
+            None => self.active.as_ref(),
+            Some(i) => self.page_layers.get(i).map(|l| &l.fx),
+        }) else {
+            return;
+        };
         match active.kind {
             EffectKind::Stars => {
                 let x = self.particles.range(fx_clip.left() + 14.0, fx_clip.right() - 14.0);
@@ -7764,16 +7965,16 @@ mod tests {
         }
         assert!(st.backdrop_right_occupancy() > 0.5, "Time motif should occupy right side");
 
-        // Advance to plain line: active moves to dying instead of hard-chopping.
+        // Advance to plain line (single-line mode): active moves to dying instead of hard-chopping.
         st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &plain_line, 300.0)), false);
         assert!(st.active.is_none());
-        assert!(st.dying.is_some(), "outgoing FX must decay smoothly via dying slot");
+        assert!(!st.dying.is_empty(), "outgoing FX must decay smoothly via dying list");
         assert!(st.backdrop_right_occupancy() > 0.2, "chevron stays faded during dying decay");
         assert!(st.is_animating());
 
         // Seeking clears dying immediately.
         st.on_seek(2.5);
-        assert!(st.dying.is_none());
+        assert!(st.dying.is_empty());
         assert_eq!(st.backdrop_right_occupancy(), 0.0);
 
         // Repeat after track change and verify natural decay expiry (~0.34 s).
@@ -7783,16 +7984,144 @@ mod tests {
             st.tick(2.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &time_line, 300.0)), false);
         }
         st.tick(2.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &plain_line, 300.0)), false);
-        assert!(st.dying.is_some());
+        assert!(!st.dying.is_empty());
         for k in 1..=10 {
             st.tick(2.30 + k as f64 * 0.04, 2.0 + k as f64 * 0.04, true, false, Some("en"), Some((1, 0, 1, &plain_line, 300.0)), false);
         }
-        assert!(st.dying.is_none(), "dying FX must expire after ~0.34 s");
+        assert!(st.dying.is_empty(), "dying FX must expire after ~0.34 s");
         assert_eq!(st.backdrop_right_occupancy(), 0.0);
 
         // Track change clears active immediately.
         st.tick(3.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &time_line, 300.0)), false);
         st.on_track_change();
-        assert!(st.active.is_none() && st.dying.is_none());
+        assert!(st.active.is_none() && st.dying.is_empty());
+    }
+
+    #[test]
+    fn page_scoped_fx_persists_across_slots_and_clears_on_page_reset() {
+        let mut st = State::default();
+        st.set_intensity(FxIntensity::Lavish);
+        let sun_line = [RowGroup { text: "sun", first_word: 0, end_word: 1, start: 1.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
+        let plain_line = [RowGroup { text: "hello", first_word: 0, end_word: 1, start: 2.0, dur: 1.0, line_synced: false, left: 0.0, width: 36.0 }];
+
+        // Slot 0: Sun ignites.
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &sun_line, 300.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &sun_line, 300.0)), false);
+        }
+        assert!(st.active.is_some());
+        assert!(st.page_layers.is_empty());
+
+        // Slot 1 (plain line): Sun stays alive in page_layers and dims toward 0.60.
+        st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
+        st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &plain_line, 300.0)), false);
+        assert!(st.active.is_none());
+        assert_eq!(st.page_layers.len(), 1);
+        assert_eq!(st.page_layers[0].fx.kind, EffectKind::Sun);
+        assert!((st.page_layers[0].target_alpha - PAGE_OLDER_SLOT_ALPHA).abs() < 1e-4);
+        assert!(st.dying.is_empty(), "advancing within same page must not kill FX");
+
+        // Slot 2 (plain line): Sun still retained, eased toward 0.60.
+        st.set_page_context(Some(PageContext { active_slot: Some(2), page_cleared: false }));
+        for k in 1..=8 {
+            st.tick(1.30 + k as f64 * 0.04, 2.0 + k as f64 * 0.04, true, false, Some("en"), Some((2, 0, 1, &plain_line, 300.0)), false);
+        }
+        assert_eq!(st.page_layers.len(), 1);
+        assert!((st.page_layers[0].alpha - PAGE_OLDER_SLOT_ALPHA).abs() < 0.02);
+
+        // Page clear back to slot 0 retires all page FX together to dying (~0.34 s).
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: true }));
+        st.tick(1.70, 3.0, true, false, Some("en"), Some((3, 0, 1, &plain_line, 300.0)), false);
+        assert!(st.page_layers.is_empty());
+        assert_eq!(st.dying.len(), 1);
+        for k in 1..=10 {
+            st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+            st.tick(1.70 + k as f64 * 0.04, 3.0 + k as f64 * 0.04, true, false, Some("en"), Some((3, 0, 1, &plain_line, 300.0)), false);
+        }
+        assert!(st.dying.is_empty());
+    }
+
+    #[test]
+    fn lane_conflicts_crossfade_right_and_sweep_while_word_anchored_coexist() {
+        // 1. WordAnchored coexistence: Sun + Heart both stay alive on the same page.
+        let mut st = State::default();
+        st.set_intensity(FxIntensity::Lavish);
+        let sun = [RowGroup { text: "sun", first_word: 0, end_word: 1, start: 1.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
+        let heart = [RowGroup { text: "love", first_word: 0, end_word: 1, start: 2.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &sun, 300.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &sun, 300.0)), false);
+        }
+        st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
+        st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &heart, 300.0)), false);
+        assert_eq!(st.active.as_ref().map(|a| a.kind), Some(EffectKind::Heart));
+        assert_eq!(st.page_layers.len(), 1, "WordAnchored FX must coexist");
+        assert_eq!(st.page_layers[0].fx.kind, EffectKind::Sun);
+        assert!(st.dying.is_empty());
+
+        // 2. BackdropRight cross-fade: Time -> Moon replaces right-side owner smoothly.
+        st.on_track_change();
+        let time = [RowGroup { text: "time", first_word: 0, end_word: 1, start: 1.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
+        let moon = [RowGroup { text: "moon", first_word: 0, end_word: 1, start: 2.0, dur: 1.0, line_synced: false, left: 0.0, width: 32.0 }];
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &time, 300.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &time, 300.0)), false);
+        }
+        st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
+        st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &moon, 300.0)), false);
+        assert_eq!(st.active.as_ref().map(|a| a.kind), Some(EffectKind::Moon));
+        assert!(st.page_layers.is_empty(), "older BackdropRight must move out of page_layers");
+        assert_eq!(st.dying.len(), 1);
+        assert_eq!(st.dying[0].fx.kind, EffectKind::Time);
+
+        // 3. FullBarSweep cross-fade: Galaxy -> World replaces dominant wash and caps scrim <= 1.0.
+        st.on_track_change();
+        let galaxy = [RowGroup { text: "galaxy", first_word: 0, end_word: 1, start: 1.0, dur: 1.0, line_synced: false, left: 0.0, width: 42.0 }];
+        let world = [RowGroup { text: "world", first_word: 0, end_word: 1, start: 2.0, dur: 1.0, line_synced: false, left: 0.0, width: 42.0 }];
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.0, true, false, Some("en"), Some((0, 0, 1, &galaxy, 300.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.0 + k as f64 * 0.04, true, false, Some("en"), Some((0, 0, 1, &galaxy, 300.0)), false);
+        }
+        st.set_page_context(Some(PageContext { active_slot: Some(1), page_cleared: false }));
+        st.tick(1.30, 2.0, true, false, Some("en"), Some((1, 0, 1, &world, 300.0)), false);
+        assert_eq!(st.active.as_ref().map(|a| a.kind), Some(EffectKind::World));
+        assert!(st.page_layers.is_empty(), "older FullBarSweep must cross-fade via dying");
+        assert_eq!(st.dying.len(), 1);
+        assert_eq!(st.dying[0].fx.kind, EffectKind::Galaxy);
+        assert!(st.target_scrim_alpha() <= 1.0);
+    }
+
+    #[test]
+    fn particle_pool_throttles_emission_scale_when_multiple_fx_coexist() {
+        let mk_p = || Particle {
+            pos: pos2(0.0, 0.0),
+            vel: Vec2::ZERO,
+            accel: Vec2::ZERO,
+            age: 0.0,
+            life: 1.0,
+            size: 1.0,
+            color: Color32::WHITE,
+            shape: ParticleShape::Dot,
+            phase: 0.0,
+            twinkle: 0.0,
+            sway: 0.0,
+        };
+        let mut pool = ParticlePool::default();
+        pool.set_emission_scale(1.0);
+        for _ in 0..10 {
+            pool.spawn(mk_p());
+        }
+        assert_eq!(pool.len(), 10);
+
+        pool.clear();
+        pool.set_emission_scale(0.5);
+        for _ in 0..10 {
+            pool.spawn(mk_p());
+        }
+        assert_eq!(pool.len(), 5, "0.5 emission scale should emit half the particles");
     }
 }

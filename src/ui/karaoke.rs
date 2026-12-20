@@ -1800,6 +1800,63 @@ impl View {
         } else {
             None
         };
+        let three_stage = cfg.single_line && cfg.stage_lines == 3;
+        let last_sung = (0..lines_n).rev().find(|&i| !layout.blocks[i].instrumental);
+        let credits = layout.blocks.iter().position(|b| b.credits.is_some());
+        let credits_focused = credits.is_some() && last_sung.is_some_and(|i| scroll_time >= layout.blocks[i].start + layout.blocks[i].dur);
+        if credits_focused != self.credits_focused {
+            self.credits_focused = credits_focused;
+            new_lyric = true;
+        }
+        let stage_active = if three_stage {
+            if credits_focused || (last_sung_now.is_none() && first_active.is_none()) {
+                None
+            } else {
+                solo_active.filter(|&i| {
+                    let b = &layout.blocks[i];
+                    let is_last_non_credit = last_sung == Some(i) || (b.instrumental && layout.blocks.iter().skip(i + 1).all(|n| n.credits.is_some() || n.instrumental));
+                    !(is_last_non_credit && t > b.start + b.dur + 0.6)
+                })
+            }
+        } else {
+            None
+        };
+        let mut page_cleared = false;
+        if three_stage {
+            let prev_page_active = self.stage_page.active_slot.and_then(|s| self.stage_page.slots[s]);
+            page_cleared = self.stage_page.update(&layout.blocks, stage_active, f.now, jumped, theme::anim_off());
+            let new_page_active = self.stage_page.active_slot.and_then(|s| self.stage_page.slots[s]);
+            if self.stage_page.outgoing.is_some() {
+                animating = true;
+            }
+            if new_page_active != prev_page_active && f.playing && !theme::anim_off() {
+                animating = true;
+            }
+            // Keep animating while active-line words are still fading in.
+            if f.playing
+                && !theme::anim_off()
+                && let Some(ai) = new_page_active
+                && let Some(b) = layout.blocks.get(ai)
+                && !b.instrumental
+            {
+                for w in &b.words {
+                    let dur = if w.line_synced { STAGE_LINE_REVEAL_SECS } else { STAGE_WORD_REVEAL_SECS };
+                    let start = if w.line_synced { b.start } else { w.start };
+                    let e = t - start;
+                    if e >= 0.0 && e < dur {
+                        animating = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let stage_slots = if three_stage {
+            self.stage_page.slots
+        } else {
+            [solo_active, None, None]
+        };
+        let stage_active_slot = if three_stage { self.stage_page.active_slot } else { solo_active.map(|_| 0) };
+        let stage_outgoing = if three_stage { self.stage_page.outgoing } else { None };
         if self.effects && cfg.single_line {
             struct RowMeta {
                 first_word: usize,
@@ -1813,7 +1870,8 @@ impl View {
             let bar_w = rect.width() - cfg.pad.0 - cfg.pad.1 - cfg.size * 0.5;
             let mut row_texts: Vec<String> = Vec::new();
             let mut row_meta: Vec<RowMeta> = Vec::new();
-            let active_info = solo_active.map(|i| {
+            let fx_line_idx = if three_stage { stage_active } else { solo_active };
+            let active_info = fx_line_idx.map(|i| {
                 let b = &layout.blocks[i];
                 let row_y = solo_sel.map_or(0.0, |s| s.main.0);
                 let row_key = (row_y * 2.0).round() as i32;
@@ -1859,11 +1917,15 @@ impl View {
                 .collect();
             let active_arg = active_info.map(|(i, row_key, total_w, _)| (i, row_key, total_w, row_groups.as_slice(), bar_w));
             let is_inst = active_info.is_some_and(|(_, _, _, inst)| inst);
+            let page_ctx = three_stage.then_some(super::lyric_fx::PageContext {
+                active_slot: self.stage_page.active_slot,
+                page_cleared,
+            });
+            self.fx.set_page_context(page_ctx);
             self.fx.tick(f.now, t, f.playing, theme::anim_off(), f.lyrics.language.as_deref(), active_arg, is_inst);
             animating |= self.fx.is_animating();
         }
         let bg_gap = (cfg.size * 0.16).max(2.0);
-        let three_stage = cfg.single_line && cfg.stage_lines == 3;
         let bg_pop = if cfg.single_line && !three_stage {
             let p = theme::anim_bool_song(&ctx, ("solo-bg-pop", f.key), solo_sel.is_some_and(|s| s.bg.is_some()), 0.18);
             if p > 0.001 && p < 0.999 {
@@ -1884,61 +1946,6 @@ impl View {
         } else {
             0.0
         };
-        let last_sung = (0..lines_n).rev().find(|&i| !layout.blocks[i].instrumental);
-        let credits = layout.blocks.iter().position(|b| b.credits.is_some());
-        let credits_focused = credits.is_some() && last_sung.is_some_and(|i| scroll_time >= layout.blocks[i].start + layout.blocks[i].dur);
-        if credits_focused != self.credits_focused {
-            self.credits_focused = credits_focused;
-            new_lyric = true;
-        }
-        let stage_active = if three_stage {
-            if credits_focused || (last_sung_now.is_none() && first_active.is_none()) {
-                None
-            } else {
-                solo_active.filter(|&i| {
-                    let b = &layout.blocks[i];
-                    let is_last_non_credit = last_sung == Some(i) || (b.instrumental && layout.blocks.iter().skip(i + 1).all(|n| n.credits.is_some() || n.instrumental));
-                    !(is_last_non_credit && t > b.start + b.dur + 0.6)
-                })
-            }
-        } else {
-            None
-        };
-        if three_stage {
-            let prev_page_active = self.stage_page.active_slot.and_then(|s| self.stage_page.slots[s]);
-            self.stage_page.update(&layout.blocks, stage_active, f.now, jumped, theme::anim_off());
-            let new_page_active = self.stage_page.active_slot.and_then(|s| self.stage_page.slots[s]);
-            if self.stage_page.outgoing.is_some() {
-                animating = true;
-            }
-            if new_page_active != prev_page_active && f.playing && !theme::anim_off() {
-                animating = true;
-            }
-            // Keep animating while active-line words are still fading in.
-            if f.playing
-                && !theme::anim_off()
-                && let Some(ai) = new_page_active
-                && let Some(b) = layout.blocks.get(ai)
-                && !b.instrumental
-            {
-                for w in &b.words {
-                    let dur = if w.line_synced { STAGE_LINE_REVEAL_SECS } else { STAGE_WORD_REVEAL_SECS };
-                    let start = if w.line_synced { b.start } else { w.start };
-                    let e = t - start;
-                    if e >= 0.0 && e < dur {
-                        animating = true;
-                        break;
-                    }
-                }
-            }
-        }
-        let stage_slots = if three_stage {
-            self.stage_page.slots
-        } else {
-            [solo_active, None, None]
-        };
-        let stage_active_slot = if three_stage { self.stage_page.active_slot } else { solo_active.map(|_| 0) };
-        let stage_outgoing = if three_stage { self.stage_page.outgoing } else { None };
         // How far down its line the singing is: the latest sung word's row, or for a
         // line-synced line, as far as its time has gone.
         let line_h = cfg.line_h();
@@ -3639,13 +3646,8 @@ fn paint_words(
     let mut reveal_alphas = Vec::with_capacity(if solo_paint.and_then(|sp| sp.reveal).is_some() { words.len() } else { 0 });
     for (wi, w) in words.iter().enumerate() {
         let (row_dy, mut row_alpha) = solo_row(w);
-        let mut reveal_rise = 0.0f32;
         if let Some(rev) = solo_paint.and_then(|sp| sp.reveal) {
-            let (ra, ry) = stage_word_reveal(w.start, rev.line_start, w.line_synced, lit.t, rev.anim_off);
-            row_alpha *= ra;
-            reveal_rise = ry;
-        }
-        if solo_paint.and_then(|sp| sp.reveal).is_some() {
+            row_alpha *= stage_word_reveal(w.start, rev.line_start, w.line_synced, lit.t, rev.anim_off);
             reveal_alphas.push(row_alpha);
         }
         if row_alpha <= 0.004 {
@@ -3668,10 +3670,9 @@ fn paint_words(
         scratch[wi].1 = wob;
         let ov = fx.as_deref().and_then(|s| s.word_override(wi, lit.t));
         word_glyphs(ctx, w, lit, cfg, wob, atlas, ov.as_ref(), &mut scratch[wi].0);
-        let total_dy = row_dy + reveal_rise;
-        if total_dy.abs() > 1e-4 {
+        if row_dy.abs() > 1e-4 {
             for q in &mut scratch[wi].0 {
-                q.rect = q.rect.translate(vec2(0.0, total_dy));
+                q.rect = q.rect.translate(vec2(0.0, row_dy));
             }
         }
         let quads = &scratch[wi].0;
@@ -5025,9 +5026,8 @@ pub fn dev_off(what: &str) -> bool {
 }
 
 const STAGE_PAGE_CLEAR_SECS: f64 = 0.34;
-const STAGE_WORD_REVEAL_SECS: f64 = 0.26;
-const STAGE_LINE_REVEAL_SECS: f64 = 0.30;
-const STAGE_WORD_RISE_PX: f32 = 3.0;
+const STAGE_WORD_REVEAL_SECS: f64 = 0.38;
+const STAGE_LINE_REVEAL_SECS: f64 = 0.40;
 
 /// Progressive 3-line page-fill state for the desktop Canvas Stage glass bar.
 /// Lines fill slot 0 (top), then 1 (middle), then 2 (bottom) with no upcoming previews.
@@ -5041,7 +5041,9 @@ struct StagePage {
 }
 
 impl StagePage {
-    fn update(&mut self, blocks: &[Block], active_block: Option<usize>, now: f64, jumped: bool, anim_off: bool) {
+    /// Updates page slots and returns `true` when the page cleared outgoing lines
+    /// (4th line restart, instrumental break boundary, or end-of-song clear).
+    fn update(&mut self, blocks: &[Block], active_block: Option<usize>, now: f64, jumped: bool, anim_off: bool) -> bool {
         if let Some((_, start)) = self.outgoing
             && (anim_off || now - start >= STAGE_PAGE_CLEAR_SECS)
         {
@@ -5057,7 +5059,7 @@ impl StagePage {
                 self.slots = [None; 3];
                 self.active_slot = None;
             }
-            return;
+            return false;
         }
         let Some(cur) = valid_active else {
             if self.slots.iter().any(Option::is_some) {
@@ -5066,58 +5068,65 @@ impl StagePage {
                 }
                 self.slots = [None; 3];
                 self.active_slot = None;
+                return true;
             }
-            return;
+            return false;
         };
         if self.active_slot.and_then(|s| self.slots[s]) == Some(cur) {
-            return;
+            return false;
         }
         let cur_is_inst = blocks[cur].instrumental;
         let slot0_is_inst = self.slots[0].is_some_and(|i| blocks.get(i).is_some_and(|b| b.instrumental));
         if cur_is_inst || slot0_is_inst {
-            if self.slots.iter().any(Option::is_some) && !anim_off {
+            let had_any = self.slots.iter().any(Option::is_some);
+            if had_any && !anim_off {
                 self.outgoing = Some((self.slots, now));
             }
             self.slots = [Some(cur), None, None];
             self.active_slot = Some(0);
-            return;
+            return had_any;
         }
         if self.slots[0].is_none() {
             self.slots = [Some(cur), None, None];
             self.active_slot = Some(0);
+            false
         } else if self.slots[1].is_none() {
             self.slots[1] = Some(cur);
             self.active_slot = Some(1);
+            false
         } else if self.slots[2].is_none() {
             self.slots[2] = Some(cur);
             self.active_slot = Some(2);
+            false
         } else {
             if !anim_off {
                 self.outgoing = Some((self.slots, now));
             }
             self.slots = [Some(cur), None, None];
             self.active_slot = Some(0);
+            true
         }
     }
 }
 
-/// Computes `(alpha, rise_y_px)` for progressive word reveal on the active Canvas Stage line.
-/// Unsung future words remain hidden (`alpha == 0.0`) until reached. On line-synced tracks,
-/// the whole line fades in smoothly over `STAGE_LINE_REVEAL_SECS`.
-fn stage_word_reveal(word_start: f64, line_start: f64, line_synced: bool, t: f64, anim_off: bool) -> (f32, f32) {
+/// Computes pure-opacity alpha (`0.0..=1.0`) for progressive word reveal on the active
+/// Canvas Stage line with zero vertical displacement. Unsung future words remain hidden
+/// (`0.0`) until reached. Uses smooth sine ease-in-out over `STAGE_WORD_REVEAL_SECS`
+/// (or `STAGE_LINE_REVEAL_SECS` for line-synced tracks).
+fn stage_word_reveal(word_start: f64, line_start: f64, line_synced: bool, t: f64, anim_off: bool) -> f32 {
     let (start, dur) = if line_synced {
         (line_start, STAGE_LINE_REVEAL_SECS)
     } else {
         (word_start, STAGE_WORD_REVEAL_SECS)
     };
     if t < start {
-        return (0.0, 0.0);
+        return 0.0;
     }
     if anim_off {
-        return (1.0, 0.0);
+        return 1.0;
     }
-    let p = EASE_OUT.at(((t - start) / dur).clamp(0.0, 1.0) as f32);
-    (p, (1.0 - p) * STAGE_WORD_RISE_PX)
+    let u = ((t - start) / dur).clamp(0.0, 1.0) as f32;
+    0.5 - 0.5 * (u * std::f32::consts::PI).cos()
 }
 
 #[cfg(test)]
@@ -6175,83 +6184,85 @@ mod tests {
         ];
 
         let mut page = super::StagePage::default();
-        // Fill slots 0 -> 1 -> 2 with NO upcoming previews.
-        page.update(&blocks, Some(0), 1.0, false, false);
+        // Fill slots 0 -> 1 -> 2 with NO upcoming previews and no page clear.
+        assert!(!page.update(&blocks, Some(0), 1.0, false, false));
         assert_eq!(page.slots, [Some(0), None, None]);
         assert_eq!(page.active_slot, Some(0));
         assert!(page.outgoing.is_none());
 
-        page.update(&blocks, Some(1), 2.0, false, false);
+        assert!(!page.update(&blocks, Some(1), 2.0, false, false));
         assert_eq!(page.slots, [Some(0), Some(1), None]);
         assert_eq!(page.active_slot, Some(1));
 
-        page.update(&blocks, Some(2), 3.0, false, false);
+        assert!(!page.update(&blocks, Some(2), 3.0, false, false));
         assert_eq!(page.slots, [Some(0), Some(1), Some(2)]);
         assert_eq!(page.active_slot, Some(2));
 
         // 4th line triggers outgoing fade of all 3 lines and restarts at slot 0.
-        page.update(&blocks, Some(3), 4.0, false, false);
+        assert!(page.update(&blocks, Some(3), 4.0, false, false));
         assert_eq!(page.slots, [Some(3), None, None]);
         assert_eq!(page.active_slot, Some(0));
         assert_eq!(page.outgoing, Some(([Some(0), Some(1), Some(2)], 4.0)));
 
         // Outgoing expires cleanly after STAGE_PAGE_CLEAR_SECS.
-        page.update(&blocks, Some(3), 4.0 + super::STAGE_PAGE_CLEAR_SECS + 0.01, false, false);
+        assert!(!page.update(&blocks, Some(3), 4.0 + super::STAGE_PAGE_CLEAR_SECS + 0.01, false, false));
         assert!(page.outgoing.is_none());
 
         // Instrumental gap clears existing vocal lines and shows break solo at slot 0.
-        page.update(&blocks, Some(4), 5.0, false, false);
+        assert!(page.update(&blocks, Some(4), 5.0, false, false));
         assert_eq!(page.slots, [Some(4), None, None]);
         assert_eq!(page.active_slot, Some(0));
         assert_eq!(page.outgoing, Some(([Some(3), None, None], 5.0)));
 
         // Next vocal after instrumental clears the instrumental slot and starts fresh at slot 0.
-        page.update(&blocks, Some(5), 6.0, false, false);
+        assert!(page.update(&blocks, Some(5), 6.0, false, false));
         assert_eq!(page.slots, [Some(5), None, None]);
         assert_eq!(page.active_slot, Some(0));
         assert_eq!(page.outgoing, Some(([Some(4), None, None], 6.0)));
 
         // End of song clears cleanly.
-        page.update(&blocks, None, 7.0, false, false);
+        assert!(page.update(&blocks, None, 7.0, false, false));
         assert_eq!(page.slots, [None, None, None]);
         assert_eq!(page.active_slot, None);
         assert_eq!(page.outgoing, Some(([Some(5), None, None], 7.0)));
 
-        // Seek/jump resets immediately without outgoing trail.
-        page.update(&blocks, Some(2), 8.0, true, false);
+        // Seek/jump resets immediately without outgoing trail or page_cleared flag.
+        assert!(!page.update(&blocks, Some(2), 8.0, true, false));
         assert_eq!(page.slots, [Some(2), None, None]);
         assert_eq!(page.active_slot, Some(0));
         assert!(page.outgoing.is_none());
 
         // Reduced motion / anim_off transitions are instant with no outgoing fade.
-        page.update(&blocks, None, 8.9, true, true);
-        page.update(&blocks, Some(3), 9.0, false, true);
-        page.update(&blocks, Some(5), 9.1, false, true);
-        page.update(&blocks, Some(0), 9.2, false, true);
+        assert!(!page.update(&blocks, None, 8.9, true, true));
+        assert!(!page.update(&blocks, Some(3), 9.0, false, true));
+        assert!(!page.update(&blocks, Some(5), 9.1, false, true));
+        assert!(!page.update(&blocks, Some(0), 9.2, false, true));
         assert_eq!(page.slots, [Some(3), Some(5), Some(0)]);
-        page.update(&blocks, Some(1), 9.3, false, true);
+        assert!(page.update(&blocks, Some(1), 9.3, false, true));
         assert_eq!(page.slots, [Some(1), None, None]);
         assert!(page.outgoing.is_none());
     }
 
     #[test]
     fn stage_word_reveal_hides_future_words_and_supports_line_sync_and_anim_off() {
-        // Word-synced: hidden before word_start, fades in with subtle rise, settles to (1.0, 0.0).
-        assert_eq!(super::stage_word_reveal(5.0, 4.0, false, 4.99, false), (0.0, 0.0));
-        let (mid_a, mid_y) = super::stage_word_reveal(5.0, 4.0, false, 5.10, false);
-        assert!(mid_a > 0.2 && mid_a < 0.99, "word should be mid-fade: {mid_a}");
-        assert!(mid_y > 0.0 && mid_y < super::STAGE_WORD_RISE_PX, "word should have subtle rise: {mid_y}");
-        let (end_a, end_y) = super::stage_word_reveal(5.0, 4.0, false, 5.30, false);
-        assert!((end_a - 1.0).abs() < 1e-4 && end_y.abs() < 1e-4);
+        // Word-synced: hidden before word_start, pure-opacity sine ease-in-out over 0.38 s.
+        assert_eq!(super::stage_word_reveal(5.0, 4.0, false, 4.99, false), 0.0);
+        let early = super::stage_word_reveal(5.0, 4.0, false, 5.05, false);
+        let mid = super::stage_word_reveal(5.0, 4.0, false, 5.19, false);
+        let late = super::stage_word_reveal(5.0, 4.0, false, 5.33, false);
+        assert!(early > 0.0 && early < 0.15, "ease-in should start softly: {early}");
+        assert!((mid - 0.5).abs() < 0.03, "midpoint should be ~0.5 for sine ease-in-out: {mid}");
+        assert!(late > 0.85 && late < 1.0, "ease-out should finish softly: {late}");
+        assert!((super::stage_word_reveal(5.0, 4.0, false, 5.38, false) - 1.0).abs() < 1e-4);
 
-        // Line-synced: hidden before line_start, whole line fades in smoothly over STAGE_LINE_REVEAL_SECS.
-        assert_eq!(super::stage_word_reveal(9.0, 4.0, true, 3.99, false), (0.0, 0.0));
-        let (ls_a, _) = super::stage_word_reveal(9.0, 4.0, true, 4.15, false);
-        assert!(ls_a > 0.2 && ls_a < 0.99, "line-synced word should fade in with line start: {ls_a}");
-        assert_eq!(super::stage_word_reveal(9.0, 4.0, true, 4.35, false).0, 1.0);
+        // Line-synced: hidden before line_start, whole line fades in smoothly over 0.40 s.
+        assert_eq!(super::stage_word_reveal(9.0, 4.0, true, 3.99, false), 0.0);
+        let ls_mid = super::stage_word_reveal(9.0, 4.0, true, 4.20, false);
+        assert!((ls_mid - 0.5).abs() < 0.03, "line-synced midpoint should be ~0.5: {ls_mid}");
+        assert_eq!(super::stage_word_reveal(9.0, 4.0, true, 4.41, false), 1.0);
 
-        // Reduced motion / anim_off: instant reveal with zero rise.
-        assert_eq!(super::stage_word_reveal(5.0, 4.0, false, 4.99, true), (0.0, 0.0));
-        assert_eq!(super::stage_word_reveal(5.0, 4.0, false, 5.00, true), (1.0, 0.0));
+        // Reduced motion / anim_off: instant reveal.
+        assert_eq!(super::stage_word_reveal(5.0, 4.0, false, 4.99, true), 0.0);
+        assert_eq!(super::stage_word_reveal(5.0, 4.0, false, 5.00, true), 1.0);
     }
 }
