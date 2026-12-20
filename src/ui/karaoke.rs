@@ -3557,8 +3557,10 @@ fn paint_words(
         let alpha_mul = ov.map_or(1.0, |o| o.alpha_mul);
         let skew_tan = ov.map_or(0.0, |o| o.skew_tan);
         let smear_alpha = ov.map_or(0.0, |o| o.smear_alpha);
+        let smear_color = ov.and_then(|o| o.smear_color);
         let rgb_split = ov.map_or(0.0, |o| o.rgb_split);
         let glitch_slice = ov.map_or(0.0, |o| o.glitch_slice);
+        let slash_split = ov.map_or(0.0, |o| o.slash_split);
         let shimmer_pos = ov.and_then(|o| o.shimmer_pos);
         let prism_phase = ov.and_then(|o| o.prism_phase);
         let ghost_echo = ov.and_then(|o| o.ghost_echo);
@@ -3578,9 +3580,15 @@ fn paint_words(
             let ramp = lit_gradient(&r, q.letter, q.letters, word_box, &look, w.letters, w.rtl);
             let (alpha, cuts) = (|x: f32| ramp.at(x), ramp.cuts());
             if smear_alpha > 0.01 {
-                let trail_col = Color32::from_rgb(164, 242, 255);
-                for &(dx, a_k) in &[(-9.0f32, 0.10f32), (-5.5, 0.20), (-2.5, 0.34)] {
-                    let tc = theme::with_alpha(trail_col, look.opacity * eff_op * smear_alpha * a_k);
+                let trail_col = smear_color.unwrap_or(Color32::from_rgb(164, 242, 255));
+                let eff_smear = smear_alpha.min(1.0);
+                let copies: &[(f32, f32)] = if smear_alpha > 1.0 {
+                    &[(-14.5f32, 0.08f32), (-10.0, 0.16), (-6.0, 0.26), (-2.5, 0.38)]
+                } else {
+                    &[(-9.0f32, 0.10f32), (-5.5, 0.20), (-2.5, 0.34)]
+                };
+                for &(dx, a_k) in copies {
+                    let tc = theme::with_alpha(trail_col, look.opacity * eff_op * eff_smear * a_k);
                     let tr = r.translate(vec2(dx * xf.scale, 0.0));
                     let tr_cuts = [cuts[0] + dx * xf.scale, cuts[1] + dx * xf.scale];
                     let tr_alpha = |x: f32| ramp.at(x - dx * xf.scale);
@@ -3639,6 +3647,28 @@ fn paint_words(
                     let v0 = uv_lerp(q.uv.top(), q.uv.bottom(), (sy0 - r.top()) / rh);
                     let v1 = uv_lerp(q.uv.top(), q.uv.bottom(), (sy1 - r.top()) / rh);
                     let sr = Rect::from_min_max(pos2(r.left() + bdx, sy0), pos2(r.right() + bdx, sy1));
+                    let suv = Rect::from_min_max(pos2(q.uv.left(), v0), pos2(q.uv.right(), v1));
+                    let b_cuts = [cuts[0] + bdx, cuts[1] + bdx];
+                    let b_alpha = |x: f32| ramp.at(x - bdx);
+                    push_quad(&mut m, sr, suv, color, b_alpha, &b_cuts);
+                }
+            } else if slash_split.abs() > 0.01 {
+                // Upper/lower recoil split across the word's horizontal centerline (Slash).
+                let mid = word_box.center().y;
+                let rh = r.height().max(1e-6);
+                let bands = [
+                    (word_box.top() - 2.0, mid, slash_split * xf.scale, -slash_split * 0.35 * xf.scale),
+                    (mid, word_box.bottom() + 2.0, -slash_split * xf.scale, slash_split * 0.35 * xf.scale),
+                ];
+                for (by0, by1, bdx, bdy) in bands {
+                    let sy0 = r.top().max(by0);
+                    let sy1 = r.bottom().min(by1);
+                    if sy1 <= sy0 + 0.05 {
+                        continue;
+                    }
+                    let v0 = uv_lerp(q.uv.top(), q.uv.bottom(), (sy0 - r.top()) / rh);
+                    let v1 = uv_lerp(q.uv.top(), q.uv.bottom(), (sy1 - r.top()) / rh);
+                    let sr = Rect::from_min_max(pos2(r.left() + bdx, sy0 + bdy), pos2(r.right() + bdx, sy1 + bdy));
                     let suv = Rect::from_min_max(pos2(q.uv.left(), v0), pos2(q.uv.right(), v1));
                     let b_cuts = [cuts[0] + bdx, cuts[1] + bdx];
                     let b_alpha = |x: f32| ramp.at(x - bdx);
