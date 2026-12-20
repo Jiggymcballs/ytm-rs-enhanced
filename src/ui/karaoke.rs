@@ -3553,6 +3553,7 @@ fn paint_words(
         let alpha_mul = ov.map_or(1.0, |o| o.alpha_mul);
         let skew_tan = ov.map_or(0.0, |o| o.skew_tan);
         let smear_alpha = ov.map_or(0.0, |o| o.smear_alpha);
+        let rgb_split = ov.map_or(0.0, |o| o.rgb_split);
         let word_box = {
             let (cx, tx, sx) = wob.unwrap_or((0.0, 0.0, 1.0));
             let f = |x: f32| cx + (x - cx) * sx + tx + gap_dx;
@@ -3576,6 +3577,16 @@ fn paint_words(
                     let tr_cuts = [cuts[0] + dx * xf.scale, cuts[1] + dx * xf.scale];
                     let tr_alpha = |x: f32| ramp.at(x - dx * xf.scale);
                     push_quad_styled(&mut m, tr, q.uv, tc, tc, skew_tan, word_baseline_y, tr_alpha, &tr_cuts);
+                }
+            }
+            if rgb_split > 0.01 {
+                let shift = rgb_split * xf.scale;
+                for &(dx, col) in &[(-shift, Color32::from_rgb(255, 56, 196)), (shift, Color32::from_rgb(44, 240, 255))] {
+                    let sc = theme::with_alpha(col, look.opacity * eff_op * alpha_mul * 0.62);
+                    let sr = r.translate(vec2(dx, 0.0));
+                    let s_cuts = [cuts[0] + dx, cuts[1] + dx];
+                    let s_alpha = |x: f32| ramp.at(x - dx);
+                    push_quad(&mut m, sr, q.uv, sc, s_alpha, &s_cuts);
                 }
             }
             if let Some((width, stroke)) = cfg.stroke {
