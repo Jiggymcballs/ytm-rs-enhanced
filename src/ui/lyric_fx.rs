@@ -37,22 +37,30 @@ pub enum EffectKind {
     World,
     Moon,
     Crown,
+    Time,
+    Bloom,
+    Galaxy,
     Lightning,
     Fire,
     Glitch,
+    Shatter,
     Crimson,
+    Aurora,
     Stars,
     Wave,
+    Wind,
     Rain,
     Snow,
+    Ghost,
     Float,
+    Abyss,
     Disintegrate,
 }
 
 impl EffectKind {
-    /// All fifteen effect kinds in display / preview order.
+    /// All twenty-three effect kinds in display / preview order.
     #[cfg(any(debug_assertions, test))]
-    pub const ALL: [EffectKind; 15] = [
+    pub const ALL: [EffectKind; 23] = [
         EffectKind::Sun,
         EffectKind::Wave,
         EffectKind::Stars,
@@ -68,28 +76,45 @@ impl EffectKind {
         EffectKind::Glitch,
         EffectKind::Crimson,
         EffectKind::Crown,
+        EffectKind::Aurora,
+        EffectKind::Ghost,
+        EffectKind::Wind,
+        EffectKind::Shatter,
+        EffectKind::Time,
+        EffectKind::Bloom,
+        EffectKind::Abyss,
+        EffectKind::Galaxy,
     ];
 
     /// Fixed priority used to pick one effect per line:
-    /// Split-gap center-motif effects stay highest (Heart > Sun > World > Moon > Crown),
-    /// followed by non-gap effects (Lightning > Fire > Glitch > Crimson > Stars > Wave >
-    /// Rain > Snow > Float > Disintegrate).
+    /// Split-gap center-motif effects stay highest (Heart > Sun > World > Moon > Crown >
+    /// Time > Bloom > Galaxy), followed by non-gap effects (Lightning > Fire > Glitch >
+    /// Shatter > Crimson > Aurora > Stars > Wave > Wind > Rain > Snow > Ghost > Float >
+    /// Abyss > Disintegrate).
     pub const fn priority(self) -> u8 {
         match self {
-            Self::Heart => 14,
-            Self::Sun => 13,
-            Self::World => 12,
-            Self::Moon => 11,
-            Self::Crown => 10,
-            Self::Lightning => 9,
-            Self::Fire => 8,
-            Self::Glitch => 7,
-            Self::Crimson => 6,
-            Self::Stars => 5,
-            Self::Wave => 4,
-            Self::Rain => 3,
-            Self::Snow => 2,
-            Self::Float => 1,
+            Self::Heart => 22,
+            Self::Sun => 21,
+            Self::World => 20,
+            Self::Moon => 19,
+            Self::Crown => 18,
+            Self::Time => 17,
+            Self::Bloom => 16,
+            Self::Galaxy => 15,
+            Self::Lightning => 14,
+            Self::Fire => 13,
+            Self::Glitch => 12,
+            Self::Shatter => 11,
+            Self::Crimson => 10,
+            Self::Aurora => 9,
+            Self::Stars => 8,
+            Self::Wave => 7,
+            Self::Wind => 6,
+            Self::Rain => 5,
+            Self::Snow => 4,
+            Self::Ghost => 3,
+            Self::Float => 2,
+            Self::Abyss => 1,
             Self::Disintegrate => 0,
         }
     }
@@ -112,12 +137,24 @@ impl EffectKind {
             Self::Glitch => 13,
             Self::Crimson => 14,
             Self::Crown => 15,
+            Self::Aurora => 16,
+            Self::Ghost => 17,
+            Self::Wind => 18,
+            Self::Shatter => 19,
+            Self::Time => 20,
+            Self::Bloom => 21,
+            Self::Abyss => 22,
+            Self::Galaxy => 23,
         }
     }
 
-    /// Only center-motif effects (Sun, Heart, World, Moon, Crown) open a mid-line split gap.
+    /// Only center-motif effects (Sun, Heart, World, Moon, Crown, Time, Bloom, Galaxy) open
+    /// a mid-line split gap.
     pub const fn uses_split_gap(self) -> bool {
-        matches!(self, Self::Sun | Self::Heart | Self::World | Self::Moon | Self::Crown)
+        matches!(
+            self,
+            Self::Sun | Self::Heart | Self::World | Self::Moon | Self::Crown | Self::Time | Self::Bloom | Self::Galaxy
+        )
     }
 
     /// Subtle tint blended into the dark readability scrim behind the active effect line.
@@ -138,6 +175,14 @@ impl EffectKind {
             Self::Glitch => Color32::from_rgb(212, 82, 232),
             Self::Crimson => Color32::from_rgb(196, 28, 52),
             Self::Crown => Color32::from_rgb(246, 212, 128),
+            Self::Aurora => Color32::from_rgb(84, 236, 196),
+            Self::Ghost => Color32::from_rgb(174, 192, 214),
+            Self::Wind => Color32::from_rgb(156, 226, 240),
+            Self::Shatter => Color32::from_rgb(196, 238, 255),
+            Self::Time => Color32::from_rgb(236, 204, 134),
+            Self::Bloom => Color32::from_rgb(255, 168, 202),
+            Self::Abyss => Color32::from_rgb(76, 62, 178),
+            Self::Galaxy => Color32::from_rgb(152, 118, 248),
         }
     }
 }
@@ -176,6 +221,14 @@ pub fn classify_word(raw: &str) -> Option<EffectKind> {
         "neon" | "glitch" | "static" | "cyber" | "laser" | "pulse" | "synth" | "echo" => Some(EffectKind::Glitch),
         "blood" | "crimson" | "bleed" | "bleeding" | "scar" | "scars" | "venom" | "poison" => Some(EffectKind::Crimson),
         "crown" | "king" | "queen" | "throne" | "royal" | "diamond" | "diamonds" => Some(EffectKind::Crown),
+        "aurora" | "borealis" | "horizon" | "prism" | "rainbow" | "iridescent" | "vivid" | "spectrum" => Some(EffectKind::Aurora),
+        "ghost" | "ghosts" | "phantom" | "shadow" | "shadows" | "haunt" | "haunted" | "whisper" | "whispers" | "spirit" => Some(EffectKind::Ghost),
+        "wind" | "winds" | "breeze" | "gust" | "gale" | "hurricane" | "tornado" | "whirlwind" | "drift" => Some(EffectKind::Wind),
+        "shatter" | "shattered" | "glass" | "mirror" | "mirrors" | "crystal" | "crack" | "cracked" | "fracture" => Some(EffectKind::Shatter),
+        "time" | "clock" | "clocks" | "hour" | "hours" | "minute" | "minutes" | "second" | "seconds" | "forever" | "eternal" | "eternity" => Some(EffectKind::Time),
+        "bloom" | "blossom" | "flower" | "flowers" | "rose" | "roses" | "petal" | "petals" | "spring" | "garden" => Some(EffectKind::Bloom),
+        "void" | "abyss" | "gravity" | "weightless" | "falling" | "fall" | "sink" | "sinking" | "drown" | "drowning" => Some(EffectKind::Abyss),
+        "galaxy" | "universe" | "cosmos" | "cosmic" | "nebula" | "orbit" | "planet" | "planets" | "comet" | "meteor" => Some(EffectKind::Galaxy),
         _ => None,
     }
 }
@@ -320,6 +373,12 @@ pub enum ParticleShape {
     Ripple,
     Snowflake6,
     Droplet,
+    Bokeh,
+    WispyMist,
+    WindFleck,
+    Shard,
+    Petal,
+    Comet,
 }
 
 /// One live particle inside [`ParticlePool`].
@@ -487,8 +546,12 @@ pub struct WordOverride {
     pub rgb_split: f32,
     /// Horizontal band slice-shift amplitude (px) for Glitch trigger flicker (0 = off).
     pub glitch_slice: f32,
-    /// Optional normalized (`0..=1`) metallic shimmer sweep position across the word (Crown).
+    /// Optional normalized (`0..=1`) metallic shimmer sweep position across the word (Crown/Shatter).
     pub shimmer_pos: Option<f32>,
+    /// Optional horizontal prismatic phase (`0..1`) for Aurora multi-stop word shimmer.
+    pub prism_phase: Option<f32>,
+    /// Optional normalized (`0..1`) echo progress for Ghost translucent rising/fading copies.
+    pub ghost_echo: Option<f32>,
     /// Replacement lit color for the word (None = keep theme color).
     pub lit_color: Option<Color32>,
     /// Optional bottom gradient color for vertical gradient words (Float).
@@ -1077,6 +1140,113 @@ impl State {
                     ..Default::default()
                 })
             }
+            EffectKind::Aurora => {
+                let p = if self.reduced_motion { 0.25 } else { (self.phase * 0.24 + gi as f32 * 0.19).rem_euclid(1.0) };
+                let tint = aurora_palette(p);
+                let glow = aurora_palette((p + 0.18).rem_euclid(1.0));
+                Some(WordOverride {
+                    gap_dx,
+                    prism_phase: Some(p),
+                    lit_color: Some(tint),
+                    alpha_mul: 1.0,
+                    glow: Some((glow, 7.4, 0.72, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Ghost => {
+                let breathe = if self.reduced_motion { 0.90 } else { 0.80 + 0.16 * (self.phase * 2.2 + gi as f32).sin().abs() };
+                let echo = if !self.reduced_motion && elapsed < 0.62 { Some((elapsed / 0.62).clamp(0.0, 1.0)) } else { None };
+                Some(WordOverride {
+                    gap_dx,
+                    ghost_echo: echo,
+                    lit_color: Some(Color32::from_rgb(218, 228, 242)),
+                    alpha_mul: breathe,
+                    glow: Some((Color32::from_rgb(172, 192, 218), 7.0, 0.62 * breathe, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Wind => {
+                let gust = if self.reduced_motion { 0.4 } else { (1.0 - ease_out_cubic((elapsed / 0.75).clamp(0.0, 1.0))) * 0.75 + 0.25 };
+                let skew = 0.04 + 0.12 * gust;
+                Some(WordOverride {
+                    gap_dx,
+                    skew_tan: skew,
+                    lit_color: Some(Color32::from_rgb(198, 240, 248)),
+                    alpha_mul: 1.0,
+                    glow: Some((Color32::from_rgb(126, 218, 238), 6.2, 0.62, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Shatter => {
+                let (jx, jy) = if !self.reduced_motion && elapsed < 0.08 {
+                    let env = 1.0 - elapsed / 0.08;
+                    let step = (elapsed * 90.0).floor();
+                    let sx = if (step as i32 + gi as i32) % 2 == 0 { 1.0 } else { -1.0 };
+                    (sx * 1.45 * env, -0.75 * env)
+                } else {
+                    (0.0, 0.0)
+                };
+                let glint_sweep = if !self.reduced_motion && elapsed < 0.28 { Some((elapsed / 0.28).clamp(0.0, 1.0)) } else { None };
+                Some(WordOverride {
+                    gap_dx: gap_dx + jx,
+                    lift_y: jy,
+                    shimmer_pos: glint_sweep,
+                    lit_color: Some(Color32::from_rgb(242, 250, 255)),
+                    alpha_mul: 1.0,
+                    glow: Some((Color32::from_rgb(168, 234, 255), 4.6, 0.60, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Time => {
+                let tick_pulse = if self.reduced_motion {
+                    0.5
+                } else {
+                    let f = self.phase.rem_euclid(1.0);
+                    (-((f - 0.08) / 0.09).powi(2)).exp()
+                };
+                let tint = theme::lerp_color(Color32::from_rgb(238, 218, 170), Color32::from_rgb(255, 244, 212), tick_pulse * 0.45);
+                Some(WordOverride {
+                    gap_dx,
+                    lit_color: Some(tint),
+                    alpha_mul: 1.0,
+                    glow: Some((Color32::from_rgb(228, 186, 104), 6.8 + 1.4 * tick_pulse, 0.66 + 0.18 * tick_pulse, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Bloom => {
+                Some(WordOverride {
+                    gap_dx,
+                    lit_color: Some(Color32::from_rgb(255, 246, 232)),
+                    grad_bottom: Some(Color32::from_rgb(255, 174, 206)),
+                    alpha_mul: 1.0,
+                    glow: Some((Color32::from_rgb(255, 148, 188), 7.0, 0.68, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Abyss => {
+                let sink = if self.reduced_motion { 1.0 } else { ease_out_cubic((elapsed / 0.42).clamp(0.0, 1.0)) };
+                let lift_y = 3.0 * sink;
+                Some(WordOverride {
+                    gap_dx,
+                    lift_y,
+                    lit_color: Some(Color32::from_rgb(154, 140, 250)),
+                    grad_bottom: Some(Color32::from_rgb(84, 72, 168)),
+                    alpha_mul: 1.0,
+                    glow: Some((Color32::from_rgb(92, 74, 212), 7.4, 0.74, tag)),
+                    ..Default::default()
+                })
+            }
+            EffectKind::Galaxy => {
+                let shimmer = if self.reduced_motion { 0.5 } else { 0.5 + 0.5 * (self.phase * 4.4 + gi as f32 * 1.1).sin() };
+                Some(WordOverride {
+                    gap_dx,
+                    lit_color: Some(Color32::from_rgb(208, 174, 255)),
+                    grad_bottom: Some(Color32::from_rgb(136, 228, 255)),
+                    alpha_mul: 1.0,
+                    glow: Some((Color32::from_rgb(154, 118, 255), 7.6 + 0.9 * shimmer, 0.70 + 0.14 * shimmer, tag)),
+                    ..Default::default()
+                })
+            }
         }
     }
 
@@ -1155,10 +1325,15 @@ impl State {
         }
         let mut shapes = vec![Shape::mesh(mesh)];
 
-        // Rain: faint cool mist tint along the bottom of the scrim.
-        if self.scrim_kind == Some(EffectKind::Rain) {
+        // Rain / Ghost: bottom-weighted atmospheric fog or mist band inside the scrim.
+        if matches!(self.scrim_kind, Some(EffectKind::Rain | EffectKind::Ghost)) {
             let mist_top = bar.center().y;
-            let mist_col = theme::with_alpha(Color32::from_rgb(112, 174, 226), 0.15 * a);
+            let mist_col = if self.scrim_kind == Some(EffectKind::Rain) {
+                theme::with_alpha(Color32::from_rgb(112, 174, 226), 0.15 * a)
+            } else {
+                let creep = if self.reduced_motion { 1.0 } else { 0.85 + 0.15 * (self.phase * 1.4).sin() };
+                theme::with_alpha(Color32::from_rgb(168, 182, 204), 0.16 * a * creep)
+            };
             let mut mist = Mesh::default();
             let my = [mist_top, bar.bottom() - 3.0, bar.bottom()];
             for (yi, &y) in my.iter().enumerate() {
@@ -1181,11 +1356,30 @@ impl State {
             shapes.push(Shape::mesh(mist));
         }
 
-        // Under-word soft radial glows for Fire (breathing heat), Crimson (heartbeat halo),
-        // and Lightning (brief white-cyan flash aura on trigger).
+        // Aurora: 3 translucent undulating vertical ribbon curtains blended inside the scrim.
+        if self.scrim_kind == Some(EffectKind::Aurora) {
+            paint_aurora_curtains(&mut shapes, bar, a, self.phase, self.reduced_motion);
+        }
+
+        // Under-word and gap-centered environmental scrim anchors.
         if let Some(active) = &self.active {
             let ignite = ease_out_cubic(self.motif_ignite);
             if ignite > 0.01 {
+                // Gap-centered scrim washes for Bloom and Galaxy.
+                if let Some(gc) = active.gap_screen_center {
+                    match active.kind {
+                        EffectKind::Bloom => {
+                            shapes.push(soft_ellipse_shape(gc + vec2(0.0, 2.0), 54.0, 18.0, theme::with_alpha(Color32::from_rgb(255, 152, 194), 0.18 * a * ignite)));
+                            shapes.push(soft_ellipse_shape(gc, 30.0, 12.0, theme::with_alpha(Color32::from_rgb(255, 224, 232), 0.14 * a * ignite)));
+                        }
+                        EffectKind::Galaxy => {
+                            shapes.push(soft_ellipse_shape(gc + vec2(-18.0, -1.0), 52.0, 17.0, theme::with_alpha(Color32::from_rgb(104, 72, 220), 0.22 * a * ignite)));
+                            shapes.push(soft_ellipse_shape(gc + vec2(18.0, 1.0), 48.0, 16.0, theme::with_alpha(Color32::from_rgb(196, 86, 224), 0.16 * a * ignite)));
+                            shapes.push(soft_ellipse_shape(gc + vec2(6.0, -2.0), 34.0, 12.0, theme::with_alpha(Color32::from_rgb(82, 212, 246), 0.14 * a * ignite)));
+                        }
+                        _ => {}
+                    }
+                }
                 for &gi in &active.matched_groups {
                     let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
                     let (w_start, _) = active.group_times[gi];
@@ -1210,6 +1404,12 @@ impl State {
                             let ry = 11.5 + 3.5 * beat;
                             shapes.push(soft_ellipse_shape(c, rx * 1.3, ry * 1.2, theme::with_alpha(Color32::from_rgb(148, 12, 30), (0.20 + 0.22 * beat) * ignite)));
                             shapes.push(soft_ellipse_shape(c, rx * 0.8, ry * 0.78, theme::with_alpha(Color32::from_rgb(212, 26, 52), (0.16 + 0.22 * beat) * ignite)));
+                        }
+                        EffectKind::Abyss => {
+                            let c = pos2(kw_rect.center().x, kw_rect.bottom() + 2.0);
+                            let rx = (kw_rect.width() * 0.75).max(24.0);
+                            shapes.push(soft_ellipse_shape(c, rx * 1.3, 13.0, theme::with_alpha(Color32::from_rgb(10, 8, 28), 0.46 * ignite)));
+                            shapes.push(soft_ellipse_shape(c, rx * 0.85, 8.5, theme::with_alpha(Color32::from_rgb(66, 48, 168), 0.22 * ignite)));
                         }
                         EffectKind::Lightning if !self.reduced_motion && elapsed < 0.18 => {
                             let flash = 1.0 - elapsed / 0.18;
@@ -1289,10 +1489,62 @@ impl State {
                         paint_crown_motif(&clipped, c, gap_open, ignite, phase, reduced);
                     }
                 }
+                EffectKind::Time => {
+                    if let Some(c) = active.gap_screen_center
+                        && gap_open > 0.05
+                    {
+                        paint_time_motif(&clipped, c, gap_open, ignite, phase, reduced);
+                    }
+                }
+                EffectKind::Bloom => {
+                    if let Some(c) = active.gap_screen_center
+                        && gap_open > 0.05
+                    {
+                        paint_bloom_motif(&clipped, c, gap_open, ignite, phase, reduced);
+                    }
+                }
+                EffectKind::Galaxy => {
+                    if let Some(c) = active.gap_screen_center
+                        && gap_open > 0.05
+                    {
+                        paint_galaxy_motif(&clipped, c, gap_open, ignite, phase, reduced);
+                    }
+                }
                 EffectKind::Wave => {
                     if ignite > 0.01 {
                         let base_y = active.row_bounds.map_or(bar.bottom() - 4.0, |(_, _, b, _, _)| b + 2.5);
                         paint_wave_overlay(&clipped, bar, base_y, ignite, phase, reduced);
+                    }
+                }
+                EffectKind::Wind => {
+                    if ignite > 0.01 {
+                        paint_wind_ribbons(&clipped, bar, ignite, phase, reduced);
+                    }
+                }
+                EffectKind::Shatter => {
+                    for &gi in &active.matched_groups {
+                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                        let (w_start, _) = active.group_times[gi];
+                        let elapsed = if active.line_synced {
+                            active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
+                        } else if self.last_song_t >= w_start {
+                            (self.last_song_t - w_start) as f32
+                        } else {
+                            continue;
+                        };
+                        if elapsed <= 0.50 || reduced {
+                            paint_shatter_fractures(&clipped, kw_rect, fx_clip, elapsed, gi, reduced);
+                        }
+                    }
+                }
+                EffectKind::Abyss => {
+                    for &gi in &active.matched_groups {
+                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                        let (w_start, _) = active.group_times[gi];
+                        if !active.line_synced && self.last_song_t < w_start {
+                            continue;
+                        }
+                        paint_abyss_ripples(&clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
                     }
                 }
                 EffectKind::Lightning => {
@@ -1332,7 +1584,7 @@ impl State {
                         paint_crimson_beads(&clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
                     }
                 }
-                EffectKind::Stars | EffectKind::Disintegrate | EffectKind::Float | EffectKind::Fire | EffectKind::Rain | EffectKind::Snow => {}
+                EffectKind::Stars | EffectKind::Disintegrate | EffectKind::Float | EffectKind::Fire | EffectKind::Rain | EffectKind::Snow | EffectKind::Aurora | EffectKind::Ghost => {}
             }
         }
 
@@ -1408,6 +1660,37 @@ impl State {
                 }
                 ParticleShape::Droplet => {
                     paint_droplet(&clipped, p.pos, p.size, col);
+                }
+                ParticleShape::Bokeh => {
+                    let r = p.size.max(1.2);
+                    clipped.circle_filled(p.pos, r * 1.45, col.gamma_multiply(0.24));
+                    clipped.circle_filled(p.pos, r, col.gamma_multiply(0.55));
+                    clipped.circle_stroke(p.pos, r, Stroke::new(0.7, col.gamma_multiply(0.85)));
+                }
+                ParticleShape::WispyMist => {
+                    let r = p.size * (1.0 + 1.15 * life_t);
+                    clipped.circle_filled(p.pos, r, col.gamma_multiply(0.22));
+                    clipped.circle_filled(p.pos, r * 0.55, col.gamma_multiply(0.26));
+                }
+                ParticleShape::WindFleck => {
+                    let dir = p.vel.normalized();
+                    let len = p.size.max(4.0);
+                    clipped.line_segment([p.pos - dir * len, p.pos + dir * (len * 0.3)], Stroke::new(0.95, col));
+                }
+                ParticleShape::Shard => {
+                    let ang = p.phase + p.age * 6.5;
+                    paint_glass_shard(&clipped, p.pos, p.size, ang, col);
+                }
+                ParticleShape::Petal => {
+                    let ang = p.phase + p.age * 1.9;
+                    paint_petal(&clipped, p.pos, p.size, ang, col);
+                }
+                ParticleShape::Comet => {
+                    let dir = p.vel.normalized();
+                    let tail = p.size.max(10.0) * (1.0 - 0.3 * life_t);
+                    clipped.line_segment([p.pos - dir * tail, p.pos], Stroke::new(2.2, col.gamma_multiply(0.28)));
+                    clipped.line_segment([p.pos - dir * (tail * 0.65), p.pos], Stroke::new(1.1, col.gamma_multiply(0.82)));
+                    clipped.circle_filled(p.pos, 1.8, Color32::WHITE.gamma_multiply(alpha));
                 }
             }
         }
@@ -1742,6 +2025,190 @@ impl State {
                     self.particles.spawn(p);
                 }
             }
+            EffectKind::Aurora => {
+                for i in 0..16 {
+                    let x = self.particles.range(bar.left() + 10.0, bar.right() - 24.0);
+                    let y = self.particles.range(bar.center().y, bar.bottom() + 2.0);
+                    let c = aurora_palette((i as f32 / 16.0 + self.particles.next_f32() * 0.12).rem_euclid(1.0));
+                    let p = Particle {
+                        pos: pos2(x, y),
+                        vel: vec2(self.particles.range(-2.0, 2.0), self.particles.range(-13.0, -6.0)),
+                        accel: Vec2::ZERO,
+                        age: 0.0,
+                        life: self.particles.range(1.3, 2.2),
+                        size: self.particles.range(1.6, 3.8),
+                        color: c,
+                        shape: ParticleShape::Bokeh,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 2.8,
+                        sway: self.particles.range(8.0, 15.0),
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Ghost => {
+                for _ in 0..14 {
+                    let x = self.particles.range(kw_rect.left() - 8.0, kw_rect.right() + 8.0);
+                    let y = self.particles.range(kw_rect.top(), kw_rect.bottom() + 2.0);
+                    let p = Particle {
+                        pos: pos2(x, y),
+                        vel: vec2(self.particles.range(3.0, 14.0), self.particles.range(-12.0, -3.0)),
+                        accel: Vec2::ZERO,
+                        age: 0.0,
+                        life: self.particles.range(0.95, 1.65),
+                        size: self.particles.range(3.2, 5.8),
+                        color: Color32::from_rgb(206, 218, 234),
+                        shape: ParticleShape::WispyMist,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 1.8,
+                        sway: 6.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Wind => {
+                for i in 0..18 {
+                    let is_fleck = i % 3 != 0;
+                    let x = self.particles.range(bar.left() + 4.0, bar.center().x + 24.0);
+                    let y = self.particles.range(bar.top() - 3.0, bar.bottom() + 3.0);
+                    let p = Particle {
+                        pos: pos2(x, y),
+                        vel: vec2(self.particles.range(48.0, 88.0), self.particles.range(-6.0, 6.0)),
+                        accel: vec2(8.0, 0.0),
+                        age: 0.0,
+                        life: self.particles.range(0.55, 1.05),
+                        size: if is_fleck { self.particles.range(5.0, 10.0) } else { self.particles.range(1.8, 2.8) },
+                        color: if is_fleck { Color32::from_rgb(206, 244, 252) } else { Color32::from_rgb(184, 228, 224) },
+                        shape: if is_fleck { ParticleShape::WindFleck } else { ParticleShape::Petal },
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 0.0,
+                        sway: 0.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Shatter => {
+                for _ in 0..20 {
+                    let ang = self.particles.range(0.0, std::f32::consts::TAU);
+                    let spd = self.particles.range(16.0, 44.0);
+                    let p = Particle {
+                        pos: kw_rect.center() + vec2(self.particles.range(-kw_rect.width() * 0.35, kw_rect.width() * 0.35), self.particles.range(-4.0, 4.0)),
+                        vel: vec2(ang.cos() * spd, ang.sin() * spd * 0.65 - 8.0),
+                        accel: vec2(0.0, 34.0),
+                        age: 0.0,
+                        life: self.particles.range(0.55, 1.05),
+                        size: self.particles.range(2.2, 4.0),
+                        color: if self.particles.next_f32() < 0.55 { Color32::from_rgb(232, 248, 255) } else { Color32::from_rgb(168, 232, 255) },
+                        shape: ParticleShape::Shard,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 15.0,
+                        sway: 0.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Time => {
+                for _ in 0..16 {
+                    let origin = if self.particles.next_f32() < 0.72 { gap_c } else { kw_rect.center() };
+                    let p = Particle {
+                        pos: origin + vec2(self.particles.range(-9.0, 9.0), self.particles.range(-7.0, 2.0)),
+                        vel: vec2(self.particles.range(-2.5, 2.5), self.particles.range(8.0, 16.0)),
+                        accel: vec2(0.0, 4.0),
+                        age: 0.0,
+                        life: self.particles.range(0.85, 1.5),
+                        size: self.particles.range(0.9, 1.8),
+                        color: Color32::from_rgb(248, 222, 152),
+                        shape: ParticleShape::Dust,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 4.5,
+                        sway: 3.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Bloom => {
+                for _ in 0..16 {
+                    let origin = if self.particles.next_f32() < 0.65 { gap_c } else { kw_rect.center() };
+                    let warm = self.particles.next_f32() < 0.45;
+                    let color = if warm { Color32::from_rgb(255, 228, 234) } else { Color32::from_rgb(255, 166, 204) };
+                    let p = Particle {
+                        pos: origin + vec2(self.particles.range(-12.0, 12.0), self.particles.range(-5.0, 4.0)),
+                        vel: vec2(self.particles.range(-8.0, 14.0), self.particles.range(8.0, 16.0)),
+                        accel: vec2(0.0, 3.0),
+                        age: 0.0,
+                        life: self.particles.range(1.05, 1.85),
+                        size: self.particles.range(2.2, 3.8),
+                        color,
+                        shape: ParticleShape::Petal,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 0.0,
+                        sway: self.particles.range(14.0, 22.0),
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Abyss => {
+                for _ in 0..18 {
+                    let x = self.particles.range(kw_rect.left() - 6.0, kw_rect.right() + 6.0);
+                    let y = self.particles.range(kw_rect.top() + 2.0, kw_rect.bottom() + 2.0);
+                    let silver = self.particles.next_f32() < 0.35;
+                    let color = if silver { Color32::from_rgb(196, 204, 236) } else { Color32::from_rgb(122, 108, 236) };
+                    let p = Particle {
+                        pos: pos2(x, y),
+                        vel: vec2(self.particles.range(-3.0, 3.0), self.particles.range(6.0, 13.0)),
+                        accel: vec2(0.0, 18.0),
+                        age: 0.0,
+                        life: self.particles.range(0.75, 1.35),
+                        size: self.particles.range(1.0, 2.0),
+                        color,
+                        shape: ParticleShape::Dust,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 3.5,
+                        sway: 0.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Galaxy => {
+                for i in 0..18 {
+                    let x = self.particles.range(bar.left() + 8.0, bar.right() - 24.0);
+                    let y = self.particles.range(bar.top() - 5.0, bar.bottom() + 5.0);
+                    let color = match i % 3 {
+                        0 => Color32::from_rgb(224, 204, 255),
+                        1 => Color32::from_rgb(154, 232, 255),
+                        _ => Color32::from_rgb(246, 244, 255),
+                    };
+                    let p = Particle {
+                        pos: pos2(x, y),
+                        vel: vec2(self.particles.range(-2.5, 2.5), self.particles.range(-2.0, 2.0)),
+                        accel: Vec2::ZERO,
+                        age: 0.0,
+                        life: self.particles.range(1.0, 1.9),
+                        size: self.particles.range(1.2, 3.2),
+                        color,
+                        shape: if i % 4 == 0 { ParticleShape::Sparkle4 } else { ParticleShape::Dot },
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: self.particles.range(4.0, 7.5),
+                        sway: 0.0,
+                    };
+                    self.particles.spawn(p);
+                }
+                // One fast diagonal shooting comet streak crossing inside `fx_clip`.
+                let comet = Particle {
+                    pos: pos2(bar.left() + 14.0, bar.top() - 3.0),
+                    vel: vec2(150.0, 26.0),
+                    accel: Vec2::ZERO,
+                    age: 0.0,
+                    life: 0.55,
+                    size: 16.0,
+                    color: Color32::from_rgb(186, 236, 255),
+                    shape: ParticleShape::Comet,
+                    phase: 0.0,
+                    twinkle: 0.0,
+                    sway: 0.0,
+                };
+                self.particles.spawn(comet);
+            }
         }
     }
 
@@ -1936,7 +2403,131 @@ impl State {
                     self.particles.spawn(p);
                 }
             }
-            EffectKind::Disintegrate | EffectKind::Float | EffectKind::World | EffectKind::Lightning | EffectKind::Glitch => {}
+            EffectKind::Aurora => {
+                let x = self.particles.range(bar.left() + 10.0, bar.right() - 24.0);
+                let c = aurora_palette(self.particles.next_f32());
+                let p = Particle {
+                    pos: pos2(x, bar.bottom() - 2.0),
+                    vel: vec2(self.particles.range(-2.0, 2.0), self.particles.range(-12.0, -6.0)),
+                    accel: Vec2::ZERO,
+                    age: 0.0,
+                    life: self.particles.range(1.2, 2.0),
+                    size: self.particles.range(1.6, 3.4),
+                    color: c,
+                    shape: ParticleShape::Bokeh,
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 2.5,
+                    sway: 12.0,
+                };
+                self.particles.spawn(p);
+            }
+            EffectKind::Ghost => {
+                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                    let p = Particle {
+                        pos: pos2(self.particles.range(r.left(), r.right()), r.center().y),
+                        vel: vec2(self.particles.range(4.0, 11.0), self.particles.range(-9.0, -3.0)),
+                        accel: Vec2::ZERO,
+                        age: 0.0,
+                        life: self.particles.range(0.9, 1.5),
+                        size: self.particles.range(3.0, 5.0),
+                        color: Color32::from_rgb(206, 218, 234),
+                        shape: ParticleShape::WispyMist,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 1.5,
+                        sway: 5.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Wind => {
+                let p = Particle {
+                    pos: pos2(bar.left() + 6.0, self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0)),
+                    vel: vec2(self.particles.range(54.0, 86.0), self.particles.range(-4.0, 4.0)),
+                    accel: Vec2::ZERO,
+                    age: 0.0,
+                    life: self.particles.range(0.55, 0.95),
+                    size: self.particles.range(5.5, 9.5),
+                    color: Color32::from_rgb(206, 244, 252),
+                    shape: ParticleShape::WindFleck,
+                    phase: 0.0,
+                    twinkle: 0.0,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p);
+            }
+            EffectKind::Time => {
+                if let Some(c) = active.gap_screen_center {
+                    let p = Particle {
+                        pos: c + vec2(self.particles.range(-8.0, 8.0), -6.0),
+                        vel: vec2(self.particles.range(-1.5, 1.5), self.particles.range(8.0, 14.0)),
+                        accel: vec2(0.0, 3.0),
+                        age: 0.0,
+                        life: self.particles.range(0.8, 1.35),
+                        size: self.particles.range(0.9, 1.6),
+                        color: Color32::from_rgb(248, 222, 152),
+                        shape: ParticleShape::Dust,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 4.5,
+                        sway: 2.5,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Bloom => {
+                if let Some(c) = active.gap_screen_center {
+                    let p = Particle {
+                        pos: c + vec2(self.particles.range(-10.0, 10.0), self.particles.range(-4.0, 2.0)),
+                        vel: vec2(self.particles.range(-5.0, 12.0), self.particles.range(8.0, 14.0)),
+                        accel: vec2(0.0, 2.0),
+                        age: 0.0,
+                        life: self.particles.range(1.0, 1.7),
+                        size: self.particles.range(2.2, 3.4),
+                        color: Color32::from_rgb(255, 178, 212),
+                        shape: ParticleShape::Petal,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 0.0,
+                        sway: 16.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Abyss => {
+                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                    let p = Particle {
+                        pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
+                        vel: vec2(0.0, self.particles.range(6.0, 11.0)),
+                        accel: vec2(0.0, 16.0),
+                        age: 0.0,
+                        life: self.particles.range(0.7, 1.2),
+                        size: self.particles.range(1.0, 1.8),
+                        color: Color32::from_rgb(138, 124, 242),
+                        shape: ParticleShape::Dust,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 3.5,
+                        sway: 0.0,
+                    };
+                    self.particles.spawn(p);
+                }
+            }
+            EffectKind::Galaxy => {
+                let x = self.particles.range(bar.left() + 8.0, bar.right() - 24.0);
+                let y = self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0);
+                let p = Particle {
+                    pos: pos2(x, y),
+                    vel: vec2(self.particles.range(-2.0, 2.0), self.particles.range(-1.5, 1.5)),
+                    accel: Vec2::ZERO,
+                    age: 0.0,
+                    life: self.particles.range(0.9, 1.6),
+                    size: self.particles.range(1.4, 2.8),
+                    color: Color32::from_rgb(206, 214, 255),
+                    shape: if self.particles.next_f32() < 0.35 { ParticleShape::Sparkle4 } else { ParticleShape::Dot },
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 5.5,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p);
+            }
+            EffectKind::Disintegrate | EffectKind::Float | EffectKind::World | EffectKind::Lightning | EffectKind::Glitch | EffectKind::Shatter => {}
         }
     }
 }
@@ -2439,6 +3030,296 @@ fn soft_ellipse_shape(c: Pos2, rx: f32, ry: f32, color: Color32) -> Shape {
     Shape::mesh(mesh)
 }
 
+/// Smooth 4-stop Aurora prismatic palette: emerald -> cyan -> violet -> soft magenta -> emerald.
+pub fn aurora_palette(t: f32) -> Color32 {
+    let stops = [
+        Color32::from_rgb(78, 245, 178),
+        Color32::from_rgb(76, 232, 248),
+        Color32::from_rgb(168, 126, 255),
+        Color32::from_rgb(242, 126, 224),
+    ];
+    let p = t.rem_euclid(1.0) * stops.len() as f32;
+    let i = (p.floor() as usize) % stops.len();
+    let j = (i + 1) % stops.len();
+    theme::lerp_color(stops[i], stops[j], p.fract())
+}
+
+fn paint_aurora_curtains(shapes: &mut Vec<Shape>, bar: Rect, alpha: f32, phase: f32, reduced: bool) {
+    let w = bar.width();
+    if w < 40.0 || alpha <= 0.01 {
+        return;
+    }
+    let ribbons = [(0.24f32, 0.0f32, 0.24f32), (0.54, 0.33, 0.28), (0.78, 0.66, 0.22)];
+    const SEGS: usize = 14;
+    for (ri, &(center_f, hue_off, width_f)) in ribbons.iter().enumerate() {
+        let drift = if reduced { 0.0 } else { (phase * 0.55 + ri as f32 * 1.9).sin() * 14.0 };
+        let cx = bar.left() + w * center_f + drift;
+        let half_w = (w * width_f * 0.5).clamp(24.0, 96.0);
+        let col_a = aurora_palette((hue_off + if reduced { 0.0 } else { phase * 0.08 }).rem_euclid(1.0));
+        let col_b = aurora_palette((hue_off + 0.28 + if reduced { 0.0 } else { phase * 0.08 }).rem_euclid(1.0));
+        let mut mesh = Mesh::default();
+        for i in 0..=SEGS {
+            let f = i as f32 / SEGS as f32;
+            let x = (cx - half_w + 2.0 * half_w * f).clamp(bar.left(), bar.right());
+            let edge_env = ((x - bar.left()) / 24.0).clamp(0.0, 1.0) * ((bar.right() - x) / 24.0).clamp(0.0, 1.0);
+            let bell = (f * std::f32::consts::PI).sin();
+            let wave = if reduced { 0.0 } else { (f * std::f32::consts::TAU + phase * 1.4 + ri as f32).sin() * 3.0 };
+            let c = theme::lerp_color(col_a, col_b, f);
+            let peak_a = 0.16 * alpha * edge_env * bell;
+            mesh.colored_vertex(pos2(x, bar.top() + 1.0 + wave.max(0.0)), Color32::TRANSPARENT);
+            mesh.colored_vertex(pos2(x, bar.center().y + wave * 0.4), theme::with_alpha(c, peak_a));
+            mesh.colored_vertex(pos2(x, bar.bottom() - 1.0), Color32::TRANSPARENT);
+        }
+        for i in 0..SEGS as u32 {
+            let b = i * 3;
+            mesh.add_triangle(b, b + 1, b + 3);
+            mesh.add_triangle(b + 1, b + 4, b + 3);
+            mesh.add_triangle(b + 1, b + 2, b + 4);
+            mesh.add_triangle(b + 2, b + 5, b + 4);
+        }
+        shapes.push(Shape::mesh(mesh));
+    }
+}
+
+fn paint_wind_ribbons(painter: &egui::Painter, bar: Rect, ignite: f32, phase: f32, reduced: bool) {
+    let x0 = bar.left() + 6.0;
+    let x1 = bar.right() - 22.0;
+    let span = x1 - x0;
+    if span < 30.0 {
+        return;
+    }
+    let tracks = [(0.24f32, 0.0f32, 0.65f32), (0.48, 0.35, 0.85), (0.70, 0.68, 0.72), (0.86, 0.18, 0.55)];
+    for (ti, &(yf, off, speed)) in tracks.iter().enumerate() {
+        let head_f = if reduced { 0.72 } else { (phase * speed + off).fract() };
+        let tail_len = 0.36f32;
+        let y_base = bar.top() + bar.height() * yf;
+        const SEGS: usize = 12;
+        let mut pts = Vec::with_capacity(SEGS + 1);
+        for i in 0..=SEGS {
+            let u = i as f32 / SEGS as f32;
+            let xf = head_f - tail_len * (1.0 - u);
+            let x = x0 + xf * span;
+            let ripple = (xf * std::f32::consts::TAU * 2.0 + ti as f32).sin() * 2.2;
+            pts.push(pos2(x, y_base + ripple));
+        }
+        let edge_fade = (head_f * 5.0).min(1.0) * ((1.0 - head_f) * 4.5 + 0.15).clamp(0.0, 1.0);
+        let a = ignite * edge_fade;
+        if a <= 0.02 {
+            continue;
+        }
+        painter.add(Shape::line(pts.clone(), Stroke::new(2.8, theme::with_alpha(Color32::from_rgb(122, 224, 242), 0.16 * a))));
+        painter.add(Shape::line(pts, Stroke::new(1.0, theme::with_alpha(Color32::from_rgb(226, 250, 255), 0.52 * a))));
+    }
+}
+
+fn paint_shatter_fractures(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, elapsed: f32, gi: usize, reduced: bool) {
+    let alpha = if reduced {
+        0.55
+    } else if elapsed < 0.08 {
+        1.0
+    } else {
+        (1.0 - (elapsed - 0.08) / 0.42).clamp(0.0, 1.0)
+    };
+    if alpha <= 0.02 {
+        return;
+    }
+    let c = kw_rect.center();
+    let rays = 5usize;
+    let halo_col = theme::with_alpha(Color32::from_rgb(138, 226, 255), 0.30 * alpha);
+    let core_col = theme::with_alpha(Color32::from_rgb(248, 253, 255), 0.92 * alpha);
+    let grow = if reduced { 1.0 } else { ease_out_cubic((elapsed / 0.10).clamp(0.0, 1.0)) };
+    for i in 0..rays {
+        let ang = (i as f32 / rays as f32) * std::f32::consts::TAU + (gi as f32 * 0.7) + 0.35;
+        let dir = vec2(ang.cos(), ang.sin());
+        let perp = vec2(-dir.y, dir.x);
+        let len = (11.0 + (i % 3) as f32 * 4.0) * grow;
+        let clamp_p = |p: Pos2| pos2(p.x.clamp(fx_clip.left() + 2.0, fx_clip.right() - 2.0), p.y.clamp(fx_clip.top() + 2.0, fx_clip.bottom() - 2.0));
+        let p0 = clamp_p(c + dir * 2.0);
+        let p1 = clamp_p(c + dir * (len * 0.48) + perp * if i.is_multiple_of(2) { 2.0 } else { -2.0 });
+        let p2 = clamp_p(c + dir * len);
+        let seg = vec![p0, p1, p2];
+        painter.add(Shape::line(seg.clone(), Stroke::new(2.6, halo_col)));
+        painter.add(Shape::line(seg, Stroke::new(0.85, core_col)));
+    }
+}
+
+fn paint_time_motif(painter: &egui::Painter, c: Pos2, open: f32, ignite: f32, phase: f32, reduced: bool) {
+    let a = open * (0.30 + 0.70 * ignite);
+    let breathe = if reduced { 0.7 } else { 0.72 + 0.28 * (phase * 2.4).sin() };
+    let r = (8.8 + 1.2 * ignite) * open;
+
+    // Breathing golden-amber radial halo behind the dial.
+    painter.circle_filled(c, r * 2.1, theme::with_alpha(Color32::from_rgb(232, 174, 72), 0.14 * a * breathe));
+    painter.circle_filled(c, r * 1.4, theme::with_alpha(Color32::from_rgb(248, 212, 128), 0.22 * a * breathe));
+
+    // Double-pass outer dial ring.
+    let halo_col = theme::with_alpha(Color32::from_rgb(236, 184, 84), 0.34 * a);
+    let ring_col = theme::with_alpha(Color32::from_rgb(252, 236, 192), 0.90 * a);
+    painter.circle_stroke(c, r, Stroke::new(3.4, halo_col));
+    painter.circle_stroke(c, r, Stroke::new(1.2, ring_col));
+
+    // 4 cardinal tick marks (12, 3, 6, 9).
+    for i in 0..4 {
+        let ang = i as f32 * std::f32::consts::FRAC_PI_2;
+        let dir = vec2(ang.cos(), ang.sin());
+        painter.line_segment([c + dir * (r - 2.3), c + dir * (r - 0.5)], Stroke::new(1.0, ring_col.gamma_multiply(0.85)));
+    }
+
+    // Minute and hour hands sweeping/ticking forward as the line plays.
+    let min_ang = if reduced {
+        -std::f32::consts::FRAC_PI_2 + 0.65
+    } else {
+        -std::f32::consts::FRAC_PI_2 + phase * 1.35
+    };
+    let hr_ang = if reduced {
+        -std::f32::consts::FRAC_PI_2 - 0.95
+    } else {
+        -std::f32::consts::FRAC_PI_2 + phase * 0.22
+    };
+    let min_end = c + vec2(min_ang.cos(), min_ang.sin()) * (r * 0.68);
+    let hr_end = c + vec2(hr_ang.cos(), hr_ang.sin()) * (r * 0.44);
+    painter.line_segment([c, min_end], Stroke::new(1.15, ring_col));
+    painter.line_segment([c, hr_end], Stroke::new(1.45, theme::with_alpha(Color32::from_rgb(255, 224, 148), 0.92 * a)));
+    painter.circle_filled(c, 1.3, ring_col);
+}
+
+fn paint_bloom_motif(painter: &egui::Painter, c: Pos2, open: f32, ignite: f32, phase: f32, reduced: bool) {
+    let a = open * (0.28 + 0.72 * ignite);
+    let unfurl = if reduced { 1.0 } else { 0.35 + 0.65 * ease_out_cubic(ignite) };
+    let rot_base = if reduced { 0.0 } else { -0.45 * (1.0 - ease_out_cubic(ignite)) + (phase * 0.4).sin() * 0.06 };
+    let r = 8.6 * open * unfurl;
+
+    // Soft pink outer glow behind the blossom.
+    painter.circle_filled(c, r * 2.1, theme::with_alpha(Color32::from_rgb(255, 132, 184), 0.16 * a));
+    painter.circle_filled(c, r * 1.3, theme::with_alpha(Color32::from_rgb(255, 178, 210), 0.26 * a));
+
+    // 5 luminous oval petals arranged radially.
+    let outer_col = theme::with_alpha(Color32::from_rgb(255, 158, 198), 0.86 * a);
+    let inner_col = theme::with_alpha(Color32::from_rgb(255, 236, 238), 0.92 * a);
+    for i in 0..5 {
+        let ang = rot_base + i as f32 * (std::f32::consts::TAU / 5.0) - std::f32::consts::FRAC_PI_2;
+        let dir = vec2(ang.cos(), ang.sin());
+        let pc = c + dir * (r * 0.56);
+        paint_petal(painter, pc, r * 0.55, ang, outer_col);
+        paint_petal(painter, c + dir * (r * 0.46), r * 0.34, ang, inner_col);
+    }
+    // Bright warm cream-gold core.
+    painter.circle_filled(c, (2.6 * open * unfurl).max(1.0), theme::with_alpha(Color32::from_rgb(255, 240, 192), 0.95 * a));
+}
+
+fn paint_abyss_ripples(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, phase: f32, gi: usize, ignite: f32, reduced: bool) {
+    if ignite <= 0.05 {
+        return;
+    }
+    let cx = kw_rect.center().x;
+    let base_y = (kw_rect.bottom() + 2.5).min(fx_clip.bottom() - 3.5);
+    for ri in 0..2usize {
+        let cyc = if reduced { 0.45 + ri as f32 * 0.3 } else { (phase * 0.58 + gi as f32 * 0.25 + ri as f32 * 0.5).fract() };
+        let rx = (kw_rect.width() * 0.56).max(16.0) * (1.0 - 0.32 * cyc);
+        let ry = (2.6 - 0.9 * cyc).max(0.8);
+        let y = (base_y + cyc * 4.5).min(fx_clip.bottom() - 2.0);
+        let a = (1.0 - cyc) * (cyc * 4.0).min(1.0) * 0.48 * ignite;
+        if a <= 0.02 {
+            continue;
+        }
+        const SEGS: usize = 16;
+        let mut pts = Vec::with_capacity(SEGS + 1);
+        for i in 0..=SEGS {
+            let ang = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
+            pts.push(pos2(cx + ang.cos() * rx, y + ang.sin() * ry));
+        }
+        painter.add(Shape::line(pts, Stroke::new(1.0, theme::with_alpha(Color32::from_rgb(138, 122, 244), a))));
+    }
+}
+
+fn paint_galaxy_motif(painter: &egui::Painter, c: Pos2, open: f32, ignite: f32, phase: f32, reduced: bool) {
+    let a = open * (0.30 + 0.70 * ignite);
+    let r = (5.8 + 1.0 * ignite) * open;
+    let tilt = -0.36f32;
+    let (sin_t, cos_t) = tilt.sin_cos();
+    let ring_rx = r * 2.15;
+    let ring_ry = r * 0.68;
+    let orbit_pt = |ang: f32| {
+        let lx = ang.cos() * ring_rx;
+        let ly = ang.sin() * ring_ry;
+        c + vec2(lx * cos_t - ly * sin_t, lx * sin_t + ly * cos_t)
+    };
+
+    // Soft cosmic aura behind the planet.
+    painter.circle_filled(c, r * 2.3, theme::with_alpha(Color32::from_rgb(132, 92, 242), 0.15 * a));
+    painter.circle_filled(c, r * 1.45, theme::with_alpha(Color32::from_rgb(112, 212, 250), 0.22 * a));
+
+    let halo_col = theme::with_alpha(Color32::from_rgb(168, 118, 255), 0.36 * a);
+    let core_col = theme::with_alpha(Color32::from_rgb(188, 242, 255), 0.88 * a);
+
+    // Back half of the orbital ring (behind the planet disc).
+    const HALF_SEGS: usize = 14;
+    let mut back = Vec::with_capacity(HALF_SEGS + 1);
+    for i in 0..=HALF_SEGS {
+        let ang = std::f32::consts::PI + (i as f32 / HALF_SEGS as f32) * std::f32::consts::PI;
+        back.push(orbit_pt(ang));
+    }
+    painter.add(Shape::line(back.clone(), Stroke::new(3.2, halo_col.gamma_multiply(0.75))));
+    painter.add(Shape::line(back, Stroke::new(1.0, core_col.gamma_multiply(0.70))));
+
+    // Glowing planet disc.
+    painter.circle_filled(c, r, theme::with_alpha(Color32::from_rgb(164, 138, 248), 0.88 * a));
+    painter.circle_filled(c + vec2(-r * 0.22, -r * 0.22), r * 0.62, theme::with_alpha(Color32::from_rgb(206, 238, 255), 0.72 * a));
+
+    // Front half of the orbital ring (in front of the planet disc).
+    let mut front = Vec::with_capacity(HALF_SEGS + 1);
+    for i in 0..=HALF_SEGS {
+        let ang = (i as f32 / HALF_SEGS as f32) * std::f32::consts::PI;
+        front.push(orbit_pt(ang));
+    }
+    painter.add(Shape::line(front.clone(), Stroke::new(3.2, halo_col)));
+    painter.add(Shape::line(front, Stroke::new(1.1, core_col)));
+
+    // Tiny orbiting moon dot tracing the tilted ellipse.
+    let moon_ang = if reduced { 0.7 } else { phase * 1.45 };
+    let mp = orbit_pt(moon_ang);
+    painter.circle_filled(mp, 2.2 * open, theme::with_alpha(Color32::from_rgb(174, 236, 255), 0.35 * a));
+    painter.circle_filled(mp, 1.3 * open, theme::with_alpha(Color32::WHITE, 0.94 * a));
+}
+
+fn paint_glass_shard(painter: &egui::Painter, c: Pos2, size: f32, angle: f32, color: Color32) {
+    let s = size.max(1.5);
+    let (sin_a, cos_a) = angle.sin_cos();
+    let rot = |x: f32, y: f32| c + vec2(x * cos_a - y * sin_a, x * sin_a + y * cos_a);
+    let p0 = rot(0.0, -s * 1.1);
+    let p1 = rot(s * 0.62, s * 0.15);
+    let p2 = rot(-s * 0.12, s * 0.95);
+    let p3 = rot(-s * 0.58, -s * 0.10);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(p0, Color32::WHITE.gamma_multiply(color.a() as f32 / 255.0));
+    mesh.colored_vertex(p1, color);
+    mesh.colored_vertex(p2, color.gamma_multiply(0.72));
+    mesh.colored_vertex(p3, color);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+    painter.line_segment([p0, p1], Stroke::new(0.7, Color32::WHITE.gamma_multiply((color.a() as f32 / 255.0) * 0.9)));
+}
+
+fn paint_petal(painter: &egui::Painter, c: Pos2, size: f32, angle: f32, color: Color32) {
+    let rx = size.max(1.4);
+    let ry = rx * 0.55;
+    let (sin_a, cos_a) = angle.sin_cos();
+    const SEGS: usize = 10;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(c, color);
+    for i in 0..SEGS {
+        let t = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
+        let lx = t.cos() * rx;
+        let ly = t.sin() * ry;
+        mesh.colored_vertex(c + vec2(lx * cos_a - ly * sin_a, lx * sin_a + ly * cos_a), color.gamma_multiply(0.85));
+    }
+    for i in 0..SEGS as u32 {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % SEGS as u32);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 // ------------------------------------------------------------------ debug preview
 
 #[cfg(debug_assertions)]
@@ -2450,12 +3331,12 @@ pub mod debug_preview {
 
     const LINE_SECS: f64 = 4.0;
 
-    /// Runtime state for cycling all fifteen effects on synthetic showcase lines (debug builds only).
+    /// Runtime state for cycling all twenty-three effects on synthetic showcase lines (debug builds only).
     #[derive(Default)]
     pub struct Preview {
         env_checked: bool,
         pub active: bool,
-        /// `None` = auto-cycle through all 15; `Some(idx)` = pinned to one showcase line.
+        /// `None` = auto-cycle through all 23; `Some(idx)` = pinned to one showcase line.
         pub pinned: Option<usize>,
         started_at: f64,
     }
@@ -2487,6 +3368,14 @@ pub mod debug_preview {
                             "glitch" => Some(12),
                             "crimson" => Some(13),
                             "crown" => Some(14),
+                            "aurora" => Some(15),
+                            "ghost" => Some(16),
+                            "wind" => Some(17),
+                            "shatter" => Some(18),
+                            "time" => Some(19),
+                            "bloom" => Some(20),
+                            "abyss" => Some(21),
+                            "galaxy" => Some(22),
                             _ => None,
                         };
                     }
@@ -2535,7 +3424,7 @@ pub mod debug_preview {
     fn showcase_lyrics() -> &'static Lyrics {
         static LYRICS: OnceLock<Lyrics> = OnceLock::new();
         LYRICS.get_or_init(|| {
-            let samples: [&[&str]; 15] = [
+            let samples: [&[&str]; 23] = [
                 &["Why", "does", "the", "sun", "go", "on", "shining?"],
                 &["Why", "does", "the", "sea", "rush", "to", "shore?"],
                 &["Why", "do", "the", "stars", "glow", "above?"],
@@ -2551,6 +3440,14 @@ pub mod debug_preview {
                 &["Lost", "inside", "the", "neon", "glitch"],
                 &["Traces", "of", "crimson", "start", "to", "bleed"],
                 &["Heavy", "lies", "the", "royal", "crown"],
+                &["Colors", "of", "the", "aurora", "fill", "the", "horizon"],
+                &["Only", "a", "ghost", "in", "the", "quiet", "shadow"],
+                &["Carried", "away", "on", "a", "gentle", "breeze"],
+                &["Watch", "the", "mirror", "shatter", "into", "glass"],
+                &["Waiting", "for", "time", "to", "last", "forever"],
+                &["A", "quiet", "rose", "begins", "to", "bloom"],
+                &["Weightless", "and", "falling", "into", "the", "abyss"],
+                &["Lost", "across", "a", "distant", "galaxy", "orbit"],
             ];
             let mut lines = Vec::with_capacity(samples.len());
             for (li, words) in samples.iter().enumerate() {
@@ -2610,6 +3507,14 @@ mod tests {
             (EffectKind::Glitch, &["neon", "glitch", "static", "cyber", "laser", "pulse", "synth", "echo"]),
             (EffectKind::Crimson, &["blood", "crimson", "bleed", "bleeding", "scar", "scars", "venom", "poison"]),
             (EffectKind::Crown, &["crown", "king", "queen", "throne", "royal", "diamond", "diamonds"]),
+            (EffectKind::Aurora, &["aurora", "borealis", "horizon", "prism", "rainbow", "iridescent", "vivid", "spectrum"]),
+            (EffectKind::Ghost, &["ghost", "ghosts", "phantom", "shadow", "shadows", "haunt", "haunted", "whisper", "whispers", "spirit"]),
+            (EffectKind::Wind, &["wind", "winds", "breeze", "gust", "gale", "hurricane", "tornado", "whirlwind", "drift"]),
+            (EffectKind::Shatter, &["shatter", "shattered", "glass", "mirror", "mirrors", "crystal", "crack", "cracked", "fracture"]),
+            (EffectKind::Time, &["time", "clock", "clocks", "hour", "hours", "minute", "minutes", "second", "seconds", "forever", "eternal", "eternity"]),
+            (EffectKind::Bloom, &["bloom", "blossom", "flower", "flowers", "rose", "roses", "petal", "petals", "spring", "garden"]),
+            (EffectKind::Abyss, &["void", "abyss", "gravity", "weightless", "falling", "fall", "sink", "sinking", "drown", "drowning"]),
+            (EffectKind::Galaxy, &["galaxy", "universe", "cosmos", "cosmic", "nebula", "orbit", "planet", "planets", "comet", "meteor"]),
         ];
         for &(expected, words) in cases {
             for &word in words {
@@ -2637,6 +3542,14 @@ mod tests {
         assert_eq!(classify_word("NEON?"), Some(EffectKind::Glitch));
         assert_eq!(classify_word("crimson's"), Some(EffectKind::Crimson));
         assert_eq!(classify_word("\"Crown!\""), Some(EffectKind::Crown));
+        assert_eq!(classify_word("AURORA!"), Some(EffectKind::Aurora));
+        assert_eq!(classify_word("ghost's"), Some(EffectKind::Ghost));
+        assert_eq!(classify_word("(Breeze,)"), Some(EffectKind::Wind));
+        assert_eq!(classify_word("Mirror\u{2019}s?"), Some(EffectKind::Shatter));
+        assert_eq!(classify_word("...forever..."), Some(EffectKind::Time));
+        assert_eq!(classify_word("Roses!"), Some(EffectKind::Bloom));
+        assert_eq!(classify_word("ABYSS?"), Some(EffectKind::Abyss));
+        assert_eq!(classify_word("galaxy's"), Some(EffectKind::Galaxy));
     }
 
     #[test]
@@ -2647,9 +3560,14 @@ mod tests {
             "lovely", "heartbreak", "kisses", "faded", "burning", "dusty", "broken",
             "birdsong", "flying", "floating", "singer", "worldly", "earthly", "blues", "colder", "iced",
             "firework", "flaming", "blazing", "ignited", "embered", "thunderstorm", "stormy", "bolted", "shocked", "sparking",
-            "rainbow", "rainy", "drizzling", "crystal", "tearing", "snowy", "snowball", "wintry", "frosty", "chilly",
+            "raincoat", "rainy", "drizzling", "cryptic", "tearing", "snowy", "snowball", "wintry", "frosty", "chilly",
             "moonbeam", "eclipsed", "glitched", "cyberpunk", "echoes", "pulsing", "bloody", "scarred", "venomous", "poisoned",
-            "crowned", "kingdom", "queens", "royalty", "don't", "it's", "", "???",
+            "crowned", "kingdom", "queens", "royalty",
+            "auroral", "prismatic", "rainbows", "vividly", "ghostly", "shadowy", "haunting", "whispered", "spiritual",
+            "window", "windy", "breezy", "gusty", "drifting", "shattering", "glasses", "mirrored", "crystalline", "cracking",
+            "timeless", "timing", "hourly", "secondary", "blooming", "blossomed", "flowery", "rosemary", "springtime", "gardener",
+            "avoid", "voided", "abyssal", "fallen", "sinker", "drowned", "galaxies", "universal", "nebulae", "orbital", "planetary", "meteorite",
+            "don't", "it's", "", "???",
         ] {
             assert_eq!(classify_word(word), None, "unexpected match for {word:?}");
         }
@@ -2669,25 +3587,35 @@ mod tests {
 
     #[test]
     fn selection_respects_priority_and_picks_one_effect_per_line() {
-        // Split-gap effects highest: Heart > Sun > World > Moon > Crown
-        // Non-gap effects: Lightning > Fire > Glitch > Crimson > Stars > Wave > Rain > Snow > Float > Disintegrate
+        // Split-gap effects highest: Heart > Sun > World > Moon > Crown > Time > Bloom > Galaxy
+        // Non-gap effects: Lightning > Fire > Glitch > Shatter > Crimson > Aurora > Stars > Wave >
+        // Wind > Rain > Snow > Ghost > Float > Abyss > Disintegrate
         let ladder = [
             ("love", EffectKind::Heart),
             ("sun", EffectKind::Sun),
             ("world", EffectKind::World),
             ("moon", EffectKind::Moon),
             ("crown", EffectKind::Crown),
+            ("time", EffectKind::Time),
+            ("bloom", EffectKind::Bloom),
+            ("galaxy", EffectKind::Galaxy),
             ("lightning", EffectKind::Lightning),
             ("fire", EffectKind::Fire),
             ("glitch", EffectKind::Glitch),
+            ("shatter", EffectKind::Shatter),
             ("crimson", EffectKind::Crimson),
+            ("aurora", EffectKind::Aurora),
             ("stars", EffectKind::Stars),
             ("sea", EffectKind::Wave),
+            ("wind", EffectKind::Wind),
             ("rain", EffectKind::Rain),
             ("snow", EffectKind::Snow),
+            ("ghost", EffectKind::Ghost),
             ("birds", EffectKind::Float),
+            ("abyss", EffectKind::Abyss),
             ("end", EffectKind::Disintegrate),
         ];
+        assert_eq!(ladder.len(), EffectKind::ALL.len());
         for i in 0..ladder.len() {
             let words: Vec<&str> = ladder[i..].iter().map(|(w, _)| *w).collect();
             assert_eq!(select_line_effect(&words), Some((ladder[i].1, vec![0])), "priority failed at step {i}");
@@ -2749,12 +3677,19 @@ mod tests {
         assert_eq!(single.split_index, None);
         assert_eq!(single.offsets, vec![0.0]);
 
-        // Only center-motif effects (Sun, Heart, World, Moon, Crown) use split gaps.
-        assert!(EffectKind::Sun.uses_split_gap());
-        assert!(EffectKind::Heart.uses_split_gap());
-        assert!(EffectKind::World.uses_split_gap());
-        assert!(EffectKind::Moon.uses_split_gap());
-        assert!(EffectKind::Crown.uses_split_gap());
+        // Only center-motif effects (Sun, Heart, World, Moon, Crown, Time, Bloom, Galaxy) use split gaps.
+        for kind in [
+            EffectKind::Sun,
+            EffectKind::Heart,
+            EffectKind::World,
+            EffectKind::Moon,
+            EffectKind::Crown,
+            EffectKind::Time,
+            EffectKind::Bloom,
+            EffectKind::Galaxy,
+        ] {
+            assert!(kind.uses_split_gap(), "{kind:?} must open a split gap");
+        }
         for kind in [
             EffectKind::Wave,
             EffectKind::Stars,
@@ -2766,6 +3701,11 @@ mod tests {
             EffectKind::Snow,
             EffectKind::Glitch,
             EffectKind::Crimson,
+            EffectKind::Aurora,
+            EffectKind::Ghost,
+            EffectKind::Wind,
+            EffectKind::Shatter,
+            EffectKind::Abyss,
         ] {
             assert!(!kind.uses_split_gap(), "{kind:?} must not open a split gap");
         }

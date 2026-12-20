@@ -3560,6 +3560,8 @@ fn paint_words(
         let rgb_split = ov.map_or(0.0, |o| o.rgb_split);
         let glitch_slice = ov.map_or(0.0, |o| o.glitch_slice);
         let shimmer_pos = ov.and_then(|o| o.shimmer_pos);
+        let prism_phase = ov.and_then(|o| o.prism_phase);
+        let ghost_echo = ov.and_then(|o| o.ghost_echo);
         let word_box = {
             let (cx, tx, sx) = wob.unwrap_or((0.0, 0.0, 1.0));
             let f = |x: f32| cx + (x - cx) * sx + tx + gap_dx;
@@ -3593,6 +3595,17 @@ fn paint_words(
                     let s_cuts = [cuts[0] + dx, cuts[1] + dx];
                     let s_alpha = |x: f32| ramp.at(x - dx);
                     push_quad(&mut m, sr, q.uv, sc, s_alpha, &s_cuts);
+                }
+            }
+            if let Some(p) = ghost_echo {
+                let fade = (1.0 - p).clamp(0.0, 1.0);
+                for &(dx, dy, grow, a_k) in &[(3.5 * p, -4.0 * p, 1.0 + 0.05 * p, 0.36 * fade), (7.0 * p, -7.5 * p, 1.0 + 0.11 * p, 0.20 * fade)] {
+                    let ec = theme::with_alpha(Color32::from_rgb(206, 224, 242), look.opacity * eff_op * a_k);
+                    let center = r.center() + vec2(dx * xf.scale, dy * xf.scale);
+                    let er = Rect::from_center_size(center, r.size() * grow);
+                    let e_cuts = [cuts[0] + dx * xf.scale, cuts[1] + dx * xf.scale];
+                    let e_alpha = |x: f32| ramp.at(x - dx * xf.scale);
+                    push_quad(&mut m, er, q.uv, ec, e_alpha, &e_cuts);
                 }
             }
             if let Some((width, stroke)) = cfg.stroke {
@@ -3631,6 +3644,10 @@ fn paint_words(
                     let b_alpha = |x: f32| ramp.at(x - bdx);
                     push_quad(&mut m, sr, suv, color, b_alpha, &b_cuts);
                 }
+            } else if let Some(pp) = prism_phase {
+                let frac = ((r.center().x - word_box.left()) / word_box.width().max(1.0)).clamp(0.0, 1.0);
+                let pc = theme::with_alpha(super::lyric_fx::aurora_palette((pp + frac * 0.38).rem_euclid(1.0)), look.opacity * eff_op * alpha_mul);
+                push_quad(&mut m, r, q.uv, pc, alpha, &cuts);
             } else if skew_tan != 0.0 || grad_bottom.is_some() {
                 push_quad_styled(&mut m, r, q.uv, color, grad_bottom.unwrap_or(color), skew_tan, word_baseline_y, alpha, &cuts);
             } else {
