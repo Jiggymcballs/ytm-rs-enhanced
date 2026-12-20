@@ -2742,28 +2742,29 @@ struct StageBarMetrics {
     width_boost: f32,
 }
 
-/// Computes responsive Canvas Stage lyric bar sizing from `content_h` and `fullscreen`,
-/// scaling smoothly from `38 px` (`16 px` font) on compact windows up to `64 px` (`19.5 px` font)
-/// on tall desktop viewports while keeping `>= 16 px` clearance below the artist/Like row and
-/// clean margins above the windowed player bar and fullscreen seek track.
+/// Computes responsive Canvas Stage 3-line lyric bar sizing from `content_h` and `fullscreen`,
+/// scaling smoothly from `84 px` (`15.5 px` active font) on compact windows up to `116 px`
+/// (`19.0 px` active font) on tall desktop viewports while keeping `>= 17.5 px` clearance below
+/// the artist/Like row and clean margins above the slimmed player bar and fullscreen seek track.
 fn stage_bar_metrics(content_h: f32, fullscreen: bool) -> StageBarMetrics {
     let avail_h = content_h - if fullscreen { 164.0 } else { 0.0 };
     let t = ((avail_h - 540.0) / 440.0).clamp(0.0, 1.0);
     StageBarMetrics {
-        bar_h: egui::lerp(38.0..=64.0, t),
-        font_px: egui::lerp(16.0..=19.5, t),
+        bar_h: egui::lerp(84.0..=116.0, t),
+        font_px: egui::lerp(15.5..=19.0, t),
         title_block_h: egui::lerp(66.0..=72.0, t),
-        bar_bottom_gap: egui::lerp(6.0..=10.0, t),
+        bar_bottom_gap: egui::lerp(8.0..=12.0, t),
         width_boost: 60.0 * t,
     }
 }
 
 /// Computes vertical `fx_clip` headroom margins `(top, bottom)` matching the active bar height
-/// while staying strictly clear of the artist/Like buttons above and controls below.
+/// so effects bleed softly outside the whisper glass bar while staying strictly clear of the
+/// artist/Like buttons above and controls below.
 fn stage_fx_clip_pads(bar_h: f32, fullscreen: bool) -> (f32, f32) {
-    let h_t = ((bar_h - 38.0) / 26.0).clamp(0.0, 1.0);
-    let top = egui::lerp(10.0..=14.0, h_t);
-    let bottom = if fullscreen { egui::lerp(6.0..=10.0, h_t) } else { egui::lerp(10.0..=14.0, h_t) };
+    let h_t = ((bar_h - 84.0) / 32.0).clamp(0.0, 1.0);
+    let top = egui::lerp(13.0..=17.0, h_t);
+    let bottom = if fullscreen { egui::lerp(12.0..=16.0, h_t) } else { egui::lerp(13.0..=17.0, h_t) };
     (top, bottom)
 }
 
@@ -2790,16 +2791,19 @@ pub(super) fn stage_karaoke_bar(
     .on_hover_cursor(egui::CursorIcon::PointingHand);
     let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY);
     let h = h_s.clamp(0.0, 1.0);
-    if h > 0.001 {
-        ui.painter().rect_filled(bar, 10.0, theme::glass(0.11 * h));
-    }
+    super::glass::paint_surface(
+        ui.painter(),
+        ui.ctx(),
+        bar,
+        super::glass::GlassSpec::whisper_lyrics(14.0, 1.0, h),
+    );
 
     let text_max = (stage_w - 24.0).max(80.0);
     let mut clicked = resp.clicked();
     #[cfg(debug_assertions)]
     if allow_effects && let Some((preview_lyrics, preview_t)) = app.lyric_fx_preview.frame(now) {
         let (fx_top_pad, fx_bot_pad) = stage_fx_clip_pads(bar.height(), app.fullscreen);
-        let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - fx_top_pad), pos2(bar.right() + 6.0, bar.bottom() + fx_bot_pad));
+        let fx_clip = Rect::from_min_max(pos2(bar.left() - 36.0, bar.top() - fx_top_pad), pos2(bar.right() + 36.0, bar.bottom() + fx_bot_pad));
         let scrim_slot = ui.painter().add(egui::Shape::Noop);
         let mid_back_painter = ui.painter().with_clip_rect(fx_clip.intersect(ui.clip_rect()));
         let mid_back_slot = mid_back_painter.add(egui::Shape::Noop);
@@ -2812,10 +2816,8 @@ pub(super) fn stage_karaoke_bar(
             font_px.to_bits().hash(&mut hasher);
             hasher.finish()
         };
-        let krect_h = (bar.height() + 56.0).max(92.0);
-        let krect = Rect::from_center_size(pos2(col_x + text_max / 2.0, bar.center().y), vec2(text_max, krect_h));
-        let extra_v = ((bar.height() - 38.0).max(0.0) * 0.16).min(4.0);
-        let clip_band = Rect::from_min_max(pos2(col_x - 2.0, bar.top() - (8.0 + extra_v)), pos2(col_x + text_max + 2.0, bar.bottom() + (4.0 + extra_v)));
+        let krect = Rect::from_min_size(pos2(col_x, bar.top()), vec2(text_max, bar.height()));
+        let clip_band = krect.expand2(vec2(2.0, 2.0));
         let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(krect));
         line_ui.set_clip_rect(clip_band.intersect(ui.clip_rect()));
         let style = app.lyric_prefs.style(app.look());
@@ -2851,6 +2853,7 @@ pub(super) fn stage_karaoke_bar(
             copy_menu: false,
         };
         let mut view = std::mem::take(&mut app.stage_lyric_view);
+        view.set_stage_lines(3);
         view.set_effects(true);
         view.set_fx_bypass_cooldown(true);
         let out = view.show(&mut line_ui, frame);
@@ -2895,7 +2898,7 @@ pub(super) fn stage_karaoke_bar(
                 );
             } else {
                 let (fx_top_pad, fx_bot_pad) = stage_fx_clip_pads(bar.height(), app.fullscreen);
-                let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - fx_top_pad), pos2(bar.right() + 6.0, bar.bottom() + fx_bot_pad));
+                let fx_clip = Rect::from_min_max(pos2(bar.left() - 36.0, bar.top() - fx_top_pad), pos2(bar.right() + 36.0, bar.bottom() + fx_bot_pad));
                 let scrim_slot = allow_effects.then(|| ui.painter().add(egui::Shape::Noop));
                 let mid_back = allow_effects.then(|| {
                     let p = ui.painter().with_clip_rect(fx_clip.intersect(ui.clip_rect()));
@@ -2914,19 +2917,14 @@ pub(super) fn stage_karaoke_bar(
                     lyrics.provider.key().hash(&mut hasher);
                     app.theme_id.hash(&mut hasher);
                     app.lyric_prefs.look.hash(&mut hasher);
-                    "canvas-stage-bar".hash(&mut hasher);
+                    "canvas-stage-bar-3line".hash(&mut hasher);
                     font_px.to_bits().hash(&mut hasher);
                     hash_roman(&roman, &mut hasher);
                     trans.hash(&mut hasher);
                     hasher.finish()
                 };
-                // Give `karaoke::View` a comfortable viewport around the bar and clip strictly
-                // to the single-line band so only the active row shows with full wipe & glow.
-                let krect_h = (bar.height() + 56.0).max(92.0);
-                let krect = Rect::from_center_size(pos2(col_x + text_max / 2.0, bar.center().y), vec2(text_max, krect_h));
-                let extra_v = ((bar.height() - 38.0).max(0.0) * 0.16).min(4.0);
-                let (top_pad, bot_pad) = if allow_effects { (8.0 + extra_v, 4.0 + extra_v) } else { (2.0, 2.0) };
-                let clip_band = Rect::from_min_max(pos2(col_x - 2.0, bar.top() - top_pad), pos2(col_x + text_max + 2.0, bar.bottom() + bot_pad));
+                let krect = Rect::from_min_size(pos2(col_x, bar.top()), vec2(text_max, bar.height()));
+                let clip_band = krect.expand2(vec2(2.0, 2.0));
                 let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(krect));
                 line_ui.set_clip_rect(clip_band.intersect(ui.clip_rect()));
                 let style = app.lyric_prefs.style(app.look());
@@ -2962,6 +2960,7 @@ pub(super) fn stage_karaoke_bar(
                     copy_menu: false,
                 };
                 let mut view = std::mem::take(&mut app.stage_lyric_view);
+                view.set_stage_lines(3);
                 view.set_effects(allow_effects);
                 view.set_fx_intensity(app.lyric_fx_intensity);
                 view.set_fx_hidden(app.window_hidden);
@@ -3096,7 +3095,7 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             .flatten();
         let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
         if !has_canvas && !hold_canvas_bleed {
-            let max_hero = if app.fullscreen { 700.0 } else { 620.0 };
+            let max_hero = if app.fullscreen { 640.0 } else { 560.0 };
             let avail_h = (upper.height() - 20.0).max(80.0);
             let hero_side = avail_h.min(content.width() * 0.68).min(max_hero);
             let left_side = placed_stage.width().max(content.width() * 0.40).min(avail_h).min(500.0);
@@ -4354,39 +4353,41 @@ mod tests {
 
         // Compact windowed (content_h = 540)
         let compact = super::stage_bar_metrics(540.0, false);
-        assert_eq!(compact.bar_h, 38.0);
-        assert_eq!(compact.font_px, 16.0);
-        assert!(compact.title_block_h - artist_bottom >= 16.0);
-        assert!(compact.title_block_h - like_hover_bottom >= 16.0);
+        assert_eq!(compact.bar_h, 84.0);
+        assert_eq!(compact.font_px, 15.5);
+        assert!(compact.title_block_h - artist_bottom >= 17.5);
+        assert!(compact.title_block_h - like_hover_bottom >= 17.5);
 
         // 1080p windowed (content_h = 920) & fullscreen (content_h = 1044)
         let win1080 = super::stage_bar_metrics(920.0, false);
-        assert!((58.0..=64.0).contains(&win1080.bar_h));
-        assert!((18.5..=19.5).contains(&win1080.font_px));
+        assert!((108.0..=116.0).contains(&win1080.bar_h));
+        assert!((18.0..=19.0).contains(&win1080.font_px));
         let fs1080 = super::stage_bar_metrics(1044.0, true);
-        assert!((56.0..=64.0).contains(&fs1080.bar_h));
+        assert!((105.0..=116.0).contains(&fs1080.bar_h));
 
         // 1440p tall viewport (content_h = 1320)
         let tall = super::stage_bar_metrics(1320.0, false);
-        assert_eq!(tall.bar_h, 64.0);
-        assert_eq!(tall.font_px, 19.5);
+        assert_eq!(tall.bar_h, 116.0);
+        assert_eq!(tall.font_px, 19.0);
 
-        // fx_clip pads never intrude onto the artist/Like row above or controls below.
+        // fx_clip pads stay clear of artist/Like row above and controls below while allowing soft bleed.
         for &(h, fs) in &[(540.0, false), (920.0, false), (1044.0, true), (1320.0, false), (1440.0, true)] {
             let m = super::stage_bar_metrics(h, fs);
             let (fx_top, fx_bot) = super::stage_fx_clip_pads(m.bar_h, fs);
             assert!(
-                m.title_block_h - fx_top > artist_bottom + 6.0,
-                "fx_clip top too close to artist at content_h={h}, fs={fs}"
+                m.title_block_h - fx_top >= artist_bottom + 4.0,
+                "fx_clip top too close to artist at content_h={h}, fs={fs}: title_h={} fx_top={fx_top}",
+                m.title_block_h
             );
             assert!(
-                m.title_block_h - fx_top > like_hover_bottom + 6.0,
-                "fx_clip top too close to hovered Like at content_h={h}, fs={fs}"
+                m.title_block_h - fx_top >= like_hover_bottom + 4.0,
+                "fx_clip top too close to hovered Like at content_h={h}, fs={fs}: title_h={} fx_top={fx_top}",
+                m.title_block_h
             );
-            let below_space = if fs { m.bar_bottom_gap + 7.0 } else { m.bar_bottom_gap + 10.0 };
+            let below_space = if fs { m.bar_bottom_gap + 12.0 } else { m.bar_bottom_gap + 10.0 };
             assert!(
-                below_space - fx_bot >= 6.0,
-                "fx_clip bottom too close to bottom controls at content_h={h}, fs={fs}"
+                below_space - fx_bot >= 4.0,
+                "fx_clip bottom too close to bottom controls at content_h={h}, fs={fs}: below={below_space} fx_bot={fx_bot}"
             );
         }
     }

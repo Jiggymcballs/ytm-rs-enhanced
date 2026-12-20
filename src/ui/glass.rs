@@ -60,7 +60,6 @@ impl GlassSpec {
     }
 
     /// Whisper-light material preset for the desktop Canvas Stage lyrics area.
-    #[allow(dead_code)]
     pub(super) fn whisper_lyrics(radius: f32, opacity: f32, hover: f32) -> Self {
         let h = hover.clamp(0.0, 1.0);
         Self {

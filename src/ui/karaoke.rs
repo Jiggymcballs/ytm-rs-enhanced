@@ -189,6 +189,8 @@ struct Cfg {
     /// Strict one-line bar: draw only the single active row, hiding past/upcoming lines and
     /// non-active wrapped rows so nothing is ever cut off at the edges.
     single_line: bool,
+    /// Number of stacked lines shown on the desktop Canvas Stage glass bar (`0` = disabled, `3` = 3-line stack).
+    stage_lines: u8,
     wave: LetterWave,
     wobble: bool,
     wobble_secs: f64,
@@ -396,6 +398,7 @@ impl Cfg {
             fill: s.fill,
             active_row: own.active_row,
             single_line: own.single_line,
+            stage_lines: 0,
             wave: s.letter_wave,
             wobble: s.wobble,
             wobble_secs: s.wobble_secs.max(0.001) as f64,
@@ -1414,6 +1417,7 @@ pub struct View {
     sung_scratch: Vec<usize>,
     /// Opt-in reactive keyword effects (only enabled by `stage_karaoke_bar`).
     effects: bool,
+    stage_lines: u8,
     fx: super::lyric_fx::State,
 }
 
@@ -1432,6 +1436,7 @@ struct CfgKey {
     ink: Option<Color32>,
     active_row: bool,
     single_line: bool,
+    stage_lines: u8,
     weight: Option<Weight>,
     centered: bool,
     fullscreen: bool,
@@ -1545,7 +1550,13 @@ pub fn copy_menu(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> Option<Co
 impl View {
     pub fn reset(&mut self) {
         let effects = self.effects;
-        *self = Self { glow: std::mem::take(&mut self.glow), effects, ..Default::default() };
+        let stage_lines = self.stage_lines;
+        *self = Self { glow: std::mem::take(&mut self.glow), effects, stage_lines, ..Default::default() };
+    }
+
+    /// Configures stacked line count for the desktop Canvas Stage bar (`0` = default single line, `3` = 3-line stack).
+    pub fn set_stage_lines(&mut self, lines: u8) {
+        self.stage_lines = lines;
     }
 
     /// Enables or disables opt-in reactive keyword effects for this view.
@@ -1657,6 +1668,7 @@ impl View {
             ink: f.own.ink,
             active_row: f.own.active_row,
             single_line: f.own.single_line,
+            stage_lines: self.stage_lines,
             weight: f.own.weight,
             centered: f.centered,
             fullscreen: f.fullscreen,
@@ -1667,6 +1679,7 @@ impl View {
             Some((key, font, cfg)) if *key == cfg_key && theme::font_choice_is(font) => cfg.clone(),
             _ => {
                 let mut soft = Cfg::new(f.style, f.accent, rect.width(), viewport, viewport_h, f.centered, f.own, f.fullscreen);
+                soft.stage_lines = self.stage_lines;
                 if f.soft {
                     soft.soften_neighbors();
                 }
@@ -1843,7 +1856,8 @@ impl View {
             animating |= self.fx.is_animating();
         }
         let bg_gap = (cfg.size * 0.16).max(2.0);
-        let bg_pop = if cfg.single_line {
+        let three_stage = cfg.single_line && cfg.stage_lines == 3;
+        let bg_pop = if cfg.single_line && !three_stage {
             let p = theme::anim_bool_song(&ctx, ("solo-bg-pop", f.key), solo_sel.is_some_and(|s| s.bg.is_some()), 0.18);
             if p > 0.001 && p < 0.999 {
                 animating = true;
@@ -1852,7 +1866,7 @@ impl View {
         } else {
             0.0
         };
-        let bg_extra = if cfg.single_line {
+        let bg_extra = if cfg.single_line && !three_stage {
             let target_extra = solo_sel.and_then(|s| s.bg).map_or(0.0, |(_, bh)| bg_gap + bh);
             let dur = if theme::anim_off() { 0.0 } else { theme::secs(0.18) as f32 };
             let cur = ctx.animate_value_with_time(egui::Id::unique(("solo-bg-extra", f.key)), target_extra, dur);
@@ -1862,6 +1876,11 @@ impl View {
             cur
         } else {
             0.0
+        };
+        let stage_slots = if three_stage {
+            stage_three_slots(&layout.blocks, solo_active)
+        } else {
+            [solo_active, None, None]
         };
         let last_sung = (0..lines_n).rev().find(|&i| !layout.blocks[i].instrumental);
         let credits = layout.blocks.iter().position(|b| b.credits.is_some());
@@ -2089,15 +2108,46 @@ impl View {
                 }
             }
             let top = origin_y + b.top + dy;
+            let stage_slot = if three_stage {
+                stage_slots.iter().position(|&s| s == Some(i))
+            } else {
+                None
+            };
             if cfg.single_line {
-                if b.credits.is_some() || solo_active != Some(i) {
+                if three_stage {
+                    if b.credits.is_some() || stage_slot.is_none() {
+                        continue;
+                    }
+                } else if b.credits.is_some() || solo_active != Some(i) {
                     continue;
                 }
             } else if top > rect.bottom() + 40.0 || top + b.height < rect.top() - 40.0 {
                 continue;
             }
-            let block_rect = Rect::from_min_size(pos2(x0, top), vec2(line_w, b.height));
-            let content = pos2(x0 + cfg.size * 0.25, top);
+            let block_rect = if three_stage && let Some(slot) = stage_slot {
+                let pad_v = (rect.height() * 0.11).clamp(8.0, 13.0);
+                let slot_h = ((rect.height() - pad_v * 2.0) / 3.0).max(16.0);
+                Rect::from_min_size(pos2(x0, rect.top() + pad_v + slot as f32 * slot_h), vec2(line_w, slot_h))
+            } else {
+                Rect::from_min_size(pos2(x0, top), vec2(line_w, b.height))
+            };
+            let content = if three_stage && stage_slot.is_some() {
+                let row_h = if b.instrumental {
+                    cfg.line_h()
+                } else if stage_slot == Some(0) {
+                    solo_sel.map_or(cfg.line_h(), |s| s.main.1)
+                } else {
+                    b.words.first().map_or(cfg.line_h(), |w| w.h)
+                };
+                let row_y = if stage_slot == Some(0) {
+                    solo_sel.map_or(0.0, |s| s.main.0)
+                } else {
+                    b.words.first().map_or(0.0, |w| w.pos.y)
+                };
+                pos2(x0 + cfg.size * 0.25, block_rect.center().y - row_h * 0.5 - row_y)
+            } else {
+                pos2(x0 + cfg.size * 0.25, top)
+            };
 
             if let Some((text, font)) = &b.credits {
                 if cfg.single_line {
@@ -2169,7 +2219,14 @@ impl View {
             };
             let line_timed = !richsync;
             let pre = cfg.pre_sharp > 0.0 && !on && t < b.start && t >= b.start - cfg.pre_sharp;
-            let target = if cfg.single_line {
+            let target = if three_stage {
+                match stage_slot {
+                    Some(0) => (if line_timed { cfg.active_op_lines } else { 1.0 }, 0.0),
+                    Some(1) => (0.48, 0.0),
+                    Some(2) => (0.24, 0.0),
+                    _ => (0.0, 0.0),
+                }
+            } else if cfg.single_line {
                 if on { (if line_timed { cfg.active_op_lines } else { 1.0 }, 0.0) } else { (0.0, 0.0) }
             } else if on {
                 (if line_timed { cfg.active_op_lines } else { 1.0 }, 0.0)
@@ -2193,7 +2250,10 @@ impl View {
                 _ => target,
             };
             let line_s = b.dur as f32;
-            let (op_t, blur_t) = if cfg.single_line && !on {
+            let (op_t, blur_t) = if three_stage {
+                let d = if theme::anim_off() { 0.0 } else { 0.22 };
+                ((d, 0.0), (0.0, 0.0))
+            } else if cfg.single_line && !on {
                 ((0.0, 0.0), (0.0, 0.0))
             } else if hovered && cfg.hover_reveal {
                 // `:hover { transition: all 0.3s ease }`
@@ -2257,22 +2317,29 @@ impl View {
 
             // Line scale: 0.95 at rest, 1 while sung (enter at its start, exit when it ends);
             // a theme's hover scale on lines not being sung.
-            let mut scale = cfg.scale;
-            if st.selected && t >= b.start {
+            let mut scale = match stage_slot {
+                Some(0) => 1.0,
+                Some(1) => 0.86,
+                Some(2) => 0.80,
+                _ => cfg.scale,
+            };
+            if !three_stage && st.selected && t >= b.start {
                 scale = lerp(cfg.scale, cfg.active_scale, cfg.scale_ease.at(((t - b.start) / cfg.scale_secs) as f32));
-            } else if let Some(e) = st.exit {
+            } else if !three_stage && let Some(e) = st.exit {
                 scale = lerp(cfg.active_scale, cfg.scale, cfg.scale_exit_ease.at(((f.now - e) / cfg.scale_secs) as f32));
-            } else if let Some(h) = cfg.hover_scale {
+            } else if !three_stage && let Some(h) = cfg.hover_scale {
                 let k = theme::anim_bool(&ctx, ("lyr-hover", i), hovered, 0.3);
                 scale = lerp(cfg.scale, h, EASE.at(k));
-            } else if let Some(ss) = cfg.scroll_scale.filter(|_| user) {
+            } else if !three_stage && let Some(ss) = cfg.scroll_scale.filter(|_| user) {
                 scale = ss;
             }
-            if st.selected && t >= b.start && t < b.start + cfg.scale_secs {
+            if !three_stage && st.selected && t >= b.start && t < b.start + cfg.scale_secs {
                 animating |= f.playing;
             }
             let mut origin = transform_origin(block_rect, b.align, content.x);
-            if cfg.single_line && let Some(sel) = solo_sel {
+            if three_stage && stage_slot.is_some() {
+                origin = pos2(content.x, block_rect.center().y);
+            } else if cfg.single_line && let Some(sel) = solo_sel {
                 origin.y = content.y + sel.main.0 + (sel.main.1 + bg_extra) * 0.5;
             }
             // A sung line sliding away.
@@ -2471,7 +2538,13 @@ impl View {
                         lit.glow = *c;
                     }
                     let tints = (b.colors.0, dim_tint);
-                    let solo_paint = if cfg.single_line {
+                    let solo_paint = if three_stage {
+                        match stage_slot {
+                            Some(0) => solo_sel.map(|sel| SoloPaint { main_y: sel.main.0, bg: None }),
+                            Some(1 | 2) => b.words.first().map(|w| SoloPaint { main_y: w.pos.y, bg: None }),
+                            _ => None,
+                        }
+                    } else if cfg.single_line {
                         solo_sel.map(|sel| {
                             let bg = sel.bg.filter(|_| bg_pop > 0.01).map(|(by, _)| {
                                 let target_y = sel.main.0 + sel.main.1 + bg_gap;
@@ -2482,7 +2555,7 @@ impl View {
                     } else {
                         None
                     };
-                    let fx_arg = if self.effects && cfg.single_line {
+                    let fx_arg = if self.effects && cfg.single_line && (!three_stage || stage_slot == Some(0)) {
                         self.fx.begin_paint();
                         if let Some(sel) = solo_sel {
                             self.fx.record_gap_center(|p| xf.point(p), sel.main.0 + sel.main.1 * 0.5);
@@ -2491,7 +2564,8 @@ impl View {
                     } else {
                         None
                     };
-                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, 0), solo_paint, fx_arg);
+                    let word_dim = if three_stage && stage_slot != Some(0) { 1.0 } else { dim };
+                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, word_dim, opacity, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, 0), solo_paint, fx_arg);
                     if !cfg.single_line {
                         for (k, d) in b.decos.iter().enumerate() {
                             let born = *self.deco_born.entry(d.id).or_insert(f.now);
@@ -4842,6 +4916,36 @@ pub fn dev_off(what: &str) -> bool {
     OFF.get_or_init(|| std::env::var("YTM_LYR_OFF").unwrap_or_default()).split(',').any(|x| x == what)
 }
 
+/// Selects up to 3 stacked block indices `[active, next, following]` for the desktop Canvas Stage
+/// glass bar. If an instrumental break immediately follows the active vocal line, upcoming slots
+/// stay `None` so they fade out cleanly before the break; during an instrumental break, the next
+/// vocal lines preview below; at end-of-song, trailing slots are `None` with zero layout jump.
+fn stage_three_slots(blocks: &[Block], solo_active: Option<usize>) -> [Option<usize>; 3] {
+    let Some(cur) = solo_active else {
+        return [None, None, None];
+    };
+    let mut slots = [Some(cur), None, None];
+    let mut out = 1usize;
+    let cur_is_inst = blocks.get(cur).is_some_and(|b| b.instrumental);
+    for (idx, b) in blocks.iter().enumerate().skip(cur + 1) {
+        if b.credits.is_some() {
+            break;
+        }
+        if b.instrumental {
+            if !cur_is_inst {
+                break;
+            }
+            continue;
+        }
+        slots[out] = Some(idx);
+        out += 1;
+        if out == 3 {
+            break;
+        }
+    }
+    slots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5868,5 +5972,43 @@ mod tests {
             solo_selection(&line_synced, 20.0, 3.5, 22.2),
             Some(SoloSelection { main: (0.0, 18.0), bg: Some((22.0, 14.0)) })
         );
+    }
+
+    #[test]
+    fn stage_three_slots_handles_progression_end_of_song_and_instrumental() {
+        let mk = |inst: bool, credits: bool| Block {
+            line: if credits { None } else { Some(0) },
+            credits: credits.then(|| (String::new(), egui::FontId::default())),
+            instrumental: inst,
+            start: 0.0,
+            dur: 2.0,
+            top: 0.0,
+            height: 24.0,
+            align: Align::Left,
+            words: Vec::new(),
+            groups: Vec::new(),
+            decos: Vec::new(),
+            colors: (Color32::WHITE, Color32::WHITE),
+        };
+        let blocks = vec![
+            mk(false, false), // 0: vocal
+            mk(false, false), // 1: vocal
+            mk(false, false), // 2: vocal
+            mk(true, false),  // 3: instrumental
+            mk(false, false), // 4: vocal
+            mk(false, false), // 5: vocal
+            mk(false, true),  // 6: credits
+        ];
+        // Normal 3-line stack
+        assert_eq!(super::stage_three_slots(&blocks, Some(0)), [Some(0), Some(1), Some(2)]);
+        // Stops before instrumental break
+        assert_eq!(super::stage_three_slots(&blocks, Some(1)), [Some(1), Some(2), None]);
+        assert_eq!(super::stage_three_slots(&blocks, Some(2)), [Some(2), None, None]);
+        // During instrumental break, previews next vocal lines
+        assert_eq!(super::stage_three_slots(&blocks, Some(3)), [Some(3), Some(4), Some(5)]);
+        // End of song stops before credits
+        assert_eq!(super::stage_three_slots(&blocks, Some(4)), [Some(4), Some(5), None]);
+        assert_eq!(super::stage_three_slots(&blocks, Some(5)), [Some(5), None, None]);
+        assert_eq!(super::stage_three_slots(&blocks, None), [None, None, None]);
     }
 }
