@@ -20,6 +20,7 @@ mod theme_store;
 mod dev;
 mod dialogs;
 mod find;
+mod glass;
 mod hotkeys;
 mod integrations;
 mod jam;
@@ -932,6 +933,8 @@ pub struct App {
     flat_color: Option<egui::Color32>,
     /// Panels frost what's behind them, in themes that have them do so.
     glass_on: bool,
+    /// Idle opacity percentage (`0..=100`) for the auto-fading bottom player bar.
+    bar_idle_opacity: u8,
     /// The app's own title bar: the window buttons square along the top right, not in a notch.
     classic_titlebar: bool,
     /// Studio UI (Design v2): floating top pill nav, album-adaptive ambient backdrop, Bento Home,
@@ -1687,6 +1690,7 @@ impl App {
             flat_bg: get("flat_bg").is_some_and(|v| v == "1"),
             flat_color: get("flat_color").as_deref().and_then(crate::preset::hex),
             glass_on: get("glass_on").is_none_or(|v| v == "1"),
+            bar_idle_opacity: parse_bar_idle_opacity(get("bar_idle_opacity").as_deref()),
             classic_titlebar: get("classic_titlebar").is_some_and(|v| v == "1"),
             studio_ui: get("studio_ui").is_none_or(|v| v == "1"),
             eq_popover_open: false,
@@ -2324,7 +2328,7 @@ impl App {
 
     fn bar_height(&self) -> f32 {
         if self.studio_ui {
-            return 74.0 + 16.0;
+            return 60.0 + 12.0;
         }
         let c = &self.look().chrome;
         if c.player_bar == crate::preset::PlayerBar::Floating { c.bar_height + c.bar_margin[1] } else { c.bar_height }
@@ -3011,7 +3015,7 @@ impl eframe::App for App {
             let pages = theme::set_mode(&ctx, bar_light);
             let bar_alpha = app_style.bar_alpha.clamp(0.0, 1.0);
             let frame = if floating {
-                let [x, y] = if self.studio_ui { [18.0, 16.0] } else { look.chrome.bar_margin };
+                let [x, y] = if self.studio_ui { [16.0, 12.0] } else { look.chrome.bar_margin };
                 egui::Frame::new().inner_margin(egui::Margin { left: x as i8, right: x as i8, top: 0, bottom: y as i8 })
             } else {
                 let fill = match look.chrome.bar_np_alpha.filter(|_| self.np_open) {
@@ -3534,6 +3538,7 @@ impl App {
             storage.set_string("flat_color", format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()));
         }
         storage.set_string("glass_on", b(self.glass_on));
+        storage.set_string("bar_idle_opacity", self.bar_idle_opacity.to_string());
         storage.set_string("classic_titlebar", b(self.classic_titlebar));
         storage.set_string("studio_ui", b(self.studio_ui));
         storage.set_string("reactive_bg", b(self.reactive_bg));
@@ -4372,6 +4377,25 @@ mod focus_mini_tests {
 
 /// The player bar's own layer, over now playing, takes the pointer over `rect` from the
 /// sheet under it. A layer that isn't an `Area` needs telling where it is, every frame.
+/// Default idle opacity percentage for the auto-fading bottom player bar.
+pub(super) const DEFAULT_BAR_IDLE_OPACITY: u8 = 30;
+
+/// Parses a persisted `bar_idle_opacity` string, clamping into `0..=100` and defaulting to `30`.
+pub(super) fn parse_bar_idle_opacity(raw: Option<&str>) -> u8 {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_BAR_IDLE_OPACITY;
+    };
+    if let Ok(n) = s.parse::<i64>() {
+        return n.clamp(0, 100) as u8;
+    }
+    if let Ok(f) = s.parse::<f32>()
+        && f.is_finite()
+    {
+        return f.round().clamp(0.0, 100.0) as u8;
+    }
+    DEFAULT_BAR_IDLE_OPACITY
+}
+
 fn bar_layer_state(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect) {
     ctx.memory_mut(|m| m.areas_mut().set_state(layer, egui::AreaState { pivot_pos: Some(rect.min), size: Some(rect.size()), interactable: true, ..Default::default() }));
 }

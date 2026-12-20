@@ -4949,6 +4949,14 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-frosted-glass"), Some(tr!("settings-frosted-glass-desc")), |ui| {
             toggle(ui, &mut app.glass_on, tr!("settings-frosted-glass"));
         });
+        divider(ui);
+        setting_row(ui, tr!("settings-bar-idle-opacity"), Some(tr!("settings-bar-idle-opacity-desc")), |ui| {
+            let mut v = app.bar_idle_opacity as f32;
+            ui.label(egui::RichText::new(format!("{}%", app.bar_idle_opacity)).font(theme::regular(13.0)).color(theme::text_dim()));
+            ui.add_space(6.0);
+            slider_track(ui, &mut v, (0.0, 100.0, 5.0), Some(super::DEFAULT_BAR_IDLE_OPACITY as f32), 140.0, tr!("settings-bar-idle-opacity"));
+            app.bar_idle_opacity = v.round().clamp(0.0, 100.0) as u8;
+        });
         // Where the app draws the title bar itself: Windows, and Linux where it's asked to.
         if super::titlebar::custom() {
             divider(ui);

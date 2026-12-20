@@ -1,0 +1,347 @@
+//! Shared frosted-glass surface renderer used by the floating player bar and the
+//! desktop Canvas Stage whisper-light lyrics bar.
+//!
+//! Layers back-to-front:
+//! 1. Optional soft drop shadow scaled by surface opacity.
+//! 2. Optional GPU backdrop blur (`crate::shader::frost` / `frost_contained`).
+//! 3. Neutral dark charcoal tint (no blue cast) with optional feathered edges.
+//! 4. Subtle deterministic 64×64 monochrome noise grain to prevent gradient banding.
+//! 5. Subtle upper sheen.
+//! 6. 1 px directional top-lit rim highlight fading downward.
+
+use egui::epaint::{Mesh, Vertex};
+use egui::{Color32, Context, Pos2, Rect, Shape, TextureHandle, TextureOptions, pos2, vec2};
+
+use crate::theme;
+
+/// Neutral charcoal tint used on dark glass surfaces so blurred video never picks up a blue cast.
+const NEUTRAL_DARK_TINT: Color32 = Color32::from_rgb(14, 15, 17);
+/// Tile size for the cached monochrome noise texture.
+const GRAIN_SIZE: usize = 64;
+/// Number of tessellation steps per rounded corner.
+const CORNER_STEPS: usize = 6;
+
+/// Visual recipe for a frosted-glass surface.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GlassSpec {
+    pub radius: f32,
+    pub opacity: f32,
+    pub blur: f32,
+    pub saturate: f32,
+    pub contrast: f32,
+    pub tint_alpha: f32,
+    pub fallback_alpha: f32,
+    pub grain_alpha: f32,
+    pub rim_top_alpha: f32,
+    pub rim_bottom_alpha: f32,
+    pub edge_feather: f32,
+    pub top_sheen_alpha: f32,
+    pub shadow: Option<(f32, f32, f32)>,
+}
+
+impl GlassSpec {
+    /// Material preset for the floating bottom player capsule.
+    pub(super) fn player_bar(radius: f32, opacity: f32) -> Self {
+        Self {
+            radius,
+            opacity: opacity.clamp(0.0, 1.0),
+            blur: 22.0,
+            saturate: 1.08,
+            contrast: 1.02,
+            tint_alpha: 0.44,
+            fallback_alpha: 0.72,
+            grain_alpha: 0.026,
+            rim_top_alpha: 0.24,
+            rim_bottom_alpha: 0.04,
+            edge_feather: 0.0,
+            top_sheen_alpha: 0.045,
+            shadow: Some((10.0, 32.0, 0.42)),
+        }
+    }
+
+    /// Whisper-light material preset for the desktop Canvas Stage lyrics area.
+    #[allow(dead_code)]
+    pub(super) fn whisper_lyrics(radius: f32, opacity: f32, hover: f32) -> Self {
+        let h = hover.clamp(0.0, 1.0);
+        Self {
+            radius,
+            opacity: opacity.clamp(0.0, 1.0),
+            blur: 14.0,
+            saturate: 1.04,
+            contrast: 1.01,
+            tint_alpha: 0.22 + 0.08 * h,
+            fallback_alpha: 0.34 + 0.08 * h,
+            grain_alpha: 0.018,
+            rim_top_alpha: 0.13 + 0.08 * h,
+            rim_bottom_alpha: 0.015,
+            edge_feather: 20.0,
+            top_sheen_alpha: 0.02,
+            shadow: None,
+        }
+    }
+}
+
+/// Paints a frosted-glass surface over `rect` using `spec`.
+pub(super) fn paint_surface(painter: &egui::Painter, ctx: &Context, rect: Rect, spec: GlassSpec) {
+    let op = spec.opacity.clamp(0.0, 1.0);
+    if op <= 0.004 || !rect.is_positive() {
+        return;
+    }
+    let radius = spec.radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let light = theme::light();
+    let gpu_glass = crate::shader::glass_ready() && !light && spec.blur > 0.0;
+
+    // 1. Optional soft drop shadow.
+    if let Some((oy, blur, alpha)) = spec.shadow {
+        let a = alpha * op;
+        if a > 0.003 {
+            let shadow = egui::epaint::Shadow {
+                offset: [0, oy.round() as i8],
+                blur: blur.clamp(0.0, 255.0) as u8,
+                spread: 0,
+                color: theme::shade(a),
+            };
+            painter.add(shadow.as_shape(rect, egui::CornerRadius::same(radius.round() as u8)));
+        }
+    }
+
+    // 2. Backdrop blur (GPU frosted glass when available).
+    if gpu_glass {
+        let frost = crate::shader::Frost {
+            look: [spec.blur, spec.saturate, spec.contrast],
+            radius,
+            opacity: op,
+            fade: 0.0,
+        };
+        if spec.edge_feather > 0.0 {
+            crate::shader::frost_contained(painter, rect, frost, spec.edge_feather);
+        } else {
+            crate::shader::frost(painter, rect, frost);
+        }
+    }
+
+    // 3. Neutral dark tint (or themed light surface).
+    let tint_a = (if gpu_glass { spec.tint_alpha } else { spec.fallback_alpha }) * op;
+    let tint_base = if light { theme::panel(1.0) } else { NEUTRAL_DARK_TINT };
+    if tint_a > 0.002 {
+        if spec.edge_feather > 0.0 {
+            paint_feathered_tint(painter, rect, tint_base, tint_a, spec.edge_feather);
+        } else {
+            painter.rect_filled(rect, radius, theme::with_alpha(tint_base, tint_a));
+        }
+    }
+
+    // 4. Subtle grain/noise overlay to suppress banding.
+    let grain_a = spec.grain_alpha * op;
+    if grain_a > 0.001 && !light {
+        let grain = grain_texture(ctx);
+        let mesh = rounded_grain_mesh(rect, radius, grain_a, spec.edge_feather, grain.id());
+        painter.add(Shape::mesh(mesh));
+    }
+
+    // 5. Subtle upper sheen over the top 35% of the surface.
+    let sheen_a = spec.top_sheen_alpha * op;
+    if sheen_a > 0.002 && !light {
+        let sheen_h = (rect.height() * 0.35).max(1.0);
+        let sheen_rect = Rect::from_min_size(rect.min, vec2(rect.width(), sheen_h));
+        if spec.edge_feather > 0.0 {
+            let mut m = Mesh::default();
+            let fx = spec.edge_feather.min(rect.width() * 0.45);
+            let xs = [rect.left(), rect.left() + fx, rect.right() - fx, rect.right()];
+            let ys = [sheen_rect.top(), sheen_rect.bottom()];
+            for (yi, &y) in ys.iter().enumerate() {
+                let vy = if yi == 0 { 1.0 } else { 0.0 };
+                for (xi, &x) in xs.iter().enumerate() {
+                    let vx = if xi == 0 || xi == 3 { 0.0 } else { 1.0 };
+                    m.colored_vertex(pos2(x, y), theme::with_alpha(Color32::WHITE, sheen_a * vx * vy));
+                }
+            }
+            for xi in 0..3u32 {
+                let i0 = xi;
+                let i1 = xi + 1;
+                let i2 = xi + 4;
+                let i3 = xi + 5;
+                m.add_triangle(i0, i1, i3);
+                m.add_triangle(i0, i3, i2);
+            }
+            painter.add(Shape::mesh(m));
+        } else {
+            super::shell::smooth_vgradient(
+                painter,
+                sheen_rect,
+                theme::with_alpha(Color32::WHITE, sheen_a),
+                Color32::TRANSPARENT,
+            );
+        }
+    }
+
+    // 6. 1 px directional top-lit rim highlight fading downward.
+    if (spec.rim_top_alpha > 0.001 || spec.rim_bottom_alpha > 0.001) && rect.width() >= 4.0 && rect.height() >= 4.0 {
+        let rim = directional_rim_mesh(rect, radius, op, spec.rim_top_alpha, spec.rim_bottom_alpha, spec.edge_feather, light);
+        painter.add(Shape::mesh(rim));
+    }
+}
+
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn h_feather_factor(x: f32, rect: Rect, feather: f32) -> f32 {
+    if feather <= 0.0 {
+        return 1.0;
+    }
+    let d = (x - rect.left()).min(rect.right() - x);
+    smoothstep01(d / feather)
+}
+
+/// 3×3 feathered tint quad mesh so whisper-light glass edges dissolve softly without a hard pill border.
+fn paint_feathered_tint(painter: &egui::Painter, rect: Rect, base: Color32, alpha: f32, feather: f32) {
+    let fx = feather.min(rect.width() * 0.45);
+    let fy = (feather * 0.45).min(rect.height() * 0.35);
+    let xs = [rect.left(), rect.left() + fx, rect.right() - fx, rect.right()];
+    let ys = [rect.top(), rect.top() + fy, rect.bottom() - fy, rect.bottom()];
+    let mut mesh = Mesh::default();
+    for (yi, &y) in ys.iter().enumerate() {
+        let vy = if yi == 0 || yi == 3 { 0.0 } else { 1.0 };
+        for (xi, &x) in xs.iter().enumerate() {
+            let vx = if xi == 0 || xi == 3 { 0.0 } else { 1.0 };
+            mesh.colored_vertex(pos2(x, y), theme::with_alpha(base, alpha * vx * vy));
+        }
+    }
+    for yi in 0..3u32 {
+        for xi in 0..3u32 {
+            let i0 = yi * 4 + xi;
+            let i1 = i0 + 1;
+            let i2 = i0 + 4;
+            let i3 = i2 + 1;
+            mesh.add_triangle(i0, i1, i3);
+            mesh.add_triangle(i0, i3, i2);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Returns a deterministic 64×64 repeating monochrome noise texture cached in egui temp data.
+fn grain_texture(ctx: &Context) -> TextureHandle {
+    let id = egui::Id::unique("glass-grain-tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return tex;
+    }
+    let mut pixels = Vec::with_capacity(GRAIN_SIZE * GRAIN_SIZE);
+    let mut state: u32 = 0x9E37_79B9;
+    for _ in 0..(GRAIN_SIZE * GRAIN_SIZE) {
+        // Xorshift32: deterministic, fast, zero external deps.
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let lum = (state >> 24) as u8;
+        pixels.push(Color32::from_rgba_unmultiplied(lum, lum, lum, 255));
+    }
+    let img = egui::ColorImage::new([GRAIN_SIZE, GRAIN_SIZE], pixels);
+    let opts = TextureOptions {
+        magnification: egui::TextureFilter::Nearest,
+        minification: egui::TextureFilter::Nearest,
+        wrap_mode: egui::TextureWrapMode::Repeat,
+        mipmap_mode: None,
+    };
+    let tex = ctx.load_texture("glass-grain", img, opts);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+fn rounded_perimeter(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if r <= 0.5 {
+        return vec![
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+    }
+    let mut pts = Vec::with_capacity((CORNER_STEPS + 1) * 4);
+    let corners = [
+        (pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (pos2(rect.right() - r, rect.bottom() - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+    ];
+    for (center, a0, a1) in corners {
+        for i in 0..=CORNER_STEPS {
+            let a = a0 + (a1 - a0) * (i as f32 / CORNER_STEPS as f32);
+            pts.push(center + vec2(a.cos(), a.sin()) * r);
+        }
+    }
+    pts
+}
+
+fn rounded_grain_mesh(rect: Rect, radius: f32, alpha: f32, feather: f32, tex_id: egui::TextureId) -> Mesh {
+    let ring = rounded_perimeter(rect, radius);
+    let mut mesh = Mesh::with_texture(tex_id);
+    let uv_at = |p: Pos2| {
+        pos2(
+            (p.x - rect.left()) / GRAIN_SIZE as f32,
+            (p.y - rect.top()) / GRAIN_SIZE as f32,
+        )
+    };
+    let center = rect.center();
+    let c_alpha = alpha * h_feather_factor(center.x, rect, feather);
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: uv_at(center),
+        color: theme::with_alpha(Color32::WHITE, c_alpha),
+    });
+    for &p in &ring {
+        let a = alpha * h_feather_factor(p.x, rect, feather);
+        mesh.vertices.push(Vertex {
+            pos: p,
+            uv: uv_at(p),
+            color: theme::with_alpha(Color32::WHITE, a),
+        });
+    }
+    let n = ring.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    mesh
+}
+
+/// Builds a 1 px inner-ring quad strip around `rect` whose highlight fades from top to bottom.
+fn directional_rim_mesh(
+    rect: Rect,
+    radius: f32,
+    opacity: f32,
+    top_alpha: f32,
+    bottom_alpha: f32,
+    feather: f32,
+    light: bool,
+) -> Mesh {
+    let outer = rounded_perimeter(rect, radius);
+    let inner = rounded_perimeter(rect.shrink(1.0), (radius - 1.0).max(0.0));
+    let n = outer.len().min(inner.len());
+    let h = rect.height().max(1.0);
+    let rim_color = if light { Color32::BLACK } else { Color32::WHITE };
+    let mut mesh = Mesh::default();
+    for i in 0..n {
+        let po = outer[i];
+        let pi = inner[i];
+        let t = ((po.y - rect.top()) / h).clamp(0.0, 1.0);
+        let grad = bottom_alpha + (top_alpha - bottom_alpha) * (1.0 - t).powf(1.6);
+        let a = (grad * opacity * h_feather_factor(po.x, rect, feather)).clamp(0.0, 1.0);
+        let c = theme::with_alpha(rim_color, a);
+        mesh.colored_vertex(po, c);
+        mesh.colored_vertex(pi, c);
+    }
+    let nu = n as u32;
+    for i in 0..nu {
+        let j = (i + 1) % nu;
+        let o0 = i * 2;
+        let i0 = o0 + 1;
+        let o1 = j * 2;
+        let i1 = o1 + 1;
+        mesh.add_triangle(o0, o1, i1);
+        mesh.add_triangle(o0, i1, i0);
+    }
+    mesh
+}

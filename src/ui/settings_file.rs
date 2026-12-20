@@ -34,7 +34,7 @@ pub const KEYS: &[&str] = &[
     "audio_cache", "audio_cache_gb",
     // Look
     "language", "appearance", "custom_accent", "theme", "font", "accent_controls", "anim_bg", "bg_speed", "bg_brightness",
-    "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "studio_ui", "reactive_bg", "visualizer", "dim_bright",
+    "anim_speed", "flat_bg", "flat_color", "glass_on", "bar_idle_opacity", "classic_titlebar", "studio_ui", "reactive_bg", "visualizer", "dim_bright",
     "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "artist_column", "time_left", "sidebar_collapsed", "np_art",
     // Lyrics
     "show_roman", "roman_only", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_effects", "lyric_fx_intensity", "lyrics_prefetch_ahead", "lyric_providers", "lyric_lang", "lyric_skip_languages", "lyric_offset",
@@ -50,7 +50,7 @@ pub const KEYS: &[&str] = &[
 /// The preferences saved as a number. The rest are saved as 1 or 0, apart from
 /// `TEXT` and the few that `fits` names.
 const NUMBERS: &[&str] = &[
-    "volume_step", "video_quality", "crossfade_secs", "balance", "bg_speed", "bg_brightness", "lyric_offset", "lyric_trim_word",
+    "volume_step", "video_quality", "crossfade_secs", "balance", "bg_speed", "bg_brightness", "bar_idle_opacity", "lyric_offset", "lyric_trim_word",
     "lyric_trim_line", "lyric_scale", "lyric_deco_scale", "mini_cover_blur", "mini_cover_opacity", "mini_pill_opacity",
     "ratings_unlike_hold_ms", "audio_cache_gb", "sing_level",
 ];
@@ -72,6 +72,7 @@ fn fits(k: &str, v: &str) -> bool {
         "flat_color" => crate::preset::hex(v).is_some(),
         "anim_speed" => v == "off" || number(v),
         "lyric_fx_intensity" => matches!(v, "subtle" | "normal" | "lavish"),
+        "bar_idle_opacity" => v.parse::<u8>().is_ok_and(|n| n <= 100),
         "lyrics_prefetch_ahead" => v.parse::<u8>().is_ok_and(|n| n <= 5),
         "canvas_prefetch_ahead" => v.parse::<u8>().is_ok_and(|n| n <= 3),
         _ if NUMBERS.contains(&k) => number(v),
@@ -374,6 +375,34 @@ mod tests {
         let app = include_str!("mod.rs");
         assert!(app.contains("storage.set_string(\"lyrics_prefetch_ahead\", self.lyrics_prefetch_ahead.to_string())"));
         assert!(app.contains("storage.set_string(\"canvas_prefetch_ahead\", self.canvas_prefetch_ahead.to_string())"));
+    }
+
+    #[test]
+    fn bar_idle_opacity_setting_persists_and_clamps() {
+        assert!(KEYS.contains(&"bar_idle_opacity"));
+        assert!(fits("bar_idle_opacity", "0"));
+        assert!(fits("bar_idle_opacity", "30"));
+        assert!(fits("bar_idle_opacity", "100"));
+        assert!(!fits("bar_idle_opacity", "101"));
+        assert!(!fits("bar_idle_opacity", "-1"));
+        assert!(!fits("bar_idle_opacity", "abc"));
+
+        let old = r#"{"app":"ytm-rs settings","version":1,"settings":{"theme":"midnight"}}"#;
+        let parsed = parse(old).unwrap();
+        assert!(!parsed.contains_key("bar_idle_opacity"));
+
+        let app = include_str!("mod.rs");
+        assert!(app.contains("storage.set_string(\"bar_idle_opacity\", self.bar_idle_opacity.to_string())"));
+
+        assert_eq!(super::super::parse_bar_idle_opacity(None), 30);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("")), 30);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("invalid")), 30);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("0")), 0);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("30")), 30);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("100")), 100);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("150")), 100);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("-10")), 0);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("42.6")), 43);
     }
 
     #[test]

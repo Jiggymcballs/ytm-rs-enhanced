@@ -2361,9 +2361,64 @@ fn suggestion_text(ui: &Ui, pos: Pos2, text: &str, typed: &str, width: f32) {
 
 // ------------------------------------------------------------------ player bar
 
+/// Delay before the bottom player bar begins fading after the pointer stops moving.
+const BAR_IDLE_SECS: f64 = 2.8;
+/// Fade-out duration when the bar goes idle.
+const BAR_FADE_OUT_SECS: f32 = 0.45;
+/// Snap-in duration when the pointer moves or hovers the bar.
+const BAR_SNAP_IN_SECS: f32 = 0.20;
+
+/// Per-frame state tracking for bottom player bar auto-fade.
+#[derive(Clone, Copy, Debug)]
+struct BarFadeState {
+    last_active: f64,
+    opacity: f32,
+    last_tick: f64,
+}
+
+impl BarFadeState {
+    fn new(now: f64) -> Self {
+        Self { last_active: now, opacity: 1.0, last_tick: now }
+    }
+}
+
+/// Steps the player bar opacity smoothly toward `1.0` when active or `idle_pct / 100.0`
+/// once idle for `BAR_IDLE_SECS`. Returns `(opacity, repaint_after_secs)`.
+fn step_bar_fade(idle_pct: u8, active: bool, now: f64, anim_off: bool, state: &mut BarFadeState) -> (f32, Option<f64>) {
+    if idle_pct >= 100 {
+        state.last_active = now;
+        state.opacity = 1.0;
+        state.last_tick = now;
+        return (1.0, None);
+    }
+    let dt = (now - state.last_tick).clamp(0.0, 0.25) as f32;
+    state.last_tick = now;
+    let idle_target = idle_pct.min(100) as f32 / 100.0;
+    if active {
+        state.last_active = now;
+    }
+    let idle_elapsed = (now - state.last_active).max(0.0);
+    let target = if active || idle_elapsed < BAR_IDLE_SECS { 1.0 } else { idle_target };
+    if anim_off {
+        state.opacity = target;
+    } else if state.opacity < target {
+        state.opacity = (state.opacity + dt / BAR_SNAP_IN_SECS).min(target);
+    } else if state.opacity > target {
+        state.opacity = (state.opacity - dt / BAR_FADE_OUT_SECS).max(target);
+    }
+    let repaint = if (state.opacity - target).abs() > 0.002 {
+        Some(0.016)
+    } else if idle_elapsed < BAR_IDLE_SECS {
+        Some((BAR_IDLE_SECS - idle_elapsed) + 0.02)
+    } else {
+        None
+    };
+    (state.opacity.clamp(0.0, 1.0), repaint)
+}
+
 /// Where the floating bar is in its panel, `slot`: narrower than it in some themes.
 pub fn floating_rect_for(studio_ui: bool, look: &crate::preset::Preset, slot: Rect) -> Rect {
-    let max_px = if studio_ui { look.chrome.bar_max_px.or(Some(960.0)) } else { look.chrome.bar_max_px };
+    let max_px = if studio_ui { look.chrome.bar_max_px.or(Some(880.0)) } else { look.chrome.bar_max_px };
     match max_px {
         Some(w) if slot.width() > w => Rect::from_center_size(slot.center(), vec2(w, slot.height())),
         _ => slot,
@@ -2375,68 +2430,49 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let look = app.look();
     let r = floating_rect_for(app.studio_ui, look, slot);
     let radius = if app.studio_ui {
-        22.0_f32.min(r.height() / 2.0)
+        18.0_f32.min(r.height() / 2.0)
     } else {
         look.chrome.bar_radius.min(r.height() / 2.0)
     };
-    // Takes the pointer from the page under it, also between the buttons.
-    ui.interact(r, ui.scope_id().with("bar-back"), Sense::click());
-    let [sy, sb, sa] = look.chrome.bar_shadow.unwrap_or([14.0, 40.0, 0.52]);
-    widgets::soft_shadow(ui, r.translate(vec2(0.0, sy)), radius, sb, sa);
-    let bar_alpha = if app.studio_ui { 0.46 } else { look.app.bar_alpha.clamp(0.0, 1.0) };
-    let flat = flat_bar_color(app);
-    let glass_cfg = if app.studio_ui { look.app.glass.bar.or(Some([20.0, 1.35, 1.05])) } else { look.app.glass.bar };
-    let glass = glass_cfg.filter(|_| crate::shader::glass_ready() && !theme::light() && flat.is_none());
-    if app.studio_ui {
-        let accent = smooth_accent(ui.ctx(), app.accent_color());
-        let np_t = super::nowplaying::peek_open(ui.ctx(), app.np_open && app.current().is_some()).clamp(0.0, 1.0);
-        if !theme::light() {
-            let halo_alpha = egui::lerp(0.44..=0.22, np_t);
-            let halo = egui::epaint::Shadow {
-                offset: [0, 4],
-                blur: 44,
-                spread: 3,
-                color: theme::with_alpha(accent, halo_alpha),
-            };
-            ui.painter().add(halo.as_shape(r, egui::CornerRadius::same(radius as u8)));
+    let bar_opacity = if app.studio_ui {
+        let ctx = ui.ctx();
+        let hovered = ui.rect_contains_pointer(r);
+        let busy = egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
+            || ctx.text_edit_focused()
+            || app.settings_open
+            || app.palette.open
+            || app.seek_drag.is_some();
+        let active = hovered || busy || super::pointer_hide::stirred(ctx);
+        let fade_id = egui::Id::unique("bar-fade-state");
+        let mut st = ctx.data(|d| d.get_temp::<BarFadeState>(fade_id)).unwrap_or_else(|| BarFadeState::new(now));
+        let (op, wait) = step_bar_fade(app.bar_idle_opacity, active, now, theme::anim_off(), &mut st);
+        ctx.data_mut(|d| d.insert_temp(fade_id, st));
+        if let Some(secs) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
         }
-        if let Some(g) = glass {
-            crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: g, radius, opacity: 1.0, fade: 0.0 });
-        }
-        let eff_alpha = if glass.is_some() { bar_alpha } else { (bar_alpha + 0.08).min(0.62) };
-        let base_fill = bar_fill(flat, look, eff_alpha);
-        let fill = if !theme::light() && flat.is_none() {
-            let tint_strength = egui::lerp(0.38..=0.24, np_t);
-            let [br, bg_c, bb, ba] = base_fill.to_srgba_unmultiplied();
-            let tinted = theme::lerp_color(Color32::from_rgb(br, bg_c, bb), accent, tint_strength);
-            Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), ba)
-        } else {
-            base_fill
-        };
-        let fill = match look.chrome.bar_np_alpha.filter(|_| np_t > 0.001) {
-            Some(a) => theme::lerp_color(fill, theme::shade(a), np_t),
-            None => fill,
-        };
-        ui.painter().rect_filled(r, radius, fill);
-        if !theme::light() && flat.is_none() {
-            ui.painter().rect_filled(
-                Rect::from_min_size(r.min, vec2(r.width(), r.height() * 0.48)),
-                egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 },
-                theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.55), egui::lerp(0.09..=0.05, np_t)),
-            );
-        }
-        let edge = look.chrome.bar_border_alpha.unwrap_or(0.16);
-        let edge_vis = if look.chrome.bar_np_no_edge { 1.0 - np_t } else { 1.0 };
-        if edge_vis > 0.001 {
-            let base_edge = crate::preset::colour(&look.chrome.bar_edge_color).map_or(theme::glass(edge), |c| theme::with_alpha(c, edge));
-            let c = if !theme::light() && flat.is_none() {
-                theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.55), ((edge + 0.22).clamp(0.22, 0.52)) * edge_vis)
-            } else {
-                base_edge.gamma_multiply(edge_vis)
-            };
-            ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
-        }
+        op
     } else {
+        1.0
+    };
+    // Keep the bar's hover/click hitbox alive even when faded to 0% so moving onto it wakes it immediately.
+    let _wake = ui.interact(r, ui.scope_id().with("bar-back"), Sense::click());
+    if app.studio_ui && bar_opacity <= 0.004 {
+        return;
+    }
+    let bar_alpha = look.app.bar_alpha.clamp(0.0, 1.0);
+    let flat = flat_bar_color(app);
+    let glass = look.app.glass.bar.filter(|_| crate::shader::glass_ready() && !theme::light() && flat.is_none());
+    if app.studio_ui {
+        super::glass::paint_surface(
+            ui.painter(),
+            ui.ctx(),
+            r,
+            super::glass::GlassSpec::player_bar(radius, bar_opacity),
+        );
+    } else {
+        let [sy, sb, sa] = look.chrome.bar_shadow.unwrap_or([14.0, 40.0, 0.52]);
+        widgets::soft_shadow(ui, r.translate(vec2(0.0, sy)), radius, sb, sa);
         if let Some(g) = glass {
             crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: g, radius, opacity: 1.0, fade: 0.0 });
         }
@@ -2455,6 +2491,10 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     }
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
     bar.set_clip_rect(r);
+    if app.studio_ui {
+        bar.multiply_opacity(bar_opacity);
+        bar.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("bar-fade-opacity"), bar_opacity));
+    }
     player_bar(app, &mut bar, now);
 }
 
@@ -2674,7 +2714,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // A floating bar is rounded: keep the progress line clear of its corners.
     let look = app.look();
     let inset = if app.studio_ui {
-        22.0_f32.min(full.height() / 2.0)
+        (18.0_f32.min(full.height() / 2.0)) * 0.85
     } else if look.chrome.player_bar == crate::preset::PlayerBar::Floating {
         look.chrome.bar_radius.min(full.height() / 2.0)
     } else {
@@ -2682,7 +2722,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     };
     let inset = inset.max(look.chrome.progress_inset);
     let track_rect = full.shrink2(vec2(inset, 0.0));
-    let (progress_px, progress_r, progress_thumb) = (look.chrome.progress_px, look.chrome.progress_radius, look.chrome.progress_thumb);
+    let (progress_px, progress_r, progress_thumb) = if app.studio_ui {
+        (2.0, 1.0, look.chrome.progress_thumb)
+    } else {
+        (look.chrome.progress_px, look.chrome.progress_radius, look.chrome.progress_thumb)
+    };
     let at_bottom = !app.studio_ui && look.chrome.progress_at == crate::preset::ProgressAt::Bottom;
     let progress_color = crate::preset::paint(&look.chrome.progress_color, smooth_accent(ui.ctx(), app.accent_color()));
     let progress_color = if look.chrome.progress_color == "white" { theme::text() } else { progress_color };
@@ -2820,14 +2864,18 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
     let heat_shown = if heat.is_some() { theme::anim_bool(ui.ctx(), "heat-shown", open, 0.2) } else { 0.0 };
     ui.ctx().data_mut(|d| d.insert_temp(heat_id, heat_shown));
-    let thick = (progress_px + if progress_thumb { 2.8 * h_spring } else { 0.0 }).max(progress_px * 0.8);
+    let thick = if app.studio_ui {
+        progress_px + 1.5 * h
+    } else {
+        (progress_px + if progress_thumb { 2.8 * h_spring } else { 0.0 }).max(progress_px * 0.8)
+    };
     // Along the bottom edge it thickens upward, staying inside the bar.
     let line_y = if at_bottom { edge_y - (thick - progress_px) } else { edge_y };
     let line = Rect::from_min_size(pos2(track_rect.left(), line_y), vec2(track_rect.width(), thick));
-    ui.painter().rect_filled(line, progress_r, theme::glass(chrome.progress_track));
+    ui.painter().rect_filled(line, progress_r, theme::glass(if app.studio_ui { 0.14 } else { chrome.progress_track }));
     let frac = if total > 0.0 { pos / total } else { 0.0 };
     let filled = Rect::from_min_size(line.min, vec2(line.width() * frac, thick));
-    if chrome.progress_gradient.len() >= 2 {
+    if chrome.progress_gradient.len() >= 2 && !app.studio_ui {
         // Stops along the whole bar, cut off at the position: four vertices a stop.
         let stops = chrome.progress_gradient.len();
         let at = |i: usize| readable(crate::preset::paint(&chrome.progress_gradient[i], app.accent_color()));
@@ -2840,11 +2888,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let seg = Rect::from_min_max(pos2(line.left() + line.width() * a, line.top()), pos2(line.left() + line.width() * end, line.bottom()));
             hgradient(ui.painter(), seg, at(i), theme::lerp_color(at(i), at(i + 1), (end - a) / (b - a)));
         }
-    } else if app.studio_ui && filled.width() > 1.0 && !theme::light() {
-        let glow = Rect::from_min_size(filled.min, vec2(filled.width(), thick + 8.0));
-        vgradient(ui.painter(), glow, theme::with_alpha(progress_color, 0.46 + 0.18 * h), Color32::TRANSPARENT);
-        let highlight = theme::lerp_color(shift_hue(progress_color, 32.0, 1.05), Color32::WHITE, 0.25);
-        hgradient(ui.painter(), filled, progress_color, highlight);
+    } else if app.studio_ui {
+        let hairline = if theme::light() {
+            readable(progress_color)
+        } else {
+            theme::lerp_color(Color32::WHITE, progress_color, 0.30)
+        };
+        ui.painter().rect_filled(filled, progress_r, theme::with_alpha(hairline, 0.78 + 0.22 * h));
     } else {
         ui.painter().rect_filled(filled, progress_r, progress_color);
     }
@@ -2935,7 +2985,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         app.actions.push(Action::Seek(t));
     }
 
-    let [pad_x, pad_top] = chrome.bar_pad.unwrap_or([16.0, 6.0]);
+    let [pad_x, pad_top] = if app.studio_ui { [12.0, 4.0] } else { chrome.bar_pad.unwrap_or([16.0, 6.0]) };
     let row = Rect::from_min_max(pos2(full.left() + pad_x, full.top() + pad_top), pos2(full.right() - pad_x, full.bottom()));
     let cy = row.center().y;
     let time_under = chrome.time_at == crate::preset::TimeAt::UnderTransport;
@@ -2955,7 +3005,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let time_w = time_g.as_ref().map_or(0.0, |_| time_galley(0.0, true).size().x);
     // Where the song starts: at the left, or just right of the left-hand transport, the
     // middle of what's left then being about the bar's.
-    let art_side = chrome.thumb_px.unwrap_or(full.height() - 26.0).clamp(28.0, 64.0);
+    let art_side = if app.studio_ui { 40.0 } else { chrome.thumb_px.unwrap_or(full.height() - 26.0).clamp(28.0, 64.0) };
     let show_dislike = app.rating_settings.player_button;
     let song_tail = if show_dislike { 116.0 } else { 80.0 };
     // A disliked song keeps its red thumb: it's all that shows it, and the menu can't take it back.
@@ -2974,7 +3024,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         });
         (plain, album)
     });
-    let right_button_step = 40.0;
+    let right_button_step = if app.studio_ui { 34.0 } else { 40.0 };
+    let art_title_gap = if app.studio_ui { 10.0 } else { 14.0 };
     let speed_w = if app.tempo_on { right_button_step } else { 0.0 };
     // The right-hand buttons left with `fold` of them folded away (see `song_left_fold`), speed too.
     let right_buttons = |fold: usize| bar_right_buttons(fold) + speed_w;
@@ -2989,13 +3040,15 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let place = |song_text: f32, fold: usize| {
         let art_x = if song_middle {
             // The song centred in the bar, never under the transport to its left.
-            let block = art_side + 14.0 + song_text.min(title_w(f32::INFINITY)) + song_tail;
+            let block = art_side + art_title_gap + song_text.min(title_w(f32::INFINITY)) + song_tail;
             (row.center().x - block / 2.0 + art_side / 2.0).max(cover_least_x(left_transport_x(fold), fold, spread, art_side))
+        } else if app.studio_ui {
+            row.left() + art_side * 0.5 + 2.0
         } else {
             row.left() + 30.0
         };
         // A record peeking out of the thumbnail takes room before the title.
-        let song_x = art_x + art_side / 2.0 + 14.0 + chrome.disc_secs.map_or(0.0, |_| art_side * 0.46);
+        let song_x = art_x + art_side / 2.0 + art_title_gap + chrome.disc_secs.map_or(0.0, |_| art_side * 0.46);
         // Leave room for the right-hand controls even when volume has folded into its icon.
         let middle_room = row.right() - right_buttons(fold) - 40.0 - song_tail - song_x;
         let song_end = song_x + if track.is_some() { song_text.min(title_w(middle_room)) + song_tail } else { 0.0 };
@@ -3045,7 +3098,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // Left: now playing
     if let Some(t) = &track {
         let art = Rect::from_center_size(pos2(art_x, cy), Vec2::splat(art_side));
-        let thumb_r = chrome.thumb_radius.unwrap_or(theme::thumb_radius() + 1.0);
+        let thumb_r = if app.studio_ui { 7.0 } else { chrome.thumb_radius.unwrap_or(theme::thumb_radius() + 1.0) };
         // Under the song, sized once the title and its buttons have been placed.
         let block_slot = chrome.track_block.map(|_| ui.painter().add(egui::Shape::Noop));
         let x = song_x;
@@ -3108,7 +3161,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         if ar.clicked() {
             app.actions.push(Action::OpenNowPlaying(!np_open));
         }
-        let (tr, title_elided) = widgets::title_at_elided(ui, pos2(x, cy - 19.0), &t.title, t.explicit, theme::weighted(chrome.bar_title_weight, chrome.bar_title_px), theme::text(), w);
+        let title_y = if app.studio_ui { cy - 17.0 } else { cy - 19.0 };
+        let byline_y = if app.studio_ui { cy + 1.0 } else { cy + 2.0 };
+        let (tr, title_elided) = widgets::title_at_elided(ui, pos2(x, title_y), &t.title, t.explicit, theme::weighted(chrome.bar_title_weight, chrome.bar_title_px), theme::text(), w);
         let tresp = ui.interact(tr, ui.scope_id().with("np-title"), Sense::click());
         menu_on.push(tresp.clone());
         let tresp = named(tresp, &widgets::song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3120,7 +3175,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         // A byline too long for its room scrolls while hovered, and still opens the artist.
         let byline_font = theme::regular(chrome.bar_byline_px);
         let byline_color = theme::with_alpha(theme::text_dim(), chrome.bar_byline_alpha);
-        let byline_area = Rect::from_min_size(pos2(x, cy + 2.0), vec2(w, chrome.bar_byline_px + 4.0));
+        let byline_area = Rect::from_min_size(pos2(x, byline_y), vec2(w, chrome.bar_byline_px + 4.0));
         let on_song = ui.rect_contains_pointer(song_area);
         let long = if chrome.byline_marquee && ui.rect_contains_pointer(byline_area) {
             Some(ui.painter().layout_no_wrap(t.artist_line(), byline_font.clone(), byline_color)).filter(|g| g.size().x > w)
@@ -3157,7 +3212,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let mut cut = false;
             for (i, a) in t.artists.iter().enumerate() {
                 let s = if i + 1 < t.artists.len() { format!("{}, ", a.name) } else { a.name.clone() };
-                let (r, elided) = widgets::text_at_elided(ui, pos2(ax, cy + 2.0), &s, byline_font.clone(), byline_color, (x + w - ax).max(10.0));
+                let (r, elided) = widgets::text_at_elided(ui, pos2(ax, byline_y), &s, byline_font.clone(), byline_color, (x + w - ax).max(10.0));
                 let clipped = elided || (i + 1 < t.artists.len() && r.right() > x + w);
                 cut |= clipped;
                 if let Some(id) = &a.id {
@@ -3186,8 +3241,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
                 let sep_w = ui.painter().layout_no_wrap(sep.to_owned(), byline_font.clone(), byline_color).size().x;
                 let room = x + w - ax - sep_w;
                 if room >= ALBUM_MIN_W {
-                    ui.painter().text(pos2(ax, cy + 2.0), Align2::LEFT_TOP, sep, byline_font.clone(), byline_color);
-                    let (r, elided) = widgets::text_at_elided(ui, pos2(ax + sep_w, cy + 2.0), &album.name, byline_font.clone(), byline_color, room);
+                    ui.painter().text(pos2(ax, byline_y), Align2::LEFT_TOP, sep, byline_font.clone(), byline_color);
+                    let (r, elided) = widgets::text_at_elided(ui, pos2(ax + sep_w, byline_y), &album.name, byline_font.clone(), byline_color, room);
                     if let Some(id) = &album.id {
                         let resp = ui.interact(r, ui.scope_id().with("album"), Sense::click());
                         let resp = named(resp, &album.name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3320,7 +3375,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         app.queue.repeat = app.queue.repeat.next();
     }
     let play_size = chrome.play_scale.clamp(0.8, 1.5);
-    let pr = Rect::from_center_size(center, Vec2::splat(46.0 * play_size));
+    let play_d = if app.studio_ui { 38.0 } else { 46.0 };
+    let play_r = play_d * 0.5;
+    let pr = Rect::from_center_size(center, Vec2::splat(play_d * play_size));
     let presp = ui.interact(pr, ui.scope_id().with("play"), Sense::click());
     let presp = named(presp, if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
     let ph = theme::anim_bool(ui.ctx(), presp.id.with("h"), presp.hovered(), 0.15);
@@ -3328,25 +3385,35 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let scale = play_size * if presp.is_pointer_button_down_on() { 0.92 } else { 1.0 + (controls.play_hover_scale - 1.0) * ph };
     use crate::preset::PlayButton;
     let kind = if app.look().app.accent_controls || app.accent_controls { PlayButton::Accent } else { app.look().chrome.play_button };
-    let glyph = match kind {
-        PlayButton::Disc => {
-            let rest = if theme::light() { theme::text() } else { Color32::WHITE };
-            ui.painter().circle_filled(center, 23.0 * scale, rest);
-            theme::on_text()
+    let glyph = if app.studio_ui && kind != PlayButton::Accent {
+        if theme::light() {
+            ui.painter().circle_filled(center, play_r * scale, theme::with_alpha(theme::text(), 0.90 + 0.10 * ph));
+            Color32::WHITE
+        } else {
+            ui.painter().circle_filled(center, play_r * scale, theme::with_alpha(Color32::WHITE, 0.90 + 0.10 * ph));
+            Color32::from_rgb(16, 17, 19)
         }
-        PlayButton::Bare => {
-            ui.painter().circle_filled(center, 23.0 * scale, theme::glass(0.1 * ph));
-            theme::text()
-        }
-        PlayButton::Ghost => {
-            ui.painter().circle_filled(center, 23.0 * scale, theme::glass(0.1 + 0.05 * ph));
-            ui.painter().circle_stroke(center, 23.0 * scale, egui::Stroke::new(1.0, theme::glass(0.2)));
-            theme::text()
-        }
-        PlayButton::Accent => {
-            let a = app.accent_color();
-            ui.painter().circle_filled(center, 23.0 * scale, a);
-            theme::on_fill(a)
+    } else {
+        match kind {
+            PlayButton::Disc => {
+                let rest = if theme::light() { theme::text() } else { Color32::WHITE };
+                ui.painter().circle_filled(center, play_r * scale, rest);
+                theme::on_text()
+            }
+            PlayButton::Bare => {
+                ui.painter().circle_filled(center, play_r * scale, theme::glass(0.1 * ph));
+                theme::text()
+            }
+            PlayButton::Ghost => {
+                ui.painter().circle_filled(center, play_r * scale, theme::glass(0.1 + 0.05 * ph));
+                ui.painter().circle_stroke(center, play_r * scale, egui::Stroke::new(1.0, theme::glass(0.2)));
+                theme::text()
+            }
+            PlayButton::Accent => {
+                let a = app.accent_color();
+                ui.painter().circle_filled(center, play_r * scale, a);
+                theme::on_fill(a)
+            }
         }
     };
     let morph = theme::anim_bool(ui.ctx(), "play-morph", playing || app.buffering, 0.18);
@@ -4619,5 +4686,40 @@ mod tests {
             }
             assert!(vanished, "height={height}: eq_popover should finish closing within 2s");
         }
+    }
+
+    #[test]
+    fn bar_fade_respects_idle_opacity_and_snaps_back() {
+        // 100% disables fading entirely.
+        let mut st = super::BarFadeState::new(0.0);
+        let (op, wait) = super::step_bar_fade(100, false, 10.0, false, &mut st);
+        assert_eq!(op, 1.0);
+        assert_eq!(wait, None);
+
+        // 30% stays full until BAR_IDLE_SECS, then fades to 0.30.
+        let mut st = super::BarFadeState::new(0.0);
+        let (op, wait) = super::step_bar_fade(30, false, 1.5, false, &mut st);
+        assert_eq!(op, 1.0);
+        assert!(wait.is_some());
+        let mut t = super::BAR_IDLE_SECS;
+        for _ in 0..40 {
+            t += 0.02;
+            super::step_bar_fade(30, false, t, false, &mut st);
+        }
+        assert!((st.opacity - 0.30).abs() < 0.01, "expected ~0.30, got {}", st.opacity);
+
+        // Pointer movement/hover snaps smoothly back to 1.0 within BAR_SNAP_IN_SECS.
+        for _ in 0..12 {
+            t += 0.02;
+            super::step_bar_fade(30, true, t, false, &mut st);
+        }
+        assert!((st.opacity - 1.0).abs() < 0.01, "expected snap back to 1.0, got {}", st.opacity);
+
+        // 0% fades out completely when anim_off is true (or over time).
+        let mut st = super::BarFadeState::new(0.0);
+        let (op, _) = super::step_bar_fade(0, false, 5.0, true, &mut st);
+        assert_eq!(op, 0.0);
+        let (op, _) = super::step_bar_fade(0, true, 5.1, true, &mut st);
+        assert_eq!(op, 1.0);
     }
 }
