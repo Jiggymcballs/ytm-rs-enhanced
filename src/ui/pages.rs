@@ -4603,6 +4603,28 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-lyric-effects"), Some(tr!("settings-lyric-effects-desc")), |ui| {
             toggle(ui, &mut app.lyric_effects, tr!("settings-lyric-effects"));
         });
+        divider(ui);
+        {
+            use super::lyric_fx::FxIntensity;
+            let label = |i: FxIntensity| match i {
+                FxIntensity::Subtle => tr!("settings-lyric-fx-intensity-subtle"),
+                FxIntensity::Normal => tr!("settings-lyric-fx-intensity-normal"),
+                FxIntensity::Lavish => tr!("settings-lyric-fx-intensity-lavish"),
+            };
+            setting_row(ui, tr!("settings-lyric-fx-intensity"), Some(tr!("settings-lyric-fx-intensity-desc")), |ui| {
+                let now = app.lyric_fx_intensity;
+                let btn = dropdown_button(ui, label(now), 140.0, tr!("settings-lyric-fx-intensity"));
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 140.0);
+                    for opt in FxIntensity::ALL {
+                        if option_row(ui, label(opt), opt == now).clicked() {
+                            app.lyric_fx_intensity = opt;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
     });
     settings_section(ui, tr!("settings-lyrics-timing"), None, None, |ui| {
         // Offsets: seconds taken off the lyrics clock, as the extension's dock sets them.

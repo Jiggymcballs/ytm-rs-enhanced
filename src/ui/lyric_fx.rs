@@ -12,10 +12,50 @@ use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
 use crate::theme;
 
-/// Minimum non-effect lyric lines required after an effect line before another may fire.
+/// Minimum non-effect lyric lines required after an effect line before another may fire (`Subtle` default).
 pub const COOLDOWN_LINES: usize = 2;
-/// Minimum song time (seconds) elapsed after an effect line starts before another may fire.
+/// Minimum song time (seconds) elapsed after an effect line starts before another may fire (`Subtle` default).
 pub const COOLDOWN_SECS: f64 = 8.0;
+
+/// Cooldown intensity preset for reactive lyric effects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FxIntensity {
+    /// 2 plain/suppressed lines and 8.0 s between effects.
+    Subtle,
+    /// 1 plain/suppressed line and 3.5 s between effects (default).
+    #[default]
+    Normal,
+    /// 0 lines and 0.8 s between effects.
+    Lavish,
+}
+
+impl FxIntensity {
+    pub const ALL: [Self; 3] = [Self::Subtle, Self::Normal, Self::Lavish];
+
+    pub const fn cooldown(self) -> (usize, f64) {
+        match self {
+            Self::Subtle => (2, 8.0),
+            Self::Normal => (1, 3.5),
+            Self::Lavish => (0, 0.8),
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Subtle => "subtle",
+            Self::Normal => "normal",
+            Self::Lavish => "lavish",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "subtle" => Self::Subtle,
+            "lavish" => Self::Lavish,
+            _ => Self::Normal,
+        }
+    }
+}
 /// Hard cap on live particles in the fixed-capacity pool.
 pub const MAX_PARTICLES: usize = 240;
 
@@ -777,31 +817,77 @@ pub fn select_line_effect(words: &[&str]) -> Option<(EffectKind, Vec<usize>)> {
 pub struct Cooldown {
     lines_since: usize,
     last_song_t: Option<f64>,
+    min_lines: usize,
+    min_secs: f64,
 }
 
 impl Default for Cooldown {
     fn default() -> Self {
-        Self { lines_since: COOLDOWN_LINES, last_song_t: None }
+        Self { lines_since: COOLDOWN_LINES, last_song_t: None, min_lines: COOLDOWN_LINES, min_secs: COOLDOWN_SECS }
     }
 }
 
 impl Cooldown {
+    pub fn with_intensity(intensity: FxIntensity) -> Self {
+        let (min_lines, min_secs) = intensity.cooldown();
+        Self { lines_since: min_lines, last_song_t: None, min_lines, min_secs }
+    }
+
+    pub fn set_intensity(&mut self, intensity: FxIntensity) {
+        let (min_lines, min_secs) = intensity.cooldown();
+        self.min_lines = min_lines;
+        self.min_secs = min_secs;
+        if self.last_song_t.is_none() {
+            self.lines_since = self.lines_since.max(min_lines);
+        }
+    }
+
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.lines_since = self.min_lines;
+        self.last_song_t = None;
     }
 
     /// Evaluates whether a newly active lyric line with `candidate` effect may trigger.
-    /// Updates internal counters accordingly.
+    /// Updates internal counters accordingly (suppressed keyword lines still count toward `min_lines`).
+    #[cfg(test)]
     pub fn decide(&mut self, candidate: Option<EffectKind>, song_t: f64, bypass: bool) -> Option<EffectKind> {
-        let ready = bypass || (self.lines_since >= COOLDOWN_LINES && self.last_song_t.is_none_or(|prev| song_t - prev >= COOLDOWN_SECS));
+        self.decide_with_reason(candidate, song_t, bypass).0
+    }
+
+    fn decide_with_reason(&mut self, candidate: Option<EffectKind>, song_t: f64, bypass: bool) -> (Option<EffectKind>, &'static str) {
+        let lines_ok = self.lines_since >= self.min_lines;
+        let secs_ok = self.last_song_t.is_none_or(|prev| (song_t - prev).abs() >= self.min_secs);
+        let ready = bypass || (lines_ok && secs_ok);
         if ready && let Some(kind) = candidate {
             self.lines_since = 0;
             self.last_song_t = Some(song_t);
-            Some(kind)
+            (Some(kind), "")
         } else {
             self.lines_since = self.lines_since.saturating_add(1);
-            None
+            let reason = if candidate.is_none() {
+                "no_keyword"
+            } else if !lines_ok && !secs_ok {
+                "cooldown_lines+secs"
+            } else if !lines_ok {
+                "cooldown_lines"
+            } else {
+                "cooldown_secs"
+            };
+            (None, reason)
         }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn log_transition(line_idx: usize, song_t: f64, matched: Option<(EffectKind, &str)>, fired: bool, reason: &str) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("YTM_LYRIC_FX_LOG").is_ok_and(|v| v == "1")) {
+        return;
+    }
+    match (matched, fired) {
+        (Some((kind, word)), true) => eprintln!("line={line_idx} t={song_t:.2} matched={kind:?}:{word} -> FIRED"),
+        (Some((kind, word)), false) => eprintln!("line={line_idx} t={song_t:.2} matched={kind:?}:{word} -> SUPPRESSED({reason})"),
+        (None, _) => eprintln!("line={line_idx} t={song_t:.2} matched=none -> SUPPRESSED({reason})"),
     }
 }
 
@@ -1188,7 +1274,6 @@ struct ActiveLineFx {
 }
 
 /// Per-`karaoke::View` reactive effects runtime state.
-#[derive(Default)]
 pub struct State {
     cooldown: Cooldown,
     gate: BurstGate,
@@ -1214,10 +1299,14 @@ pub struct State {
     last_wall: f64,
     /// Set on `on_seek`; consumed on the next active-line evaluation to suppress retroactive bursts.
     pending_seek_t: Option<f64>,
+    /// Active `(line_index, kind)` right before `on_seek`, so same-line seeks preserve the line's effect.
+    pre_seek_active: Option<(usize, EffectKind)>,
     /// Whether playback was active this frame.
     playing: bool,
     /// Whether `theme::anim_off()` was active this frame.
     reduced_motion: bool,
+    /// Whether the window is temporarily hidden/minimized (draw nothing without resetting cooldown).
+    hidden: bool,
     /// Debug preview bypasses cooldown.
     bypass_cooldown: bool,
     /// Ambient star/wave respawn accumulator.
@@ -1228,7 +1317,50 @@ pub struct State {
     pending_bursts: Vec<usize>,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            cooldown: Cooldown::with_intensity(FxIntensity::default()),
+            gate: BurstGate::default(),
+            particles: ParticlePool::default(),
+            active: None,
+            scanned: None,
+            gap_eased: 0.0,
+            scrim_alpha: 0.0,
+            scrim_hue: Color32::TRANSPARENT,
+            scrim_kind: None,
+            motif_ignite: 0.0,
+            phase: 0.0,
+            last_song_t: 0.0,
+            last_wall: 0.0,
+            pending_seek_t: None,
+            pre_seek_active: None,
+            playing: false,
+            reduced_motion: false,
+            hidden: false,
+            bypass_cooldown: false,
+            ambient_accum: 0.0,
+            last_bar_rect: None,
+            pending_bursts: Vec::new(),
+        }
+    }
+}
+
 impl State {
+    /// Updates the cooldown intensity preset.
+    pub fn set_intensity(&mut self, intensity: FxIntensity) {
+        self.cooldown.set_intensity(intensity);
+    }
+
+    /// Marks whether the window is temporarily hidden/minimized without wiping cooldown or gate state.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        if hidden {
+            self.particles.clear();
+            self.pending_bursts.clear();
+        }
+    }
+
     /// Clears all visual state immediately on track change.
     pub fn on_track_change(&mut self) {
         self.cooldown.reset();
@@ -1241,6 +1373,7 @@ impl State {
         self.scrim_kind = None;
         self.motif_ignite = 0.0;
         self.pending_seek_t = None;
+        self.pre_seek_active = None;
         self.pending_bursts.clear();
         self.ambient_accum = 0.0;
     }
@@ -1248,7 +1381,7 @@ impl State {
     /// Snaps the gap closed, clears all particles, resets one-shot gating, and records
     /// `song_t` so words skipped over by the seek will not trigger bursts.
     pub fn on_seek(&mut self, song_t: f64) {
-        self.cooldown.reset();
+        self.pre_seek_active = self.active.as_ref().map(|a| (a.line_index, a.kind));
         self.gate.reset();
         self.particles.clear();
         self.active = None;
@@ -1271,7 +1404,7 @@ impl State {
     /// True whenever particles, gap transitions, scrim transitions, or an active effect
     /// animation needs another frame. Returns `false` when inert or under `anim_off`.
     pub fn is_animating(&self) -> bool {
-        if self.reduced_motion {
+        if self.hidden || self.reduced_motion {
             return false;
         }
         if !self.particles.is_empty() {
@@ -1428,7 +1561,23 @@ impl State {
 
         let chosen = if is_new_line {
             let cand = selected.as_ref().map(|(k, _)| *k);
-            self.cooldown.decide(cand, song_t, self.bypass_cooldown)
+            let same_line_seek = seek_t.is_some()
+                && self.pre_seek_active.take().is_some_and(|(prev_line, prev_kind)| prev_line == line_idx && cand == Some(prev_kind));
+            let (picked, reason) = if same_line_seek {
+                (cand, "")
+            } else {
+                self.cooldown.decide_with_reason(cand, song_t, self.bypass_cooldown)
+            };
+            #[cfg(debug_assertions)]
+            log_transition(
+                line_idx,
+                song_t,
+                selected.as_ref().and_then(|(k, idxs)| idxs.first().map(|&gi| (*k, groups[gi].text))),
+                picked.is_some(),
+                reason,
+            );
+            let _ = reason;
+            picked
         } else {
             // Wrapped to a subsequent row of the same line: keep active effect only if
             // this row also contains keywords of the already-chosen kind.
@@ -2330,7 +2479,7 @@ impl State {
 
     /// Paints the subtle feathered dark readability scrim behind `bar` when an effect line is active.
     pub fn paint_scrim(&self, painter: &egui::Painter, bar: Rect) -> Shape {
-        if self.scrim_alpha <= 0.004 {
+        if self.hidden || self.scrim_alpha <= 0.004 {
             return Shape::Noop;
         }
         let a = ease_out_cubic(self.scrim_alpha);
@@ -2376,7 +2525,7 @@ impl State {
     /// the crisp lyric glyphs (clipped to `fx_clip`): atmospheric halos, rays, aurora curtains,
     /// wave & wind ribbons, shockwave fills, nebula washes, anticipation blooms, and tether arcs.
     pub fn paint_mid_back(&self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) -> Shape {
-        if self.scrim_alpha <= 0.004 && self.active.is_none() {
+        if self.hidden || (self.scrim_alpha <= 0.004 && self.active.is_none()) {
             return Shape::Noop;
         }
         let a = ease_out_cubic(self.scrim_alpha);
@@ -2736,6 +2885,10 @@ impl State {
     /// wave lines, speed lines, and particles on `painter` clipped to `fx_clip`.
     pub fn paint_foreground(&mut self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) {
         self.last_bar_rect = Some(bar);
+        if self.hidden {
+            self.pending_bursts.clear();
+            return;
+        }
         // Re-plan active split gap cleanly if bar height changed (initial frame or window resize/fullscreen).
         if let Some(active) = &mut self.active
             && active.kind.uses_split_gap()
@@ -8118,5 +8271,77 @@ mod tests {
         assert!(bar_scale(64.0) > 1.6 && bar_scale(64.0) <= 1.68);
         assert_eq!(drift_scale(38.0), 1.0);
         assert!(drift_scale(64.0) > 1.4 && drift_scale(64.0) <= 1.45);
+    }
+
+    #[test]
+    fn dense_every_line_matches_counts_suppressed_lines_and_respects_intensity() {
+        // Subtle: 2 lines & 8.0 s — suppressed keyword lines still count toward COOLDOWN_LINES.
+        let mut subtle = Cooldown::with_intensity(FxIntensity::Subtle);
+        assert_eq!(subtle.decide(Some(EffectKind::Sun), 0.0, false), Some(EffectKind::Sun));
+        assert_eq!(subtle.decide(Some(EffectKind::Heart), 5.0, false), None); // suppressed (lines_since=0 -> 1)
+        assert_eq!(subtle.decide(Some(EffectKind::Stars), 9.0, false), None); // suppressed (lines_since=1 -> 2, even though 9s >= 8s)
+        assert_eq!(subtle.decide(Some(EffectKind::Wave), 10.0, false), Some(EffectKind::Wave)); // 2 suppressed lines + 10s >= 8s -> fires!
+
+        // Normal (default): 1 line & 3.5 s.
+        let mut normal = Cooldown::with_intensity(FxIntensity::Normal);
+        assert_eq!(normal.decide(Some(EffectKind::Sun), 0.0, false), Some(EffectKind::Sun));
+        assert_eq!(normal.decide(Some(EffectKind::Heart), 4.0, false), None); // suppressed (lines_since=0 -> 1)
+        assert_eq!(normal.decide(Some(EffectKind::Stars), 5.0, false), Some(EffectKind::Stars)); // 1 suppressed line + 5s >= 3.5s -> fires!
+
+        // Lavish: 0 lines & 0.8 s.
+        let mut lavish = Cooldown::with_intensity(FxIntensity::Lavish);
+        assert_eq!(lavish.decide(Some(EffectKind::Sun), 0.0, false), Some(EffectKind::Sun));
+        assert_eq!(lavish.decide(Some(EffectKind::Heart), 0.5, false), None); // 0.5s < 0.8s
+        assert_eq!(lavish.decide(Some(EffectKind::Stars), 0.9, false), Some(EffectKind::Stars)); // 0.9s >= 0.8s -> fires!
+    }
+
+    #[test]
+    fn frame_hitch_half_second_without_seek_fires_normally_and_seek_back_respects_cooldown() {
+        let mut st = State::default();
+        st.set_intensity(FxIntensity::Normal); // 1 line & 3.5 s
+        let line0 = [RowGroup { text: "sun", first_word: 0, end_word: 1, start: 10.0, dur: 0.5, line_synced: false, left: 0.0, width: 30.0 }];
+        let line1 = [RowGroup { text: "heart", first_word: 0, end_word: 1, start: 11.0, dur: 0.5, line_synced: false, left: 0.0, width: 40.0 }];
+
+        // Line 0 fires at t=10.0.
+        st.tick(1.0, 10.0, true, false, Some("en"), Some((0, 0, 1, &line0, 300.0)), false);
+        assert_eq!(st.pending_bursts, vec![0]);
+        st.pending_bursts.clear();
+
+        // 0.5 s frame hitch without seek while advancing onto line 0's second check or line 1:
+        // Brief window_hidden toggle does not wipe cooldown.
+        st.set_hidden(true);
+        st.tick(1.5, 10.5, true, false, Some("en"), Some((0, 0, 1, &line0, 300.0)), false);
+        st.set_hidden(false);
+
+        // Line 1 at t=11.0 is suppressed by Normal cooldown (0 lines, 1.0 s).
+        st.tick(2.0, 11.0, true, false, Some("en"), Some((1, 0, 1, &line1, 300.0)), false);
+        assert!(st.active.is_none());
+
+        // Manually seeking back onto missed line 1 at t=11.0 must NOT wipe cooldown and make it appear.
+        st.on_seek(11.0);
+        st.tick(2.1, 11.0, true, false, Some("en"), Some((1, 0, 1, &line1, 300.0)), false);
+        assert!(st.active.is_none(), "seeking back onto a suppressed line must not bypass cooldown");
+
+        // 0.5 s frame hitch without seek on an eligible line (line 2 at t=15.0) fires cleanly without skipping.
+        let line2 = [
+            RowGroup { text: "hello", first_word: 0, end_word: 1, start: 14.6, dur: 0.3, line_synced: false, left: 0.0, width: 40.0 },
+            RowGroup { text: "stars", first_word: 1, end_word: 2, start: 14.9, dur: 0.4, line_synced: false, left: 45.0, width: 40.0 },
+        ];
+        st.tick(2.5, 14.6, true, false, Some("en"), Some((2, 0, 2, &line2, 300.0)), false);
+        // Simulate 0.5 s frame hitch jumping directly to t=15.1 (past "stars" start 14.9) without on_seek.
+        st.tick(3.0, 15.1, true, false, Some("en"), Some((2, 0, 2, &line2, 300.0)), false);
+        assert_eq!(st.pending_bursts, vec![1], "0.5s frame hitch without seek must still fire keyword burst");
+    }
+
+    #[test]
+    fn intensity_presets_match_spec() {
+        assert_eq!(FxIntensity::default(), FxIntensity::Normal);
+        assert_eq!(FxIntensity::Subtle.cooldown(), (2, 8.0));
+        assert_eq!(FxIntensity::Normal.cooldown(), (1, 3.5));
+        assert_eq!(FxIntensity::Lavish.cooldown(), (0, 0.8));
+        for p in FxIntensity::ALL {
+            assert_eq!(FxIntensity::parse(p.key()), p);
+        }
+        assert_eq!(FxIntensity::parse("unknown"), FxIntensity::Normal);
     }
 }

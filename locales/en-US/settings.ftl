@@ -317,6 +317,11 @@ settings-lyrics-full-frame-rate = Lyrics at the screen's refresh rate
 settings-lyrics-full-frame-rate-desc = Synced lyrics animate as fast as your screen refreshes, such as 144 fps on a 144 Hz monitor, instead of 60. Smoother on fast screens, for more CPU and graphics work.
 settings-lyric-effects = Reactive lyric effects
 settings-lyric-effects-desc = Highlight selected keywords in the stage lyrics bar with subtle color tints, glows, and particle accents on synced lyrics.
+settings-lyric-fx-intensity = Effect intensity
+settings-lyric-fx-intensity-desc = How often reactive lyric effects may fire. Subtle waits at least 2 lines and 8 seconds; Normal waits 1 line and 3.5 seconds; Lavish allows back-to-back lines after 0.8 seconds.
+settings-lyric-fx-intensity-subtle = Subtle
+settings-lyric-fx-intensity-normal = Normal
+settings-lyric-fx-intensity-lavish = Lavish
 
 ## Lyrics timing
 

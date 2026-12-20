@@ -1561,6 +1561,16 @@ impl View {
         self.effects
     }
 
+    /// Sets the cooldown intensity preset for reactive lyric effects.
+    pub fn set_fx_intensity(&mut self, intensity: super::lyric_fx::FxIntensity) {
+        self.fx.set_intensity(intensity);
+    }
+
+    /// Marks whether the window is temporarily hidden/minimized without resetting cooldown state.
+    pub fn set_fx_hidden(&mut self, hidden: bool) {
+        self.fx.set_hidden(hidden);
+    }
+
     #[cfg(debug_assertions)]
     pub fn set_fx_bypass_cooldown(&mut self, bypass: bool) {
         self.fx.set_bypass_cooldown(bypass);

@@ -1087,6 +1087,8 @@ pub struct App {
     lyrics_full_rate: bool,
     /// Opt-in reactive keyword effects on the Canvas Stage karaoke bar (default off).
     lyric_effects: bool,
+    /// Cooldown intensity preset for reactive keyword effects (default Normal).
+    lyric_fx_intensity: lyric_fx::FxIntensity,
     /// Debug-only showcase cycler for stage lyric effects.
     #[cfg(debug_assertions)]
     lyric_fx_preview: lyric_fx::debug_preview::Preview,
@@ -1768,6 +1770,7 @@ impl App {
             quick_lyric_scroll: get("quick_lyric_scroll").is_some_and(|v| v == "1"),
             lyrics_full_rate: get("lyrics_full_rate").is_some_and(|v| v == "1"),
             lyric_effects: get("lyric_effects").is_some_and(|v| v == "1"),
+            lyric_fx_intensity: get("lyric_fx_intensity").as_deref().map(lyric_fx::FxIntensity::parse).unwrap_or_default(),
             #[cfg(debug_assertions)]
             lyric_fx_preview: Default::default(),
             full_rate_frame: false,
@@ -3561,6 +3564,7 @@ impl App {
         storage.set_string("quick_lyric_scroll", b(self.quick_lyric_scroll));
         storage.set_string("lyrics_full_rate", b(self.lyrics_full_rate));
         storage.set_string("lyric_effects", b(self.lyric_effects));
+        storage.set_string("lyric_fx_intensity", self.lyric_fx_intensity.key().to_owned());
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);

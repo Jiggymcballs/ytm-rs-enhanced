@@ -2963,6 +2963,8 @@ pub(super) fn stage_karaoke_bar(
                 };
                 let mut view = std::mem::take(&mut app.stage_lyric_view);
                 view.set_effects(allow_effects);
+                view.set_fx_intensity(app.lyric_fx_intensity);
+                view.set_fx_hidden(app.window_hidden);
                 #[cfg(debug_assertions)]
                 view.set_fx_bypass_cooldown(false);
                 let out = view.show(&mut line_ui, frame);
@@ -3206,7 +3208,7 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             let bar = Rect::from_min_size(pos2(col_x - 8.0, y), vec2(stage_w + 16.0, bm.bar_h + extra_h));
             let mut lui = sui.new_child(egui::UiBuilder::new().max_rect(bar));
             lui.multiply_opacity(lyric_vis);
-            let allow_fx = (app.lyric_effects || preview_on) && !app.window_hidden;
+            let allow_fx = app.lyric_effects || preview_on;
             if stage_karaoke_bar(app, &mut lui, &track.id, col_x, bar, stage_w, now, bm.font_px, allow_fx) {
                 app.np_tab = NpTab::Lyrics;
             }
