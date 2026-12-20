@@ -2650,6 +2650,10 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+fn uv_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
 /// Duration of one line's part in a scroll, by its distance from the active line
 /// (`LINE_SCROLL_AFTER_FUNCTION` and the `above` variant).
 /// Whether a line sits on the side the scroll is coming from.
@@ -3554,6 +3558,8 @@ fn paint_words(
         let skew_tan = ov.map_or(0.0, |o| o.skew_tan);
         let smear_alpha = ov.map_or(0.0, |o| o.smear_alpha);
         let rgb_split = ov.map_or(0.0, |o| o.rgb_split);
+        let glitch_slice = ov.map_or(0.0, |o| o.glitch_slice);
+        let shimmer_pos = ov.and_then(|o| o.shimmer_pos);
         let word_box = {
             let (cx, tx, sx) = wob.unwrap_or((0.0, 0.0, 1.0));
             let f = |x: f32| cx + (x - cx) * sx + tx + gap_dx;
@@ -3600,10 +3606,50 @@ fn paint_words(
                     }
                 }
             }
-            if skew_tan != 0.0 || grad_bottom.is_some() {
+            if glitch_slice.abs() > 0.01 {
+                // Horizontal slice-shift flicker: split the glyph into 3 horizontal bands
+                // with stepped x-offsets on Glitch trigger frames.
+                let y0 = word_box.top();
+                let yh = word_box.height().max(1.0);
+                let bands = [
+                    (y0, y0 + yh * 0.34, glitch_slice * xf.scale),
+                    (y0 + yh * 0.34, y0 + yh * 0.68, -glitch_slice * 0.8 * xf.scale),
+                    (y0 + yh * 0.68, word_box.bottom() + 2.0, glitch_slice * 0.55 * xf.scale),
+                ];
+                let rh = r.height().max(1e-6);
+                for (by0, by1, bdx) in bands {
+                    let sy0 = r.top().max(by0);
+                    let sy1 = r.bottom().min(by1);
+                    if sy1 <= sy0 + 0.05 {
+                        continue;
+                    }
+                    let v0 = uv_lerp(q.uv.top(), q.uv.bottom(), (sy0 - r.top()) / rh);
+                    let v1 = uv_lerp(q.uv.top(), q.uv.bottom(), (sy1 - r.top()) / rh);
+                    let sr = Rect::from_min_max(pos2(r.left() + bdx, sy0), pos2(r.right() + bdx, sy1));
+                    let suv = Rect::from_min_max(pos2(q.uv.left(), v0), pos2(q.uv.right(), v1));
+                    let b_cuts = [cuts[0] + bdx, cuts[1] + bdx];
+                    let b_alpha = |x: f32| ramp.at(x - bdx);
+                    push_quad(&mut m, sr, suv, color, b_alpha, &b_cuts);
+                }
+            } else if skew_tan != 0.0 || grad_bottom.is_some() {
                 push_quad_styled(&mut m, r, q.uv, color, grad_bottom.unwrap_or(color), skew_tan, word_baseline_y, alpha, &cuts);
             } else {
                 push_quad(&mut m, r, q.uv, color, alpha, &cuts);
+            }
+            if let Some(sp) = shimmer_pos {
+                let half_w = (word_box.width() * 0.22).max(10.0);
+                let cx = word_box.left() + word_box.width() * sp;
+                let lo = cx - half_w;
+                let hi = cx + half_w;
+                let sheen = move |x: f32| {
+                    if x <= lo || x >= hi {
+                        0.0
+                    } else {
+                        (1.0 - (x - cx).abs() / half_w) * ramp.at(x)
+                    }
+                };
+                let sheen_col = theme::with_alpha(Color32::from_rgb(255, 250, 224), 0.48 * look.opacity * eff_op * alpha_mul);
+                push_quad(&mut m, r, q.uv, sheen_col, sheen, &[lo, cx, hi]);
             }
             // A coloured band behind the sweep's edge, one stop after another.
             let stops = cfg.band.len();
