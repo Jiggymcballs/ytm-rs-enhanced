@@ -2623,6 +2623,15 @@ impl View {
                         }
                         Some(&mut self.fx)
                     } else {
+                        if self.effects && three_stage && !is_stage_active {
+                            self.fx.begin_page_layer_paint(i);
+                            for (wi, w) in b.words.iter().enumerate() {
+                                let screen_box = xf.rect(Rect::from_min_size(w.pos, vec2(w.w, w.h)));
+                                if screen_box.is_positive() {
+                                    self.fx.record_page_layer_word_rect(i, wi, screen_box);
+                                }
+                            }
+                        }
                         None
                     };
                     let word_dim = if three_stage && !is_stage_active { 1.0 } else { dim };
@@ -3651,6 +3660,16 @@ fn paint_words(
             reveal_alphas.push(row_alpha);
         }
         if row_alpha <= 0.004 {
+            // Still record the word's exact layout-space slot rect before the fade-in becomes
+            // visible so first-frame bursts never fall back to `bar.center()`.
+            if let Some(fx_state) = fx.as_deref_mut()
+                && solo_row(w).1 > 0.004
+            {
+                let layout_box = xf.rect(Rect::from_min_size(pos2(w.pos.x, w.pos.y + row_dy), vec2(w.w, w.h)));
+                if layout_box.is_positive() {
+                    fx_state.record_word_rect(wi, layout_box);
+                }
+            }
             scratch[wi].0.clear();
             scratch[wi].1 = None;
             continue;

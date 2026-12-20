@@ -1348,6 +1348,30 @@ struct ActiveLineFx {
     lane_claimed: bool,
 }
 
+impl ActiveLineFx {
+    /// Returns the exact screen-space anchor for this effect's ambient particles without
+    /// drifting to `bar.center()`.
+    fn ambient_anchor(&self, last_song_t: f64, bar: Rect, is_retained: bool) -> Option<Pos2> {
+        match self.kind.staging() {
+            MotifStaging::BackdropRight => Some(pos2(bar.right() - bar.height() * 0.14, bar.center().y)),
+            MotifStaging::WordAnchored => self
+                .matched_groups
+                .iter()
+                .filter(|&&gi| is_retained || self.line_synced || last_song_t >= self.group_times[gi].0)
+                .filter_map(|&gi| self.keyword_rects.get(gi).copied().flatten().map(|r| r.center()))
+                .next()
+                .or(self.gap_screen_center),
+            _ => self.gap_screen_center.or_else(|| {
+                self.matched_groups
+                    .iter()
+                    .filter(|&&gi| is_retained || self.line_synced || last_song_t >= self.group_times[gi].0)
+                    .filter_map(|&gi| self.keyword_rects.get(gi).copied().flatten().map(|r| r.center()))
+                    .next()
+            }),
+        }
+    }
+}
+
 /// Per-`karaoke::View` reactive effects runtime state.
 const PAGE_CLEAR_FADE_SECS: f32 = 0.34;
 const PAGE_OLDER_SLOT_ALPHA: f32 = 0.60;
@@ -2796,6 +2820,38 @@ impl State {
         }
     }
 
+    /// Resets cached screen rects for any retained `page_layers` belonging to `line_index`
+    /// right before re-recording their current slot coordinates.
+    pub fn begin_page_layer_paint(&mut self, line_index: usize) {
+        for layer in &mut self.page_layers {
+            if layer.fx.line_index == line_index {
+                layer.fx.keyword_rects.fill(None);
+                layer.fx.row_bounds = None;
+            }
+        }
+    }
+
+    /// Updates a retained page layer's screen-space word rect so older-slot FX stay locked
+    /// to their exact slot even across layout updates or resizes.
+    pub fn record_page_layer_word_rect(&mut self, line_index: usize, word_idx: usize, screen_rect: Rect) {
+        for layer in &mut self.page_layers {
+            if layer.fx.line_index != line_index {
+                continue;
+            }
+            let Some(gi) = layer.fx.word_to_group.get(word_idx).copied().flatten() else { continue };
+            layer.fx.row_bounds = Some(match layer.fx.row_bounds {
+                None => (screen_rect.left(), screen_rect.right(), screen_rect.bottom(), screen_rect.top(), screen_rect.bottom()),
+                Some((l, r, base, top, bot)) => (l.min(screen_rect.left()), r.max(screen_rect.right()), base.max(screen_rect.bottom()), top.min(screen_rect.top()), bot.max(screen_rect.bottom())),
+            });
+            if layer.fx.matched_groups.contains(&gi) {
+                layer.fx.keyword_rects[gi] = Some(match layer.fx.keyword_rects[gi] {
+                    None => screen_rect,
+                    Some(prev) => prev.union(screen_rect),
+                });
+            }
+        }
+    }
+
     /// Paints the subtle feathered dark readability scrim behind `bar` when an effect line is active.
     pub fn paint_scrim(&self, painter: &egui::Painter, bar: Rect) -> Shape {
         if self.hidden || self.scrim_alpha <= 0.004 {
@@ -2908,6 +2964,29 @@ impl State {
             Some(EffectKind::Code) => paint_code_rain_mid_back(&mut shapes, bar, a, self.phase, self.reduced_motion),
             Some(EffectKind::Velvet) => paint_velvet_ribbon_mid_back(&mut shapes, bar, a, self.phase, self.reduced_motion),
             Some(EffectKind::Sandstorm) => paint_sandstorm_strata_mid_back(&mut shapes, bar, a, self.phase, self.reduced_motion),
+            Some(EffectKind::City) => {
+                // Full-bar soft atmospheric wash (warm amber left + cool cyan right) so short lines
+                // like "All of the lights" fill the entire glass bar evenly while word highlights stay tight.
+                let cy = bar.center().y;
+                let rx = bar.width() * 0.42;
+                let ry = bar.height() * 0.56;
+                shapes.push(radial_glow_shape(
+                    pos2(bar.left() + bar.width() * 0.28, cy),
+                    rx,
+                    ry,
+                    theme::with_alpha(Color32::from_rgb(255, 196, 108), 0.11 * a),
+                    Color32::TRANSPARENT,
+                    24,
+                ));
+                shapes.push(radial_glow_shape(
+                    pos2(bar.left() + bar.width() * 0.72, cy),
+                    rx,
+                    ry,
+                    theme::with_alpha(Color32::from_rgb(98, 212, 255), 0.12 * a),
+                    Color32::TRANSPARENT,
+                    24,
+                ));
+            }
             Some(EffectKind::Sleep) => {
                 let c = bar.center();
                 let hw = bar.width() * 0.44;
@@ -3394,12 +3473,24 @@ impl State {
         }
         let clipped = painter.with_clip_rect(fx_clip.intersect(painter.clip_rect()));
 
-        // Drain queued one-shot bursts now that keyword screen rects are known.
+        // Drain queued one-shot bursts once their exact word rects are recorded (defer 1 frame if
+        // missing so bursts never fall back to `bar.center()`).
         if !self.pending_bursts.is_empty() {
             let bursts = std::mem::take(&mut self.pending_bursts);
+            let mut deferred = Vec::new();
             for gi in bursts {
-                self.spawn_burst(gi, bar);
+                let ready = self
+                    .active
+                    .iter()
+                    .find(|a| a.matched_groups.contains(&gi))
+                    .is_some_and(|a| a.keyword_rects.get(gi).copied().flatten().is_some());
+                if ready {
+                    self.spawn_burst(gi, bar);
+                } else if self.active.iter().any(|a| a.matched_groups.contains(&gi)) {
+                    deferred.push(gi);
+                }
             }
+            self.pending_bursts = deferred;
         }
 
         // Gentle ambient particle top-up while effects are active or retained on the page.
@@ -4155,7 +4246,7 @@ impl State {
             EffectKind::Wind => {
                 for i in 0..18 {
                     let is_fleck = i % 3 != 0;
-                    let x = self.particles.range(bar.left() + 4.0, bar.center().x + 24.0);
+                    let x = self.particles.range(bar.left() + 6.0, bar.right() - 28.0);
                     let y = self.particles.range(bar.top() - 3.0, bar.bottom() + 3.0);
                     let p = Particle {
                         pos: pos2(x, y),
@@ -4938,7 +5029,8 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Heart => {
-                if let Some(c) = active.gap_screen_center {
+                let is_retained = !layer_idx.0;
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-9.0, 9.0), self.particles.range(-2.0, 3.0)),
                         vel: vec2(self.particles.range(-5.0, 5.0), self.particles.range(-18.0, -10.0)),
@@ -4954,35 +5046,61 @@ impl State {
                     };
                     self.particles.spawn(p);
                 }
+                let p_wide = Particle {
+                    pos: pos2(
+                        self.particles.range(bar.left() + 16.0, bar.right() - 20.0),
+                        self.particles.range(bar.top() + 4.0, bar.bottom() - 4.0),
+                    ),
+                    vel: vec2(self.particles.range(-4.0, 4.0), self.particles.range(-12.0, -5.0)),
+                    accel: Vec2::ZERO,
+                    age: 0.0,
+                    life: self.particles.range(0.75, 1.25),
+                    size: self.particles.range(1.4, 2.4),
+                    color: theme::with_alpha(Color32::from_rgb(255, 148, 192), 0.72),
+                    shape: ParticleShape::Dot,
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 3.5,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p_wide);
             }
             EffectKind::Sun => {
-                let anchor = active
-                    .matched_groups
-                    .iter()
-                    .filter(|&&gi| active.line_synced || self.last_song_t >= active.group_times[gi].0)
-                    .filter_map(|&gi| active.keyword_rects.get(gi).copied().flatten().map(|r| r.center()))
-                    .next()
-                    .or(active.gap_screen_center);
-                if let Some(c) = anchor {
-                    for _ in 0..2 {
-                        let ang = self.particles.range(0.0, std::f32::consts::TAU);
-                        let dist = self.particles.range(10.0, 26.0);
-                        let p = Particle {
-                            pos: c + vec2(ang.cos(), ang.sin()) * dist,
-                            vel: vec2(ang.cos() * 14.0, ang.sin() * 12.0 - 4.0),
-                            accel: vec2(0.0, -2.5),
-                            age: 0.0,
-                            life: self.particles.range(0.75, 1.35),
-                            size: self.particles.range(2.2, 3.8),
-                            color: Color32::from_rgb(255, 224, 130),
-                            shape: ParticleShape::Sparkle4,
-                            phase: self.particles.range(0.0, std::f32::consts::TAU),
-                            twinkle: 7.0,
-                            sway: 0.0,
-                        };
-                        self.particles.spawn(p);
-                    }
+                let is_retained = !layer_idx.0;
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
+                    let ang = self.particles.range(0.0, std::f32::consts::TAU);
+                    let dist = self.particles.range(10.0, 26.0);
+                    let p = Particle {
+                        pos: c + vec2(ang.cos(), ang.sin()) * dist,
+                        vel: vec2(ang.cos() * 14.0, ang.sin() * 12.0 - 4.0),
+                        accel: vec2(0.0, -2.5),
+                        age: 0.0,
+                        life: self.particles.range(0.75, 1.35),
+                        size: self.particles.range(2.2, 3.8),
+                        color: Color32::from_rgb(255, 224, 130),
+                        shape: ParticleShape::Sparkle4,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 7.0,
+                        sway: 0.0,
+                    };
+                    self.particles.spawn(p);
                 }
+                let p_wide = Particle {
+                    pos: pos2(
+                        self.particles.range(bar.left() + 14.0, bar.right() - 18.0),
+                        self.particles.range(fx_clip.top() + 6.0, fx_clip.bottom() - 6.0),
+                    ),
+                    vel: vec2(self.particles.range(-5.0, 5.0), self.particles.range(-8.0, -2.0)),
+                    accel: vec2(0.0, -1.5),
+                    age: 0.0,
+                    life: self.particles.range(0.9, 1.5),
+                    size: self.particles.range(1.6, 2.8),
+                    color: theme::with_alpha(Color32::from_rgb(255, 226, 146), 0.72),
+                    shape: ParticleShape::Dot,
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 5.5,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p_wide);
             }
             EffectKind::Wave => {
                 let x = self.particles.range(bar.left() + 12.0, bar.right() - 28.0);
@@ -5156,7 +5274,10 @@ impl State {
             }
             EffectKind::Wind => {
                 let p = Particle {
-                    pos: pos2(bar.left() + 6.0, self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0)),
+                    pos: pos2(
+                        self.particles.range(bar.left() + 6.0, bar.right() - 28.0),
+                        self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0),
+                    ),
                     vel: vec2(self.particles.range(54.0, 86.0), self.particles.range(-4.0, 4.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5171,7 +5292,8 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Time => {
-                if let Some(c) = active.gap_screen_center {
+                let is_retained = !layer_idx.0;
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-8.0, 8.0), -6.0),
                         vel: vec2(self.particles.range(-1.5, 1.5), self.particles.range(8.0, 14.0)),
@@ -5189,7 +5311,8 @@ impl State {
                 }
             }
             EffectKind::Bloom => {
-                if let Some(c) = active.gap_screen_center {
+                let is_retained = !layer_idx.0;
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-10.0, 10.0), self.particles.range(-4.0, 2.0)),
                         vel: vec2(self.particles.range(-5.0, 12.0), self.particles.range(8.0, 14.0)),
@@ -5350,28 +5473,33 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::City => {
-                let depth = self.particles.next_f32();
-                let color = if depth < 0.35 {
-                    Color32::from_rgb(255, 194, 102)
-                } else if depth < 0.72 {
-                    Color32::from_rgb(108, 222, 255)
-                } else {
-                    Color32::from_rgb(255, 148, 186)
-                };
-                let p = Particle {
-                    pos: pos2(bar.left() + 10.0, self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0)),
-                    vel: vec2(5.0 + depth * 9.0, self.particles.range(-2.0, 2.0)),
-                    accel: Vec2::ZERO,
-                    age: 0.0,
-                    life: self.particles.range(1.3, 2.2),
-                    size: 1.8 + depth * 2.3,
-                    color,
-                    shape: ParticleShape::Bokeh,
-                    phase: self.particles.range(0.0, std::f32::consts::TAU),
-                    twinkle: 2.0,
-                    sway: 2.0,
-                };
-                self.particles.spawn(p);
+                for _ in 0..2 {
+                    let depth = self.particles.next_f32();
+                    let color = if depth < 0.35 {
+                        Color32::from_rgb(255, 194, 102)
+                    } else if depth < 0.72 {
+                        Color32::from_rgb(108, 222, 255)
+                    } else {
+                        Color32::from_rgb(255, 148, 186)
+                    };
+                    let p = Particle {
+                        pos: pos2(
+                            self.particles.range(bar.left() + 10.0, bar.right() - 16.0),
+                            self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0),
+                        ),
+                        vel: vec2(self.particles.range(-6.0, 10.0), self.particles.range(-2.0, 2.0)),
+                        accel: Vec2::ZERO,
+                        age: 0.0,
+                        life: self.particles.range(1.3, 2.2),
+                        size: 1.8 + depth * 2.3,
+                        color,
+                        shape: ParticleShape::Bokeh,
+                        phase: self.particles.range(0.0, std::f32::consts::TAU),
+                        twinkle: 2.0,
+                        sway: 2.0,
+                    };
+                    self.particles.spawn(p);
+                }
             }
             EffectKind::Portal => {
                 if let Some(c) = active.gap_screen_center {
@@ -5584,7 +5712,10 @@ impl State {
             }
             EffectKind::Sandstorm => {
                 let p = Particle {
-                    pos: pos2(bar.left() + 4.0, self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0)),
+                    pos: pos2(
+                        self.particles.range(bar.left() + 4.0, bar.right() - 24.0),
+                        self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0),
+                    ),
                     vel: vec2(self.particles.range(100.0, 155.0), self.particles.range(-12.0, -3.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -8339,5 +8470,104 @@ mod tests {
             pool.spawn(mk_p());
         }
         assert_eq!(pool.len(), 5, "0.5 emission scale should emit half the particles");
+    }
+
+    #[test]
+    fn slot_rects_anchor_fx_accurately_and_page_layers_stay_locked() {
+        let mk_g = |text: &'static str, i: usize, start: f64| RowGroup {
+            text,
+            first_word: i,
+            end_word: i + 1,
+            start,
+            dur: 0.4,
+            line_synced: false,
+            left: i as f32 * 40.0,
+            width: 36.0,
+        };
+        let bar = Rect::from_min_size(pos2(0.0, 84.0), vec2(500.0, 96.0));
+        let mut st = State::default();
+
+        // Slot 0: "Lights, lights" at y = 100
+        let l0 = [mk_g("Lights,", 0, 1.0), mk_g("lights", 1, 1.4)];
+        st.set_page_context(Some(PageContext { active_slot: Some(0), page_cleared: false }));
+        st.tick(1.0, 1.5, true, false, Some("en"), Some((0, 0, 2, &l0, 400.0)), false);
+        for k in 1..=6 {
+            st.tick(1.0 + k as f64 * 0.04, 1.5, true, false, Some("en"), Some((0, 0, 2, &l0, 400.0)), false);
+        }
+        st.begin_paint();
+        let s0_w0 = Rect::from_min_size(pos2(20.0, 94.0), vec2(44.0, 16.0));
+        st.record_word_rect(0, s0_w0);
+        st.record_word_rect(1, Rect::from_min_size(pos2(70.0, 94.0), vec2(40.0, 16.0)));
+        st.pending_bursts.clear();
+
+        // Slot 2: "Turn up the lights in here, baby" at y = 164 (slot 0 moves to page_layers).
+        let l2 = [
+            mk_g("Turn", 0, 3.2),
+            mk_g("up", 1, 3.4),
+            mk_g("the", 2, 3.6),
+            mk_g("lights", 3, 3.8),
+            mk_g("in", 4, 4.0),
+            mk_g("here,", 5, 4.2),
+            mk_g("baby", 6, 4.4),
+        ];
+        st.set_page_context(Some(PageContext { active_slot: Some(2), page_cleared: false }));
+        st.tick(1.40, 4.5, true, false, Some("en"), Some((2, 0, 7, &l2, 400.0)), false);
+        assert_eq!(st.page_layers.len(), 1);
+        assert_eq!(st.page_layers[0].fx.keyword_rects[0], Some(s0_w0));
+
+        // Refresh retained slot 0 at updated position y = 98 and confirm it stays locked to slot 0.
+        let s0_w0_moved = Rect::from_min_size(pos2(24.0, 98.0), vec2(44.0, 16.0));
+        st.begin_page_layer_paint(0);
+        st.record_page_layer_word_rect(0, 0, s0_w0_moved);
+        assert_eq!(st.page_layers[0].fx.keyword_rects[0], Some(s0_w0_moved));
+
+        // Before slot 2's "baby" rect is recorded, its burst must defer rather than fall back to bar.center().
+        let baby_rect = Rect::from_min_size(pos2(210.0, 158.0), vec2(38.0, 16.0));
+        st.begin_paint();
+        st.pending_bursts = vec![6];
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            st.paint_foreground(ui.painter(), bar, bar.expand2(vec2(16.0, 16.0)));
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(st.pending_bursts, vec![6], "burst must wait until word rect is recorded");
+        assert!(st.particles.is_empty());
+
+        // Now record exact slot 2 "baby" rect -> burst spawns directly around baby_rect.center().
+        st.record_word_rect(6, baby_rect);
+        ctx.run_ui(Default::default(), |ui| {
+            st.paint_foreground(ui.painter(), bar, bar.expand2(vec2(16.0, 16.0)));
+        })
+        .textures_delta
+        .clear();
+        assert!(st.pending_bursts.is_empty());
+        assert!(!st.particles.is_empty());
+        let avg_x = st.particles.items().iter().map(|p| p.pos.x).sum::<f32>() / st.particles.len() as f32;
+        let avg_y = st.particles.items().iter().map(|p| p.pos.y).sum::<f32>() / st.particles.len() as f32;
+        assert!((avg_x - baby_rect.center().x).abs() < 20.0, "expected x near {}, got {avg_x}", baby_rect.center().x);
+        assert!((avg_y - baby_rect.center().y).abs() < 20.0, "expected y near {}, got {avg_y}", baby_rect.center().y);
+    }
+
+    #[test]
+    fn city_and_sun_ambient_particles_span_full_bar_width() {
+        let bar = Rect::from_min_size(pos2(0.0, 100.0), vec2(520.0, 92.0));
+        let fx_clip = bar.expand2(vec2(36.0, 16.0));
+        let mid_x = bar.center().x;
+
+        for (word, kind) in [("lights", EffectKind::City), ("sun", EffectKind::Sun)] {
+            let mut st = State::default();
+            let line = [RowGroup { text: word, first_word: 0, end_word: 1, start: 1.0, dur: 1.0, line_synced: false, left: 10.0, width: 38.0 }];
+            st.tick(1.0, 1.2, true, false, Some("en"), Some((0, 0, 1, &line, 480.0)), false);
+            assert_eq!(st.active[0].kind, kind);
+            st.begin_paint();
+            st.record_word_rect(0, Rect::from_min_size(pos2(10.0, 110.0), vec2(38.0, 16.0)));
+            for _ in 0..24 {
+                st.spawn_ambient_for((true, 0), bar, fx_clip);
+            }
+            let left_count = st.particles.items().iter().filter(|p| p.pos.x < mid_x).count();
+            let right_count = st.particles.items().iter().filter(|p| p.pos.x >= mid_x).count();
+            assert!(left_count > 0 && right_count > 0, "{kind:?} ambient must span both halves of bar (left={left_count}, right={right_count})");
+        }
     }
 }
