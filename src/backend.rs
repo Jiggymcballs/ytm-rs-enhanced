@@ -150,9 +150,11 @@ pub enum Req {
     MusicVideo(Track),
     /// The animated cover standing in for a song's cover, if it has one.
     Canvas { track: Track, source: crate::canvas::Source },
-    /// Pre-cache the upcoming track's animated cover (Spotify Canvas / Apple Music) ahead of time
+    /// Pre-cache upcoming tracks' animated covers (Spotify Canvas / Apple Music) sequentially
     /// so transitions blend Canvas -> Canvas without flashing the static album cover.
-    PrefetchCanvas { track: Track, source: crate::canvas::Source },
+    PrefetchCanvas { tracks: Vec<Track>, source: crate::canvas::Source },
+    /// Silently pre-cache upcoming tracks' lyrics sequentially on disk/recent without emitting `Resp::Lyrics`.
+    PrefetchLyrics { tracks: Vec<Track> },
     /// The album of a song whose listing didn't name one (a song played from a card).
     SongAlbum(String),
     /// Resolve and download a track ahead of time so skipping to it is instant.
@@ -226,7 +228,7 @@ impl Req {
             Req::Download { .. } | Req::DownloadMany { .. } => crate::tr!("settings-download"),
             Req::ExportPlaylist { .. } => crate::tr!("dialog-export-playlist"),
             Req::Delete { .. } | Req::KeptListed { .. } => crate::tr!("widget-delete-download"),
-            Req::Lyrics { .. } | Req::ManualLyricsSearch { .. } | Req::SaveCustomLyrics { .. } | Req::ClearCustomLyrics { .. } => crate::tr!("settings-lyrics"),
+            Req::Lyrics { .. } | Req::PrefetchLyrics { .. } | Req::ManualLyricsSearch { .. } | Req::SaveCustomLyrics { .. } | Req::ClearCustomLyrics { .. } => crate::tr!("settings-lyrics"),
             Req::Segments { .. } => "SponsorBlock",
             Req::Heatmap { .. } => crate::tr!("player-most-replayed"),
             Req::HookPreview { .. } => crate::tr!("settings-playback"),
@@ -270,7 +272,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Suggestions { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::PrefetchCanvas { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(..) | Req::Lyrics { .. } | Req::Segments { .. } | Req::Heatmap { .. } | Req::HookPreview { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. } | Req::SongAlbum(_))
+        matches!(self, Req::Suggest { .. } | Req::Suggestions { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::PrefetchCanvas { .. } | Req::PrefetchLyrics { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(..) | Req::Lyrics { .. } | Req::Segments { .. } | Req::Heatmap { .. } | Req::HookPreview { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. } | Req::SongAlbum(_))
     }
 }
 
@@ -665,6 +667,8 @@ pub enum Resp {
     /// Every source's lyrics for a song (empty when nobody has them). `custom`: saved by the
     /// user. `edit`: the request's, older than the song's newest edit when it's out of date.
     Lyrics { video_id: String, lyrics: LyricsSet, custom: bool, edit: u64 },
+    /// Progressive upgrade for an active track's lyrics when a higher-priority provider arrives.
+    LyricsUpdate { video_id: String, lyrics: LyricsSet, edit: u64 },
     /// Results of a manual lyrics search (`generation` matches the request).
     ManualLyricsSearch { video_id: String, generation: u64, results: Result<LyricsSet, String> },
     /// User-chosen or imported lyrics saved for `video_id` (`edit`: the request's).
@@ -1415,6 +1419,8 @@ pub struct Backend {
     canvas_task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
     /// In-flight upcoming track Canvas pre-cache lookup (separate from current track's lookup).
     canvas_prefetch_task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
+    /// In-flight upcoming track lyrics pre-cache lookup (aborted when the upcoming track changes).
+    lyrics_prefetch_task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
     new_playlists: Arc<NewPlaylists>,
 }
 
@@ -1443,7 +1449,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), prefetched_for: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), audio_cache: Default::default(), audio_cache_writes: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), canvas_task: Default::default(), canvas_prefetch_task: Default::default(), new_playlists: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), prefetched_for: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), audio_cache: Default::default(), audio_cache_writes: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), canvas_task: Default::default(), canvas_prefetch_task: Default::default(), lyrics_prefetch_task: Default::default(), new_playlists: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1628,6 +1634,7 @@ impl Backend {
         };
         let is_canvas = matches!(req, Req::Canvas { .. });
         let is_canvas_prefetch = matches!(req, Req::PrefetchCanvas { .. });
+        let is_lyrics_prefetch = matches!(req, Req::PrefetchLyrics { .. });
         let this = self.clone();
         let t0 = std::time::Instant::now();
         let epoch = self.api.epoch();
@@ -1643,6 +1650,11 @@ impl Backend {
         }
         if is_canvas_prefetch
             && let Some(prev) = self.canvas_prefetch_task.lock().unwrap().replace(task.abort_handle())
+        {
+            prev.abort();
+        }
+        if is_lyrics_prefetch
+            && let Some(prev) = self.lyrics_prefetch_task.lock().unwrap().replace(task.abort_handle())
         {
             prev.abort();
         }
@@ -1870,9 +1882,7 @@ impl Backend {
                 }
                 Req::Upload(files) => self.upload(&files).await?,
                 Req::Lyrics { track, edit } => {
-                    let video_id = track.id.clone();
-                    let (lyrics, custom) = self.lyrics_for(&track).await;
-                    Resp::Lyrics { lyrics, video_id, custom, edit }
+                    return Ok(self.lyrics_for_progressive(&track, edit).await);
                 }
                 Req::ManualLyricsSearch { video_id, title, artist, album, duration, generation } => {
                     let results = self.lyrics.search_manual(&video_id, &title, &artist, album.as_deref(), duration).await.map_err(|e| {
@@ -2166,11 +2176,34 @@ impl Backend {
                     let clip = crate::canvas::resolve(&self.http(), &self.data_dir, &track, source).await;
                     Resp::Canvas { video_id: track.id, source, clip }
                 }
-                Req::PrefetchCanvas { track, source } => {
+                Req::PrefetchCanvas { tracks, source } => {
+                    if tracks.is_empty() {
+                        return Ok(None);
+                    }
                     // Slight delay so current track lookups finish first and rapid queue edits coalesce.
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                    let clip = crate::canvas::resolve(&self.http(), &self.data_dir, &track, source).await;
-                    Resp::PrefetchedCanvas { video_id: track.id, source, clip }
+                    let total = tracks.len();
+                    for (i, track) in tracks.into_iter().enumerate() {
+                        let clip = crate::canvas::resolve(&self.http(), &self.data_dir, &track, source).await;
+                        if i == 0 {
+                            let _ = self.tx.send(Resp::PrefetchedCanvas { video_id: track.id, source, clip });
+                            self.wake();
+                        }
+                        if i + 1 < total {
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        }
+                    }
+                    return Ok(None);
+                }
+                Req::PrefetchLyrics { tracks } => {
+                    let total = tracks.len();
+                    for (i, track) in tracks.iter().enumerate() {
+                        let fetched = self.prefetch_lyrics(track).await;
+                        if fetched && i + 1 < total {
+                            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                        }
+                    }
+                    return Ok(None);
                 }
                 Req::Prefetch { video_id, song_of, ask } => {
                     self.prefetch(video_id, song_of, ask).await?;
@@ -2824,7 +2857,65 @@ impl Backend {
         (set, false)
     }
 
-    async fn fetch_lyrics(&self, t: &Track) -> LyricsSet {
+    /// Foreground lyrics lookup with progressive emit: emits the first usable provider
+    /// immediately via `Resp::Lyrics`, then upgrades via `Resp::LyricsUpdate` if a
+    /// higher-priority provider finishes afterward.
+    async fn lyrics_for_progressive(&self, t: &Track, edit: u64) -> Option<Resp> {
+        let custom = tokio::task::spawn_blocking({
+            let store = self.lyrics.clone();
+            let id = t.id.clone();
+            move || store.load_custom(&id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if custom.as_ref().is_some_and(|c| !c.sources.is_empty()) || crate::downloads::path(&t.id).is_some() {
+            let (lyrics, is_custom) = self.lyrics_for(t).await;
+            return Some(Resp::Lyrics { lyrics, video_id: t.id.clone(), custom: is_custom, edit });
+        }
+        let emitted_initial = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let set = self
+            .fetch_lyrics_with_progress(t, {
+                let emitted = emitted_initial.clone();
+                let tx = self.tx.clone();
+                let wake = self.wake.clone();
+                let video_id = t.id.clone();
+                move |partial| {
+                    let first = !emitted.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    let msg = if first {
+                        Resp::Lyrics { video_id: video_id.clone(), lyrics: partial, custom: false, edit }
+                    } else {
+                        Resp::LyricsUpdate { video_id: video_id.clone(), lyrics: partial, edit }
+                    };
+                    let _ = tx.send(msg);
+                    wake();
+                }
+            })
+            .await;
+        if emitted_initial.load(std::sync::atomic::Ordering::SeqCst) {
+            Some(Resp::LyricsUpdate { video_id: t.id.clone(), lyrics: set, edit })
+        } else {
+            Some(Resp::Lyrics { video_id: t.id.clone(), lyrics: set, custom: false, edit })
+        }
+    }
+
+    /// Returns `true` if a network lookup was performed, `false` if skipped (custom/cached/durationless).
+    async fn prefetch_lyrics(&self, t: &Track) -> bool {
+        // Never emit Resp::Lyrics; skip if custom or already cached for the active provider mask.
+        let has_custom = tokio::task::spawn_blocking({
+            let (store, id) = (self.lyrics.clone(), t.id.clone());
+            move || store.has_custom(&id)
+        })
+        .await
+        .unwrap_or(false);
+        if has_custom || self.lyrics.cached(&t.id).await.is_some() {
+            return false;
+        }
+        // Only prefetch tracks with a known duration so we never wait 15 s in `stream_duration`
+        // or fetch uncacheable durationless entries.
+        let Some(duration) = t.duration.or_else(|| crate::downloads::duration(&t.id)).filter(|d| *d > 0) else {
+            return false;
+        };
         let artist = t.artist_line();
         let (bare_song, main_artist) = ytm::lyrics_names(t);
         let query = lyrics::Query {
@@ -2832,17 +2923,54 @@ impl Backend {
             song: &t.title,
             artist: &artist,
             album: t.album.as_ref().map(|a| a.name.as_str()),
-            duration: match t.duration.or_else(|| crate::downloads::duration(&t.id)) {
-                Some(d) => Some(d),
-                None => self.stream_duration(&t.id).await,
-            },
+            duration: Some(duration),
             bare_song: &bare_song,
             main_artist: &main_artist,
         };
-        let mut set = self.lyrics.fetch(&query, ytm::lyrics(&self.api, &t.id)).await.unwrap_or_else(|e| {
-            log::warn!("lyrics failed: {e:#}");
-            LyricsSet { incomplete: true, ..Default::default() }
-        });
+        if let Err(e) = self.lyrics.fetch(&query, ytm::lyrics(&self.api, &t.id)).await {
+            log::debug!("lyrics prefetch for {}: {e:#}", t.id);
+        }
+        true
+    }
+
+    async fn fetch_lyrics(&self, t: &Track) -> LyricsSet {
+        self.fetch_lyrics_with_progress(t, |_| {}).await
+    }
+
+    async fn fetch_lyrics_with_progress(&self, t: &Track, mut on_partial: impl FnMut(LyricsSet)) -> LyricsSet {
+        // Check `recent` and `DiskCache` before waiting up to 15 s for `stream_duration`.
+        let mut set = if let Some(hit) = self.lyrics.cached(&t.id).await {
+            hit
+        } else {
+            let artist = t.artist_line();
+            let (bare_song, main_artist) = ytm::lyrics_names(t);
+            let query = lyrics::Query {
+                video_id: &t.id,
+                song: &t.title,
+                artist: &artist,
+                album: t.album.as_ref().map(|a| a.name.as_str()),
+                duration: match t.duration.or_else(|| crate::downloads::duration(&t.id)) {
+                    Some(d) => Some(d),
+                    None => self.stream_duration(&t.id).await,
+                },
+                bare_song: &bare_song,
+                main_artist: &main_artist,
+            };
+            self.lyrics
+                .fetch_progressive(&query, ytm::lyrics(&self.api, &t.id), |mut partial| {
+                    if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
+                        partial.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
+                    }
+                    if !partial.sources.is_empty() {
+                        on_partial(partial);
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    log::warn!("lyrics failed: {e:#}");
+                    LyricsSet { incomplete: true, ..Default::default() }
+                })
+        };
         // Dev hook: YTM_LYRICS_FAIL=<source key>[,<key>…] makes those sources come back empty.
         if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
             set.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));

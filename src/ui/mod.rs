@@ -820,11 +820,17 @@ pub struct App {
     animated_covers: bool,
     /// Which animated cover service is prioritized and whether fallback is enabled.
     animated_covers_source: crate::canvas::Source,
+    /// Number of upcoming tracks to pre-cache animated covers for (`0..=3`, default `1`).
+    canvas_prefetch_ahead: u8,
+    /// Upcoming `(video_ids, source, spotify_signed_in)` already queued for Canvas pre-caching.
+    prefetched_canvas: Option<(Vec<String>, crate::canvas::Source, bool)>,
     /// The song's animated cover: looked up, then playing.
     cover_clip: Option<nowplaying::CoverClip>,
     /// Pre-cached (and just-in-time pre-warmed) Canvas for the upcoming track so Canvas-to-Canvas
     /// transitions blend cleanly without flashing the static album cover in between.
     next_cover_clip: Option<nowplaying::CoverClip>,
+    /// Upcoming `(video_ids, netease_enabled)` already queued for silent lyrics pre-caching.
+    prefetched_lyrics: Option<(Vec<String>, bool)>,
     /// The song whose album was last asked for (`ask_album`): once a play.
     album_asked: Option<String>,
     /// The colours of the animated cover's first frame (and its song's): the accent and
@@ -1089,6 +1095,8 @@ pub struct App {
     lyric_effects: bool,
     /// Cooldown intensity preset for reactive keyword effects (default Normal).
     lyric_fx_intensity: lyric_fx::FxIntensity,
+    /// Number of upcoming tracks to silently pre-cache lyrics for (`0..=5`, default `2`).
+    lyrics_prefetch_ahead: u8,
     /// Debug-only showcase cycler for stage lyric effects.
     #[cfg(debug_assertions)]
     lyric_fx_preview: lyric_fx::debug_preview::Preview,
@@ -1558,8 +1566,11 @@ impl App {
             glow: None,
             animated_covers: std::env::var_os("YTM_CANVAS").is_some() || std::env::var_os("YTM_SPOTIFY_CANVAS").is_some() || get("animated_covers").is_some_and(|v| v == "1"),
             animated_covers_source: get("animated_covers_source").map(|s| crate::canvas::Source::parse(&s)).unwrap_or_default(),
+            canvas_prefetch_ahead: get("canvas_prefetch_ahead").and_then(|v| v.parse::<u8>().ok()).map(|n| n.min(3)).unwrap_or(1),
+            prefetched_canvas: None,
             cover_clip: None,
             next_cover_clip: None,
+            prefetched_lyrics: None,
             album_asked: None,
             clip_art: None,
             hide_search_videos: get("hide_search_videos").is_some_and(|v| v == "1"),
@@ -1771,6 +1782,7 @@ impl App {
             lyrics_full_rate: get("lyrics_full_rate").is_some_and(|v| v == "1"),
             lyric_effects: get("lyric_effects").is_some_and(|v| v == "1"),
             lyric_fx_intensity: get("lyric_fx_intensity").as_deref().map(lyric_fx::FxIntensity::parse).unwrap_or_default(),
+            lyrics_prefetch_ahead: get("lyrics_prefetch_ahead").and_then(|v| v.parse::<u8>().ok()).map(|n| n.min(5)).unwrap_or(2),
             #[cfg(debug_assertions)]
             lyric_fx_preview: Default::default(),
             full_rate_frame: false,
@@ -2718,6 +2730,7 @@ impl eframe::App for App {
         self.sync_server_queue(refocused, now);
         self.tick_automix_ai();
         self.tick_prefetch_canvas();
+        self.tick_prefetch_lyrics();
         self.tick_updates(ctx, now);
         let np = widgets::NowPlaying {
             song: self.playing_song(),
@@ -3420,6 +3433,7 @@ impl App {
         storage.set_string("ambient_light", b(self.ambient_light));
         storage.set_string("animated_covers", b(self.animated_covers));
         storage.set_string("animated_covers_source", self.animated_covers_source.as_str().to_owned());
+        storage.set_string("canvas_prefetch_ahead", self.canvas_prefetch_ahead.to_string());
         storage.set_string("hide_search_videos", b(self.hide_search_videos));
         storage.set_string("home_videos", b(self.home_videos));
         storage.set_string("home_video_widescreen", b(self.home_video_widescreen));
@@ -3565,6 +3579,7 @@ impl App {
         storage.set_string("lyrics_full_rate", b(self.lyrics_full_rate));
         storage.set_string("lyric_effects", b(self.lyric_effects));
         storage.set_string("lyric_fx_intensity", self.lyric_fx_intensity.key().to_owned());
+        storage.set_string("lyrics_prefetch_ahead", self.lyrics_prefetch_ahead.to_string());
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);

@@ -4287,6 +4287,21 @@ fn settings_videos(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+            divider(ui);
+            let canvas_prefetch_label = |n: u8| if n == 0 { tr!("settings-prefetch-off").to_owned() } else { n.to_string() };
+            setting_row(ui, tr!("settings-canvas-prefetch-ahead"), Some(tr!("settings-canvas-prefetch-ahead-desc")), |ui| {
+                let now = app.canvas_prefetch_ahead;
+                let btn = dropdown_button(ui, &canvas_prefetch_label(now), 120.0, tr!("settings-canvas-prefetch-ahead"));
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 120.0);
+                    for n in 0..=3u8 {
+                        if option_row(ui, &canvas_prefetch_label(n), n == now).clicked() {
+                            app.canvas_prefetch_ahead = n;
+                            ui.close();
+                        }
+                    }
+                });
+            });
             if app.animated_covers_source.uses_spotify() {
                 let busy = app.transfer.signing_in.load(std::sync::atomic::Ordering::Relaxed);
                 let signed_in = app.transfer.has_spotify_session();
@@ -4619,6 +4634,23 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
                     for opt in FxIntensity::ALL {
                         if option_row(ui, label(opt), opt == now).clicked() {
                             app.lyric_fx_intensity = opt;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
+        divider(ui);
+        {
+            let prefetch_label = |n: u8| if n == 0 { tr!("settings-prefetch-off").to_owned() } else { n.to_string() };
+            setting_row(ui, tr!("settings-lyrics-prefetch-ahead"), Some(tr!("settings-lyrics-prefetch-ahead-desc")), |ui| {
+                let now = app.lyrics_prefetch_ahead;
+                let btn = dropdown_button(ui, &prefetch_label(now), 120.0, tr!("settings-lyrics-prefetch-ahead"));
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 120.0);
+                    for n in 0..=5u8 {
+                        if option_row(ui, &prefetch_label(n), n == now).clicked() {
+                            app.lyrics_prefetch_ahead = n;
                             ui.close();
                         }
                     }

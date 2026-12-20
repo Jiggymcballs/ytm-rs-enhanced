@@ -20,7 +20,7 @@ pub const KEYS: &[&str] = &[
     // Playback
     "autoplay", "double_click_to_play", "smart_shuffle", "shuffle_unplayed_albums", "normalize", "log_volume", "volume_step", "pause_fade", "skip_silence",
     "pick_up_queue", "resume_on_open", "keep_screen_on", "high_quality", "backup_stream", "play_songs", "show_video", "video_quality",
-    "video_fill", "ambient_light", "animated_covers", "animated_covers_source", "sponsorblock", "gapless", "automix", "automix_skips", "automix_perf", "art_transition", "mini_art_transition", "crossfade", "crossfade_secs", "crossfade_style",
+    "video_fill", "ambient_light", "animated_covers", "animated_covers_source", "canvas_prefetch_ahead", "sponsorblock", "gapless", "automix", "automix_skips", "automix_perf", "art_transition", "mini_art_transition", "crossfade", "crossfade_secs", "crossfade_style",
     "crossfade_skips", "eq", "eq_gains", "eq_no_clip", "crossfeed", "mono", "balance", "tempo", "keep_pitch", "reverb_room", "sing_on", "sing_level", "sing_model",
     // Content
     "hide_search_videos", "home_videos", "home_video_widescreen", "hide_explicit", "playlist_suggestions", "podcasts", "comments", "restricted_mode", "content_language", "content_country",
@@ -37,7 +37,7 @@ pub const KEYS: &[&str] = &[
     "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "studio_ui", "reactive_bg", "visualizer", "dim_bright",
     "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "artist_column", "time_left", "sidebar_collapsed", "np_art",
     // Lyrics
-    "show_roman", "roman_only", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_effects", "lyric_fx_intensity", "lyric_providers", "lyric_lang", "lyric_skip_languages", "lyric_offset",
+    "show_roman", "roman_only", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_effects", "lyric_fx_intensity", "lyrics_prefetch_ahead", "lyric_providers", "lyric_lang", "lyric_skip_languages", "lyric_offset",
     "lyric_trim_word", "lyric_trim_line", "lyric_scale", "lyric_weight", "lyric_deco_scale", "lyric_look", "lyric_font",
     // Window, mini player, tray
     "close_to_tray", "tray_click_plays", "song_notifications", "media_controls", "auto_mini_on_focus_loss", "mini_pinned",
@@ -72,6 +72,8 @@ fn fits(k: &str, v: &str) -> bool {
         "flat_color" => crate::preset::hex(v).is_some(),
         "anim_speed" => v == "off" || number(v),
         "lyric_fx_intensity" => matches!(v, "subtle" | "normal" | "lavish"),
+        "lyrics_prefetch_ahead" => v.parse::<u8>().is_ok_and(|n| n <= 5),
+        "canvas_prefetch_ahead" => v.parse::<u8>().is_ok_and(|n| n <= 3),
         _ if NUMBERS.contains(&k) => number(v),
         _ if TEXT.contains(&k) => v.len() <= MAX_TEXT && !v.chars().any(char::is_control),
         _ => v == "1" || v == "0",
@@ -352,6 +354,26 @@ mod tests {
         assert!(!parsed.contains_key("lyric_fx_intensity"));
         let app = include_str!("mod.rs");
         assert!(app.contains("storage.set_string(\"lyric_fx_intensity\", self.lyric_fx_intensity.key().to_owned())"));
+    }
+
+    #[test]
+    fn prefetch_ahead_settings_persist_and_enforce_bounds() {
+        assert!(KEYS.contains(&"lyrics_prefetch_ahead"));
+        assert!(KEYS.contains(&"canvas_prefetch_ahead"));
+        for n in 0..=5 {
+            assert!(fits("lyrics_prefetch_ahead", &n.to_string()));
+        }
+        assert!(!fits("lyrics_prefetch_ahead", "6"));
+        assert!(!fits("lyrics_prefetch_ahead", "-1"));
+        assert!(!fits("lyrics_prefetch_ahead", "many"));
+        for n in 0..=3 {
+            assert!(fits("canvas_prefetch_ahead", &n.to_string()));
+        }
+        assert!(!fits("canvas_prefetch_ahead", "4"));
+        assert!(!fits("canvas_prefetch_ahead", "-1"));
+        let app = include_str!("mod.rs");
+        assert!(app.contains("storage.set_string(\"lyrics_prefetch_ahead\", self.lyrics_prefetch_ahead.to_string())"));
+        assert!(app.contains("storage.set_string(\"canvas_prefetch_ahead\", self.canvas_prefetch_ahead.to_string())"));
     }
 
     #[test]

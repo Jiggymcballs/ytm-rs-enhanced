@@ -1526,37 +1526,78 @@ impl App {
         }
     }
 
-    /// Pre-caches the upcoming track's Spotify/Apple Canvas metadata and `.mp4` on disk
-    /// (zero decoded video RAM) so the next track's Canvas is ready immediately on transition.
+    /// Pre-caches upcoming tracks' Spotify/Apple Canvas metadata and `.mp4` on disk
+    /// (zero decoded video RAM) sequentially so transitions are ready immediately.
     pub(super) fn tick_prefetch_canvas(&mut self) {
-        if !self.animated_covers || self.window_hidden {
-            if !self.animated_covers {
+        if !self.animated_covers || self.window_hidden || self.canvas_prefetch_ahead == 0 {
+            if !self.animated_covers || self.canvas_prefetch_ahead == 0 {
                 self.next_cover_clip = None;
+                if self.prefetched_canvas.take().is_some() {
+                    self.backend.request(Req::PrefetchCanvas { tracks: Vec::new(), source: self.animated_covers_source });
+                }
             }
             return;
         }
-        let Some(next) = self.queue.upcoming().cloned() else {
+        let upcoming = self.queue.upcoming_tracks(self.canvas_prefetch_ahead as usize);
+        let Some(first) = upcoming.first() else {
             self.next_cover_clip = None;
+            if self.prefetched_canvas.take().is_some() {
+                self.backend.request(Req::PrefetchCanvas { tracks: Vec::new(), source: self.animated_covers_source });
+            }
             return;
         };
-        if self.current().is_some_and(|c| c.id == next.id) {
-            return;
-        }
         let source = self.animated_covers_source;
         let spotify_signed_in = self.transfer.has_spotify_session();
-        let matches = self.next_cover_clip.as_ref().is_some_and(|c| {
-            c.id == next.id
+        let next_matches = self.next_cover_clip.as_ref().is_some_and(|c| {
+            c.id == first.id
                 && c.source == source
                 && (!source.uses_spotify() || c.spotify_signed_in == spotify_signed_in)
         });
-        if !matches {
+        if !next_matches {
             self.next_cover_clip = Some(super::nowplaying::CoverClip::pending(
-                next.id.clone(),
+                first.id.clone(),
                 source,
                 spotify_signed_in,
                 720,
             ));
-            self.backend.request(Req::PrefetchCanvas { track: next, source });
+        }
+        let ids: Vec<String> = upcoming.iter().map(|t| t.id.clone()).collect();
+        let key = (ids, source, spotify_signed_in);
+        if self.prefetched_canvas.as_ref() != Some(&key) {
+            self.prefetched_canvas = Some(key);
+            self.backend.request(Req::PrefetchCanvas { tracks: upcoming, source });
+        }
+    }
+
+    /// Silently pre-caches the next `lyrics_prefetch_ahead` upcoming tracks' lyrics sequentially
+    /// after 12 s of playback dwell so rapid skipping doesn't spam providers.
+    pub(super) fn tick_prefetch_lyrics(&mut self) {
+        if self.lyrics_prefetch_ahead == 0 {
+            if self.prefetched_lyrics.take().is_some() {
+                self.backend.request(Req::PrefetchLyrics { tracks: Vec::new() });
+            }
+            return;
+        }
+        if !self.playing() || self.audio.status.position().as_secs_f64() < 12.0 {
+            return;
+        }
+        let upcoming: Vec<Track> = self
+            .queue
+            .upcoming_tracks(self.lyrics_prefetch_ahead as usize)
+            .into_iter()
+            .filter(|t| t.duration.or_else(|| crate::downloads::duration(&t.id)).is_some_and(|d| d > 0))
+            .collect();
+        if upcoming.is_empty() {
+            if self.prefetched_lyrics.take().is_some() {
+                self.backend.request(Req::PrefetchLyrics { tracks: Vec::new() });
+            }
+            return;
+        }
+        let ids: Vec<String> = upcoming.iter().map(|t| t.id.clone()).collect();
+        let key = (ids, crate::lyrics::netease_enabled());
+        if self.prefetched_lyrics.as_ref() != Some(&key) {
+            self.prefetched_lyrics = Some(key);
+            self.backend.request(Req::PrefetchLyrics { tracks: upcoming });
         }
     }
 

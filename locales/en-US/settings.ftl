@@ -271,6 +271,9 @@ settings-animated-covers-spotify-only = Spotify Canvas only
 settings-animated-covers-apple-only = Apple Music only
 settings-animated-covers-spotify-account = Spotify account
 settings-animated-covers-spotify-signin-desc = Sign in to Spotify to fetch Canvas videos. While signed out, fallback modes use Apple Music instead.
+settings-prefetch-off = Off
+settings-canvas-prefetch-ahead = Preload upcoming animated covers
+settings-canvas-prefetch-ahead-desc = Silently fetch animated covers for the next songs in the queue ahead of time. Set to Off to disable.
 settings-hide-videos-in-search = Hide videos in search
 settings-hide-videos-in-search-desc = Only songs, albums, artists and playlists in search results.
 settings-home-music-videos = Show music videos on Home
@@ -322,6 +325,8 @@ settings-lyric-fx-intensity-desc = How often reactive lyric effects may fire. Su
 settings-lyric-fx-intensity-subtle = Subtle
 settings-lyric-fx-intensity-normal = Normal
 settings-lyric-fx-intensity-lavish = Lavish
+settings-lyrics-prefetch-ahead = Preload upcoming lyrics
+settings-lyrics-prefetch-ahead-desc = Silently fetch lyrics for the next songs in the queue ahead of time so they appear immediately. Set to Off to disable.
 
 ## Lyrics timing
 

@@ -534,6 +534,22 @@ impl App {
                     self.lyrics_custom = custom;
                 }
             }
+            Resp::LyricsUpdate { video_id, lyrics, edit } => {
+                if self.playing_id() == Some(video_id.as_str()) && self.lyric_edits.current(&video_id, edit) && !self.lyrics_custom {
+                    let prev_best = self.lyrics.as_ref().filter(|(id, _)| *id == video_id).and_then(|(_, s)| self.lyric_prefs.choose(&video_id, s));
+                    let new_best = self.lyric_prefs.choose(&video_id, &lyrics);
+                    if new_best != prev_best || self.lyrics.as_ref().is_none_or(|(id, s)| *id != video_id || lyrics.sources.len() > s.sources.len()) {
+                        log::info!(
+                            "lyrics: upgraded {} ({} -> {}, {} sources)",
+                            video_id,
+                            prev_best.map_or("nothing", |p| p.key()),
+                            new_best.map_or("nothing", |p| p.key()),
+                            lyrics.sources.len(),
+                        );
+                        self.lyrics = Some((video_id, lyrics));
+                    }
+                }
+            }
             Resp::ManualLyricsSearch { video_id, generation, results } => {
                 if let Some(Dialog::ManualLyrics(d)) = &mut self.dialog
                     && d.video_id == video_id

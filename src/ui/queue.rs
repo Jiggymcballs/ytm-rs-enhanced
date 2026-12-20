@@ -543,6 +543,35 @@ impl Queue {
         entry.map(|e| &e.track)
     }
 
+    /// Up to `limit` unique upcoming tracks after the current song in playback order
+    /// (respecting `Repeat::One` / `Repeat::All` and skipping duplicates of the current track).
+    pub fn upcoming_tracks(&self, limit: usize) -> Vec<Track> {
+        let Some(i) = self.index else { return Vec::new() };
+        if limit == 0 || self.repeat == Repeat::One || self.entries.is_empty() {
+            return Vec::new();
+        }
+        let current_id = self.entries.get(i).map(|e| e.track.id.as_str());
+        let mut seen = std::collections::HashSet::with_capacity(limit + 1);
+        if let Some(id) = current_id {
+            seen.insert(id.to_owned());
+        }
+        let mut out = Vec::with_capacity(limit);
+        let tail = self.entries.iter().skip(i + 1);
+        let wrap = match self.repeat {
+            Repeat::All => Some(self.entries.iter().take(i)),
+            _ => None,
+        };
+        for entry in tail.chain(wrap.into_iter().flatten()) {
+            if out.len() >= limit {
+                break;
+            }
+            if seen.insert(entry.track.id.clone()) {
+                out.push(entry.track.clone());
+            }
+        }
+        out
+    }
+
     /// Up to `limit` tracks queued after the current song, paired with their queue index.
     pub fn upcoming_list(&self, limit: usize) -> Vec<(usize, &Track)> {
         let Some(i) = self.index else { return Vec::new() };
@@ -1968,5 +1997,25 @@ mod tests {
         let q = queue(&["a", "b"], 1, Repeat::All);
         assert_eq!(q.gapless_next(false, &hidden(&[])).map(|t| t.id.as_str()), Some("a"));
         assert!(q.gapless_next(false, &hidden(&["a"])).is_none());
+    }
+
+    #[test]
+    fn upcoming_tracks_slices_deduplicates_and_retargets_on_skip_and_reorder() {
+        // Duplicate IDs and the currently playing track are skipped; limit=0 disables cleanly.
+        let mut q = queue(&["a", "b", "a", "c", "b", "d", "e"], 0, Repeat::Off);
+        let next_ids = |q: &Queue, n: usize| q.upcoming_tracks(n).into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert!(next_ids(&q, 0).is_empty());
+        assert_eq!(next_ids(&q, 3), vec!["b", "c", "d"]);
+        assert_eq!(next_ids(&q, 5), vec!["b", "c", "d", "e"]);
+
+        // Skipping forward re-targets from the new position.
+        q.index = Some(3); // on "c"
+        assert_eq!(next_ids(&q, 3), vec!["b", "d", "e"]);
+
+        // Repeat::One yields no upcoming tracks; Repeat::All wraps around once without duplicates.
+        let q_one = queue(&["a", "b", "c"], 0, Repeat::One);
+        assert!(next_ids(&q_one, 3).is_empty());
+        let q_all = queue(&["a", "b", "c", "d"], 2, Repeat::All); // on "c"
+        assert_eq!(next_ids(&q_all, 5), vec!["d", "a", "b"]);
     }
 }
