@@ -29,6 +29,7 @@ pub(super) struct GlassSpec {
     pub blur: f32,
     pub saturate: f32,
     pub contrast: f32,
+    pub tint_color: Color32,
     pub tint_alpha: f32,
     pub fallback_alpha: f32,
     pub grain_alpha: f32,
@@ -39,15 +40,38 @@ pub(super) struct GlassSpec {
     pub shadow: Option<(f32, f32, f32)>,
 }
 
+/// Derives a muted, darkened backdrop-matched glass tint from `accent`, keeping channels dark
+/// enough (`10..=40`) to preserve crisp white-text contrast over bright Canvas videos while
+/// letting monochrome art stay neutral charcoal.
+pub(super) fn backdrop_tint(accent: Color32) -> Color32 {
+    let r = accent.r() as f32;
+    let g = accent.g() as f32;
+    let b = accent.b() as f32;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Desaturate ~45% toward luminance so vibrant covers stay refined and monochrome stays gray.
+    let mr = r * 0.55 + lum * 0.45;
+    let mg = g * 0.55 + lum * 0.45;
+    let mb = b * 0.55 + lum * 0.45;
+    // Scale down into a dark charcoal band and blend ~24% into the neutral dark base.
+    let scale = (42.0 / lum.max(42.0)).min(0.42);
+    let dr = mr * scale;
+    let dg = mg * scale;
+    let db = mb * scale;
+    let base = NEUTRAL_DARK_TINT;
+    let mix = |bc: u8, dc: f32| (bc as f32 * 0.76 + dc * 0.24).round().clamp(10.0, 40.0) as u8;
+    Color32::from_rgb(mix(base.r(), dr), mix(base.g(), dg), mix(base.b(), db))
+}
+
 impl GlassSpec {
     /// Material preset for the floating bottom player capsule.
-    pub(super) fn player_bar(radius: f32, opacity: f32) -> Self {
+    pub(super) fn player_bar(radius: f32, opacity: f32, accent: Color32) -> Self {
         Self {
             radius,
             opacity: opacity.clamp(0.0, 1.0),
             blur: 22.0,
             saturate: 1.08,
             contrast: 1.02,
+            tint_color: backdrop_tint(accent),
             tint_alpha: 0.44,
             fallback_alpha: 0.72,
             grain_alpha: 0.026,
@@ -60,7 +84,7 @@ impl GlassSpec {
     }
 
     /// Whisper-light material preset for the desktop Canvas Stage lyrics area.
-    pub(super) fn whisper_lyrics(radius: f32, opacity: f32, hover: f32) -> Self {
+    pub(super) fn whisper_lyrics(radius: f32, opacity: f32, hover: f32, accent: Color32) -> Self {
         let h = hover.clamp(0.0, 1.0);
         Self {
             radius,
@@ -68,13 +92,14 @@ impl GlassSpec {
             blur: 14.0,
             saturate: 1.04,
             contrast: 1.01,
+            tint_color: backdrop_tint(accent),
             tint_alpha: 0.22 + 0.08 * h,
             fallback_alpha: 0.34 + 0.08 * h,
             grain_alpha: 0.018,
-            rim_top_alpha: 0.13 + 0.08 * h,
-            rim_bottom_alpha: 0.015,
-            edge_feather: 20.0,
-            top_sheen_alpha: 0.02,
+            rim_top_alpha: 0.045 + 0.045 * h,
+            rim_bottom_alpha: 0.0,
+            edge_feather: 32.0,
+            top_sheen_alpha: 0.012,
             shadow: None,
         }
     }
@@ -119,9 +144,9 @@ pub(super) fn paint_surface(painter: &egui::Painter, ctx: &Context, rect: Rect, 
         }
     }
 
-    // 3. Neutral dark tint (or themed light surface).
+    // 3. Backdrop-matched dark tint (or themed light surface).
     let tint_a = (if gpu_glass { spec.tint_alpha } else { spec.fallback_alpha }) * op;
-    let tint_base = if light { theme::panel(1.0) } else { NEUTRAL_DARK_TINT };
+    let tint_base = if light { theme::panel(1.0) } else { spec.tint_color };
     if tint_a > 0.002 {
         if spec.edge_feather > 0.0 {
             paint_feathered_tint(painter, rect, tint_base, tint_a, spec.edge_feather);
@@ -194,10 +219,18 @@ fn h_feather_factor(x: f32, rect: Rect, feather: f32) -> f32 {
     smoothstep01(d / feather)
 }
 
+fn v_feather_factor(y: f32, rect: Rect, feather: f32) -> f32 {
+    if feather <= 0.0 {
+        return 1.0;
+    }
+    let d = (y - rect.top()).min(rect.bottom() - y);
+    smoothstep01(d / feather)
+}
+
 /// 3×3 feathered tint quad mesh so whisper-light glass edges dissolve softly without a hard pill border.
 fn paint_feathered_tint(painter: &egui::Painter, rect: Rect, base: Color32, alpha: f32, feather: f32) {
-    let fx = feather.min(rect.width() * 0.45);
-    let fy = (feather * 0.45).min(rect.height() * 0.35);
+    let fx = (feather * 1.35).min(rect.width() * 0.45);
+    let fy = (feather * 0.65).min(rect.height() * 0.40);
     let xs = [rect.left(), rect.left() + fx, rect.right() - fx, rect.right()];
     let ys = [rect.top(), rect.top() + fy, rect.bottom() - fy, rect.bottom()];
     let mut mesh = Mesh::default();
@@ -292,7 +325,7 @@ fn rounded_grain_mesh(rect: Rect, radius: f32, alpha: f32, feather: f32, tex_id:
         color: theme::with_alpha(Color32::WHITE, c_alpha),
     });
     for &p in &ring {
-        let a = alpha * h_feather_factor(p.x, rect, feather);
+        let a = alpha * h_feather_factor(p.x, rect, feather) * v_feather_factor(p.y, rect, feather * 0.65);
         mesh.vertices.push(Vertex {
             pos: p,
             uv: uv_at(p),
@@ -322,12 +355,13 @@ fn directional_rim_mesh(
     let h = rect.height().max(1.0);
     let rim_color = if light { Color32::BLACK } else { Color32::WHITE };
     let mut mesh = Mesh::default();
+    let rim_feather = if feather > 0.0 { (feather * 2.4).min(rect.width() * 0.44) } else { 0.0 };
     for i in 0..n {
         let po = outer[i];
         let pi = inner[i];
         let t = ((po.y - rect.top()) / h).clamp(0.0, 1.0);
         let grad = bottom_alpha + (top_alpha - bottom_alpha) * (1.0 - t).powf(1.6);
-        let a = (grad * opacity * h_feather_factor(po.x, rect, feather)).clamp(0.0, 1.0);
+        let a = (grad * opacity * h_feather_factor(po.x, rect, rim_feather)).clamp(0.0, 1.0);
         let c = theme::with_alpha(rim_color, a);
         mesh.colored_vertex(po, c);
         mesh.colored_vertex(pi, c);
@@ -343,4 +377,24 @@ fn directional_rim_mesh(
         mesh.add_triangle(o0, i1, i0);
     }
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backdrop_tint_stays_dark_and_preserves_monochrome() {
+        let bright = backdrop_tint(Color32::from_rgb(255, 120, 40));
+        assert!(bright.r() >= 10 && bright.r() <= 40);
+        assert!(bright.g() >= 10 && bright.g() <= 40);
+        assert!(bright.b() >= 10 && bright.b() <= 40);
+        assert!(bright.r() > bright.b(), "warm accent should impart subtle warm cast");
+
+        let gray = backdrop_tint(Color32::from_rgb(180, 180, 180));
+        assert!(gray.r() >= 10 && gray.r() <= 40);
+        assert!(gray.g() >= 10 && gray.g() <= 40);
+        assert!(gray.b() >= 10 && gray.b() <= 40);
+        assert!((gray.r() as i32 - gray.b() as i32).abs() <= 4, "monochrome art should stay near-neutral");
+    }
 }

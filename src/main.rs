@@ -141,15 +141,18 @@ fn main() -> eframe::Result {
     // A link (a jam's, or a song, album, artist or playlist on YouTube Music or YouTube):
     // hand it to the running instance if there is one, else open it once this one is up.
     // Before `init_logging`, which would truncate the running instance's log file.
-    if let Some((link, msg)) = deeplink::from_args() {
-        if deeplink::forward_to_running(&msg) {
+    let ui_shot_mode = cfg!(debug_assertions) && std::env::var_os("YTM_UI_SHOT_DIR").is_some_and(|v| !v.is_empty());
+    if !ui_shot_mode {
+        if let Some((link, msg)) = deeplink::from_args() {
+            if deeplink::forward_to_running(&msg) {
+                return Ok(());
+            }
+            deeplink::push(link);
+        } else if deeplink::forward_show() {
             return Ok(());
         }
-        deeplink::push(link);
-    } else if deeplink::forward_show() {
-        return Ok(());
+        init_logging();
     }
-    init_logging();
     settle_window_system();
     trim_heap_periodically();
     update::clean_portable();

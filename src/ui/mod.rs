@@ -17,6 +17,8 @@ mod comments;
 mod related;
 mod suggested;
 mod theme_store;
+#[cfg(debug_assertions)]
+mod debug_shots;
 mod dev;
 mod dialogs;
 mod find;
@@ -1103,6 +1105,9 @@ pub struct App {
     /// Debug-only showcase cycler for stage lyric effects.
     #[cfg(debug_assertions)]
     lyric_fx_preview: lyric_fx::debug_preview::Preview,
+    /// Debug-only automated UI screenshot harness (`YTM_UI_SHOT_DIR`).
+    #[cfg(debug_assertions)]
+    debug_shots: debug_shots::Driver,
     /// The last frame's lyrics asked for the next at the screen's rate: `frame_pace` doesn't hold it.
     full_rate_frame: bool,
     lyric_prefs: lyric_prefs::Prefs,
@@ -1789,6 +1794,8 @@ impl App {
             lyrics_prefetch_ahead: get("lyrics_prefetch_ahead").and_then(|v| v.parse::<u8>().ok()).map(|n| n.min(5)).unwrap_or(2),
             #[cfg(debug_assertions)]
             lyric_fx_preview: Default::default(),
+            #[cfg(debug_assertions)]
+            debug_shots: Default::default(),
             full_rate_frame: false,
             lyric_prefs: {
                 // Downloaded files' lyrics follow the same source order and picks.
@@ -2667,6 +2674,8 @@ impl eframe::App for App {
             }
         }
         fit_window_to_monitor(ctx);
+        #[cfg(debug_assertions)]
+        debug_shots::before_frame(self, ctx, now);
         // Dev hook: YTM_MINI=<secs>[,<secs>…] switches between the mini player and the
         // full window at those times (YTM_MINI=1: the mini player after a second).
         if let Some(v) = dev_var("YTM_MINI") {
@@ -3273,6 +3282,8 @@ impl eframe::App for App {
         } else {
             dev_screenshot(&ctx, now);
         }
+        #[cfg(debug_assertions)]
+        debug_shots::after_frame(self, &ctx, now);
         // Whether anything took the autoscroll's nudge, and its marker over everything.
         self.autoscroll.after_frame(&ctx);
         // Last, so it wins over whatever pointer a hover asked for.
@@ -3393,6 +3404,10 @@ impl App {
 
     /// Everything the app keeps between runs, written to `storage`.
     fn save_to(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(debug_assertions)]
+        if debug_shots::env_active() {
+            return;
+        }
         // Where eframe reads it back from, before it sizes the window: the saved size is
         // in points at this zoom. Everything else in egui's memory starts fresh.
         storage.set_string("egui", format!("(options:(zoom_factor:{:?}))", self.zoom));

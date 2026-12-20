@@ -2416,6 +2416,29 @@ fn step_bar_fade(idle_pct: u8, active: bool, now: f64, anim_off: bool, state: &m
     (state.opacity.clamp(0.0, 1.0), repaint)
 }
 
+/// Debug-only helper allowing `debug_shots` to hold the floating player bar at an exact idle opacity.
+#[cfg(debug_assertions)]
+pub(super) fn force_bar_idle_for_shot(ctx: &egui::Context, now: f64, opacity: Option<f32>) {
+    let lock_id = egui::Id::unique("bar-fade-shot-lock");
+    match opacity {
+        Some(op) => {
+            ctx.data_mut(|d| {
+                d.insert_temp(lock_id, op.clamp(0.0, 1.0));
+                d.insert_temp(
+                    egui::Id::unique("bar-fade-state"),
+                    BarFadeState { last_active: now - 10.0, opacity: op.clamp(0.0, 1.0), last_tick: now },
+                );
+            });
+        }
+        None => {
+            ctx.data_mut(|d| {
+                d.remove::<f32>(lock_id);
+                d.insert_temp(egui::Id::unique("bar-fade-state"), BarFadeState::new(now));
+            });
+        }
+    }
+}
+
 /// Where the floating bar is in its panel, `slot`: narrower than it in some themes.
 pub fn floating_rect_for(studio_ui: bool, look: &crate::preset::Preset, slot: Rect) -> Rect {
     let max_px = if studio_ui { look.chrome.bar_max_px.or(Some(880.0)) } else { look.chrome.bar_max_px };
@@ -2436,22 +2459,30 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     };
     let bar_opacity = if app.studio_ui {
         let ctx = ui.ctx();
-        let hovered = ui.rect_contains_pointer(r);
-        let busy = egui::Popup::is_any_open(ctx)
-            || ctx.memory(|m| m.top_modal_layer()).is_some()
-            || ctx.text_edit_focused()
-            || app.settings_open
-            || app.palette.open
-            || app.seek_drag.is_some();
-        let active = hovered || busy || super::pointer_hide::stirred(ctx);
-        let fade_id = egui::Id::unique("bar-fade-state");
-        let mut st = ctx.data(|d| d.get_temp::<BarFadeState>(fade_id)).unwrap_or_else(|| BarFadeState::new(now));
-        let (op, wait) = step_bar_fade(app.bar_idle_opacity, active, now, theme::anim_off(), &mut st);
-        ctx.data_mut(|d| d.insert_temp(fade_id, st));
-        if let Some(secs) = wait {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
+        #[cfg(debug_assertions)]
+        let shot_lock = ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("bar-fade-shot-lock")));
+        #[cfg(not(debug_assertions))]
+        let shot_lock: Option<f32> = None;
+        if let Some(op) = shot_lock {
+            op
+        } else {
+            let hovered = ui.rect_contains_pointer(r);
+            let busy = egui::Popup::is_any_open(ctx)
+                || ctx.memory(|m| m.top_modal_layer()).is_some()
+                || ctx.text_edit_focused()
+                || app.settings_open
+                || app.palette.open
+                || app.seek_drag.is_some();
+            let active = hovered || busy || super::pointer_hide::stirred(ctx);
+            let fade_id = egui::Id::unique("bar-fade-state");
+            let mut st = ctx.data(|d| d.get_temp::<BarFadeState>(fade_id)).unwrap_or_else(|| BarFadeState::new(now));
+            let (op, wait) = step_bar_fade(app.bar_idle_opacity, active, now, theme::anim_off(), &mut st);
+            ctx.data_mut(|d| d.insert_temp(fade_id, st));
+            if let Some(secs) = wait {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
+            }
+            op
         }
-        op
     } else {
         1.0
     };
@@ -2464,11 +2495,12 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let flat = flat_bar_color(app);
     let glass = look.app.glass.bar.filter(|_| crate::shader::glass_ready() && !theme::light() && flat.is_none());
     if app.studio_ui {
+        let accent = smooth_accent(ui.ctx(), app.accent_color());
         super::glass::paint_surface(
             ui.painter(),
             ui.ctx(),
             r,
-            super::glass::GlassSpec::player_bar(radius, bar_opacity),
+            super::glass::GlassSpec::player_bar(radius, bar_opacity, accent),
         );
     } else {
         let [sy, sb, sa] = look.chrome.bar_shadow.unwrap_or([14.0, 40.0, 0.52]);

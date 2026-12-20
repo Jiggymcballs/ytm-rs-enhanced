@@ -2791,11 +2791,12 @@ pub(super) fn stage_karaoke_bar(
     .on_hover_cursor(egui::CursorIcon::PointingHand);
     let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY);
     let h = h_s.clamp(0.0, 1.0);
+    let accent = super::shell::smooth_accent(ui.ctx(), app.accent_color());
     super::glass::paint_surface(
         ui.painter(),
         ui.ctx(),
         bar,
-        super::glass::GlassSpec::whisper_lyrics(14.0, 1.0, h),
+        super::glass::GlassSpec::whisper_lyrics(14.0, 1.0, h, accent),
     );
 
     let text_max = (stage_w - 24.0).max(80.0);
@@ -2852,14 +2853,17 @@ pub(super) fn stage_karaoke_bar(
             soft: false,
             copy_menu: false,
         };
+        let preview_fx = !app.lyric_fx_preview.suppress_fx;
         let mut view = std::mem::take(&mut app.stage_lyric_view);
         view.set_stage_lines(3);
-        view.set_effects(true);
-        view.set_fx_bypass_cooldown(true);
+        view.set_effects(preview_fx);
+        view.set_fx_bypass_cooldown(preview_fx);
         let out = view.show(&mut line_ui, frame);
-        ui.painter().set(scrim_slot, view.fx_scrim_shape(ui.painter(), bar));
-        mid_back_painter.set(mid_back_slot, view.fx_mid_back_shape(&mid_back_painter, bar, fx_clip));
-        view.paint_fx_foreground(ui.painter(), bar, fx_clip);
+        if preview_fx {
+            ui.painter().set(scrim_slot, view.fx_scrim_shape(ui.painter(), bar));
+            mid_back_painter.set(mid_back_slot, view.fx_mid_back_shape(&mid_back_painter, bar, fx_clip));
+            view.paint_fx_foreground(ui.painter(), bar, fx_clip);
+        }
         app.stage_lyric_view = view;
         app.stage_lyric_extra = out.bg_extra;
         if out.seek.is_some() {
@@ -2868,13 +2872,16 @@ pub(super) fn stage_karaoke_bar(
         if !app.window_hidden {
             super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
         }
-        widgets::icon_at(
-            ui,
-            pos2(col_x + stage_w - 8.0, bar.center().y),
-            icon::CHEVRON_RIGHT,
-            16.0,
-            theme::with_alpha(Color32::WHITE, 0.55 + 0.35 * h),
-        );
+        let chevron_vis = (1.0 - app.stage_lyric_view.fx_backdrop_right_occupancy()).clamp(0.0, 1.0);
+        if chevron_vis > 0.02 {
+            widgets::icon_at(
+                ui,
+                pos2(col_x + stage_w - 8.0, bar.center().y),
+                icon::CHEVRON_RIGHT,
+                16.0,
+                theme::with_alpha(Color32::WHITE, (0.55 + 0.35 * h) * chevron_vis),
+            );
+        }
         return clicked;
     }
 
@@ -2989,13 +2996,16 @@ pub(super) fn stage_karaoke_bar(
     }
     app.lyrics = Some((id, set));
 
-    widgets::icon_at(
-        ui,
-        pos2(col_x + stage_w - 8.0, bar.center().y),
-        icon::CHEVRON_RIGHT,
-        16.0,
-        theme::with_alpha(Color32::WHITE, 0.55 + 0.35 * h),
-    );
+    let chevron_vis = (1.0 - app.stage_lyric_view.fx_backdrop_right_occupancy()).clamp(0.0, 1.0);
+    if chevron_vis > 0.02 {
+        widgets::icon_at(
+            ui,
+            pos2(col_x + stage_w - 8.0, bar.center().y),
+            icon::CHEVRON_RIGHT,
+            16.0,
+            theme::with_alpha(Color32::WHITE, (0.55 + 0.35 * h) * chevron_vis),
+        );
+    }
     clicked
 }
 
