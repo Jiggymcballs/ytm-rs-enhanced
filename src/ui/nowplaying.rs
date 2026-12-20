@@ -2763,7 +2763,11 @@ pub(super) fn stage_karaoke_bar(
     let mut clicked = resp.clicked();
     #[cfg(debug_assertions)]
     if allow_effects && let Some((preview_lyrics, preview_t)) = app.lyric_fx_preview.frame(now) {
+        let bottom_margin = if app.fullscreen { 6.0 } else { 10.0 };
+        let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - 10.0), pos2(bar.right() + 6.0, bar.bottom() + bottom_margin));
         let scrim_slot = ui.painter().add(egui::Shape::Noop);
+        let mid_back_painter = ui.painter().with_clip_rect(fx_clip.intersect(ui.clip_rect()));
+        let mid_back_slot = mid_back_painter.add(egui::Shape::Noop);
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2814,8 +2818,7 @@ pub(super) fn stage_karaoke_bar(
         view.set_fx_bypass_cooldown(true);
         let out = view.show(&mut line_ui, frame);
         ui.painter().set(scrim_slot, view.fx_scrim_shape(ui.painter(), bar));
-        let bottom_margin = if app.fullscreen { 6.0 } else { 10.0 };
-        let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - 10.0), pos2(bar.right() + 6.0, bar.bottom() + bottom_margin));
+        mid_back_painter.set(mid_back_slot, view.fx_mid_back_shape(&mid_back_painter, bar, fx_clip));
         view.paint_fx_foreground(ui.painter(), bar, fx_clip);
         app.stage_lyric_view = view;
         app.stage_lyric_extra = out.bg_extra;
@@ -2854,7 +2857,14 @@ pub(super) fn stage_karaoke_bar(
                     text_max,
                 );
             } else {
+                let bottom_margin = if app.fullscreen { 6.0 } else { 10.0 };
+                let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - 10.0), pos2(bar.right() + 6.0, bar.bottom() + bottom_margin));
                 let scrim_slot = allow_effects.then(|| ui.painter().add(egui::Shape::Noop));
+                let mid_back = allow_effects.then(|| {
+                    let p = ui.painter().with_clip_rect(fx_clip.intersect(ui.clip_rect()));
+                    let slot = p.add(egui::Shape::Noop);
+                    (p, slot)
+                });
                 let playing = app.playing();
                 let raw = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
                 let pos = app.lyric_clock.tick(raw, playing, now, app.audio.status.speed() as f64);
@@ -2920,9 +2930,10 @@ pub(super) fn stage_karaoke_bar(
                 if let Some(slot) = scrim_slot {
                     ui.painter().set(slot, view.fx_scrim_shape(ui.painter(), bar));
                 }
+                if let Some((mid_painter, slot)) = mid_back {
+                    mid_painter.set(slot, view.fx_mid_back_shape(&mid_painter, bar, fx_clip));
+                }
                 if allow_effects {
-                    let bottom_margin = if app.fullscreen { 6.0 } else { 10.0 };
-                    let fx_clip = Rect::from_min_max(pos2(bar.left() - 6.0, bar.top() - 10.0), pos2(bar.right() + 6.0, bar.bottom() + bottom_margin));
                     view.paint_fx_foreground(ui.painter(), bar, fx_clip);
                 }
                 app.stage_lyric_view = view;

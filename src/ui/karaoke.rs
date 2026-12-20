@@ -1571,6 +1571,12 @@ impl View {
         if self.effects_enabled() { self.fx.paint_scrim(painter, bar) } else { Shape::Noop }
     }
 
+    /// Returns the `mid_back` atmospheric/motif layer painted above the scrim and behind
+    /// the lyric glyphs (clipped to `fx_clip`).
+    pub fn fx_mid_back_shape(&self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) -> Shape {
+        if self.effects_enabled() { self.fx.paint_mid_back(painter, bar, fx_clip) } else { Shape::Noop }
+    }
+
     /// Paints reactive foreground motifs, wave lines, and particles clipped to `fx_clip`.
     pub fn paint_fx_foreground(&mut self, painter: &egui::Painter, bar: Rect, fx_clip: Rect) {
         if self.effects_enabled() {
@@ -3142,6 +3148,29 @@ fn word_glyphs(ctx: &egui::Context, w: &Word, lit: &LitState, cfg: &Cfg, wob: Op
                     dx += centered * ov.letter_spread;
                     dy += ov.letter_drop * (0.4 + 0.6 * stagger);
                 }
+                if let Some((amp_y, freq_x, phase)) = ov.glyph_wave {
+                    let w_dy = (amp_y * (idx as f32 * freq_x + phase).sin()).clamp(-4.0, 4.0);
+                    dy += w_dy;
+                }
+                if let Some((elapsed, amp_y)) = ov.glyph_pop {
+                    let local_t = elapsed - idx as f32 * 0.028;
+                    if local_t > 0.0 && local_t < 0.36 {
+                        let u = local_t / 0.36;
+                        let env = (1.0 - u) * (1.0 - u);
+                        let p_dy = (-amp_y * env * (local_t * 20.0).cos()).clamp(-4.5, 1.5);
+                        dy += p_dy;
+                    }
+                }
+                if ov.glyph_crumble > 0.001 {
+                    let c = ov.glyph_crumble.clamp(0.0, 1.0);
+                    let h = super::lyric_fx::hash_u32((idx as u32).wrapping_mul(2654435761) ^ 0x51A7);
+                    let hx = ((h & 0xFF) as f32 / 255.0) * 2.0 - 1.0;
+                    let hy = ((h >> 8) & 0xFF) as f32 / 255.0;
+                    let c_dx = (hx * 1.4 * c).clamp(-1.8, 1.8);
+                    let c_dy = ((0.5 + 1.5 * hy) * c).clamp(0.0, 2.0);
+                    dx += c_dx;
+                    dy += c_dy;
+                }
                 if dx != 0.0 || dy != 0.0 {
                     r = r.translate(vec2(dx, dy));
                 }
@@ -3561,7 +3590,8 @@ fn paint_words(
         let rgb_split = ov.map_or(0.0, |o| o.rgb_split);
         let glitch_slice = ov.map_or(0.0, |o| o.glitch_slice);
         let slash_split = ov.map_or(0.0, |o| o.slash_split);
-        let shimmer_pos = ov.and_then(|o| o.shimmer_pos);
+        let glyph_crumble = ov.map_or(0.0, |o| o.glyph_crumble);
+        let foil_sweep = ov.and_then(|o| o.foil_sweep);
         let prism_phase = ov.and_then(|o| o.prism_phase);
         let ghost_echo = ov.and_then(|o| o.ghost_echo);
         let word_box = {
@@ -3678,25 +3708,64 @@ fn paint_words(
                 let frac = ((r.center().x - word_box.left()) / word_box.width().max(1.0)).clamp(0.0, 1.0);
                 let pc = theme::with_alpha(super::lyric_fx::aurora_palette((pp + frac * 0.38).rem_euclid(1.0)), look.opacity * eff_op * alpha_mul);
                 push_quad(&mut m, r, q.uv, pc, alpha, &cuts);
+            } else if glyph_crumble > 0.001 {
+                let h = super::lyric_fx::hash_u32((q.letter as u32).wrapping_mul(1597334677) ^ 0x9E37);
+                let tilt_sign = if (h & 1) == 0 { 1.0 } else { -1.0 };
+                let tilt = tilt_sign * 0.14 * glyph_crumble;
+                push_quad_styled(&mut m, r, q.uv, color, grad_bottom.unwrap_or(color), tilt, r.bottom(), alpha, &cuts);
             } else if skew_tan != 0.0 || grad_bottom.is_some() {
                 push_quad_styled(&mut m, r, q.uv, color, grad_bottom.unwrap_or(color), skew_tan, word_baseline_y, alpha, &cuts);
             } else {
                 push_quad(&mut m, r, q.uv, color, alpha, &cuts);
             }
-            if let Some(sp) = shimmer_pos {
-                let half_w = (word_box.width() * 0.22).max(10.0);
+            if let Some((sp, fw, fcol)) = foil_sweep {
+                let half_w = (word_box.width() * fw.clamp(0.08, 0.45)).max(9.0);
                 let cx = word_box.left() + word_box.width() * sp;
-                let lo = cx - half_w;
-                let hi = cx + half_w;
-                let sheen = move |x: f32| {
-                    if x <= lo || x >= hi {
+                let diag = (word_box.height() * 0.18).clamp(2.0, 5.5);
+                let sheen_at = |x: f32, shift: f32| {
+                    let dist = (x - (cx + shift)).abs();
+                    if dist >= half_w {
                         0.0
                     } else {
-                        (1.0 - (x - cx).abs() / half_w) * ramp.at(x)
+                        let k = 1.0 - dist / half_w;
+                        k * k * ramp.at(x)
                     }
                 };
-                let sheen_col = theme::with_alpha(Color32::from_rgb(255, 250, 224), 0.48 * look.opacity * eff_op * alpha_mul);
-                push_quad(&mut m, r, q.uv, sheen_col, sheen, &[lo, cx, hi]);
+                let lo = cx - half_w - diag;
+                let hi = cx + half_w + diag;
+                let base_a = look.opacity * eff_op * alpha_mul;
+                let top_c = theme::with_alpha(fcol, base_a * 0.62);
+                let bot_c = theme::with_alpha(fcol, base_a * 0.48);
+                let mut stops = [0.0f32; MAX_CUTS + 2];
+                stops[0] = r.left();
+                let mut sn = 1;
+                for &c in &[lo, cx, hi] {
+                    if c > r.left() && c < r.right() && sn < stops.len() - 1 {
+                        stops[sn] = c;
+                        sn += 1;
+                    }
+                }
+                stops[sn] = r.right();
+                let dx_top = (word_baseline_y - r.top()) * skew_tan;
+                let dx_bot = (word_baseline_y - r.bottom()) * skew_tan;
+                for s in stops[..=sn].windows(2) {
+                    let (x0, x1) = (s[0], s[1]);
+                    if x1 - x0 <= 0.0 {
+                        continue;
+                    }
+                    let (at0, at1) = (sheen_at(x0, diag), sheen_at(x1, diag));
+                    let (ab0, ab1) = (sheen_at(x0, -diag), sheen_at(x1, -diag));
+                    if at0 <= 0.005 && at1 <= 0.005 && ab0 <= 0.005 && ab1 <= 0.005 {
+                        continue;
+                    }
+                    let u = |x: f32| q.uv.left() + (x - r.left()) / r.width().max(1e-6) * q.uv.width();
+                    let base = m.vertices.len() as u32;
+                    m.vertices.push(Vertex { pos: pos2(x0 + dx_top, r.top()), uv: pos2(u(x0), q.uv.top()), color: theme::with_alpha(top_c, at0) });
+                    m.vertices.push(Vertex { pos: pos2(x1 + dx_top, r.top()), uv: pos2(u(x1), q.uv.top()), color: theme::with_alpha(top_c, at1) });
+                    m.vertices.push(Vertex { pos: pos2(x1 + dx_bot, r.bottom()), uv: pos2(u(x1), q.uv.bottom()), color: theme::with_alpha(bot_c, ab1) });
+                    m.vertices.push(Vertex { pos: pos2(x0 + dx_bot, r.bottom()), uv: pos2(u(x0), q.uv.bottom()), color: theme::with_alpha(bot_c, ab0) });
+                    m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
             }
             // A coloured band behind the sweep's edge, one stop after another.
             let stops = cfg.band.len();
