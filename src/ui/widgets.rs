@@ -729,7 +729,7 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     let scale = (1.0 + 0.032 * h_spring).max(0.92) * press;
     let r = Rect::from_center_size(rect.center() - vec2(0.0, 2.0 * h_spring), rect.size() * scale);
     if studio_coal {
-        super::glass::paint_coal_pill(ui.painter(), r, r.height() * 0.5, h, false, true);
+        super::glass::paint_coal_pill(ui.painter(), r, r.height() * 0.5, h, false, true, 1.0);
     } else {
         if let Some([y, blur, a]) = c.shadow {
             soft_shadow(ui, r.translate(vec2(0.0, y)), 19.0, blur, a);
@@ -2454,21 +2454,11 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     if boxless {
         let row_r = 11.0;
         if o.current {
-            let fill = theme::with_alpha(super::glass::coal::BASE, 0.56);
-            row_bg = theme::over(fill, row_bg);
-            fill_rounded(ui, bg_rect, row_r, fill);
-            fill_rounded(ui, bg_rect, row_r, theme::with_alpha(Color32::WHITE, 0.07 + 0.03 * h));
-            ui.painter().rect_stroke(
-                bg_rect,
-                row_r,
-                egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, super::glass::coal::HAIRLINE_ALPHA)),
-                egui::StrokeKind::Inside,
-            );
+            row_bg = super::glass::coal::BASE;
+            super::glass::paint_coal_capsule(ui.painter(), bg_rect, row_r, h, true, true, 1.0, None);
         } else if h > 0.005 {
-            let fill = theme::with_alpha(super::glass::coal::BASE, 0.50 * h);
-            row_bg = theme::over(fill, row_bg);
-            fill_rounded(ui, bg_rect, row_r, fill);
-            fill_rounded(ui, bg_rect, row_r, theme::with_alpha(Color32::WHITE, 0.05 * h));
+            row_bg = theme::over(theme::with_alpha(super::glass::coal::BASE, h), row_bg);
+            super::glass::paint_coal_capsule(ui.painter(), bg_rect, row_r, h, false, true, h, None);
         }
     } else {
         let rest_fill = if !theme::light() && rl.radius >= 14.0 { 0.036 } else { 0.0 };
@@ -2948,7 +2938,7 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
                                     } else {
                                         0.0
                                     };
-                                    super::glass::paint_coal_pill(ui.painter(), r, d * 0.5, h, false, true);
+                                    super::glass::paint_coal_pill(ui.painter(), r, d * 0.5, h, false, true, 1.0);
                                 }
                                 icon_button_turning(ui, glyph, 18.0, name, false, turn)
                             })

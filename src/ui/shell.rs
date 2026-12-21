@@ -1402,8 +1402,8 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
     let content_inset = studio_content_inset(bar_rect.width());
     let left_gap = super::titlebar::left_gap(ui.ctx(), bar_rect, 0.0);
     let right_gap = super::titlebar::right_gap(ui.ctx(), bar_rect, content_inset.min(48.0));
-    let has_history = !app.back.is_empty() || !app.forward.is_empty();
-    let lay = top_bar_layout(bar_rect, left_gap, right_gap, has_history, false);
+    let show_history = true;
+    let lay = top_bar_layout(bar_rect, left_gap, right_gap, show_history, false);
     let (compact_right, compact_tabs, tab_w, nav_rect) = (lay.compact_right, lay.compact_tabs, lay.tab_w, lay.nav_rect);
     let pad = 4.0;
     let primary_fg = if theme::light() { theme::text() } else { super::glass::coal::TEXT_PRIMARY };
@@ -1412,7 +1412,7 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
     // ---- LEFT: Matching full-pill matte coal capsule for back/forward history ----
     if let (Some(history_rect), Some(back_r), Some(fwd_r)) = (lay.history_rect, lay.back_r, lay.fwd_r) {
         let cap_h = theme::anim_bool(ui.ctx(), ui.scope_id().with("v2-history-h"), ui.rect_contains_pointer(history_rect), 0.12);
-        super::glass::paint_coal_pill(ui.painter(), history_rect, history_rect.height() * 0.5, cap_h, false, true);
+        super::glass::paint_coal_pill(ui.painter(), history_rect, history_rect.height() * 0.5, cap_h, false, true, 1.0);
         let div_x = history_rect.center().x;
         ui.painter().vline(
             div_x,
@@ -1438,11 +1438,15 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         (icon::SEARCH, crate::tr!("nav-search"), Page::Search(app.search_text.clone()), matches!(app.page, Page::Search(_))),
         (icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(app.page, Page::Library(_))),
     ];
-    super::glass::paint_surface(
+    super::glass::paint_coal_capsule(
         ui.painter(),
-        ui.ctx(),
         nav_rect,
-        super::glass::GlassSpec::nav_pill(21.0),
+        21.0,
+        0.0,
+        false,
+        true,
+        1.0,
+        Some((8.0, 26.0, 0.42)),
     );
 
     let active_idx = tabs.iter().position(|(_, _, _, sel)| *sel);
@@ -1468,12 +1472,11 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             let pill_r = raw_pill.intersect(inner_bounds);
             if pill_r.width() > 6.0 {
                 let r_corner = (pill_r.height() * 0.5).min(pill_r.width() * 0.5);
-                let active_fill = if theme::light() {
-                    theme::glass(0.14 * slider_vis)
+                if theme::light() {
+                    ui.painter().rect_filled(pill_r, r_corner, theme::glass(0.14 * slider_vis));
                 } else {
-                    theme::with_alpha(Color32::WHITE, super::glass::coal::TONAL_ACTIVE * slider_vis)
-                };
-                ui.painter().rect_filled(pill_r, r_corner, active_fill);
+                    super::glass::paint_coal_capsule(ui.painter(), pill_r, r_corner, 0.0, true, true, slider_vis, None);
+                }
             }
         }
     }
@@ -1482,7 +1485,7 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
     if let Some(r) = lay.account_rect {
         let resp = ui.interact(r, ui.scope_id().with("v2-account"), Sense::click());
         let ah = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY).clamp(0.0, 1.0);
-        super::glass::paint_coal_pill(ui.painter(), r, r.height() * 0.5, ah, false, true);
+        super::glass::paint_coal_pill(ui.painter(), r, r.height() * 0.5, ah, false, true, 1.0);
         account_button(app, ui, r.shrink(2.0), resp, 17.0);
     }
     for (i, (glyph, label, page, selected)) in tabs.into_iter().enumerate() {
@@ -1524,12 +1527,6 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
     }
 
-    // ---- RIGHT: Matching Borderless Coal Glass Action Pills (EQ, Mini, Settings, Account) ----
-    if let Some(r) = lay.account_rect {
-        let resp = ui.interact(r, ui.scope_id().with("v2-account"), Sense::click());
-        account_button(app, ui, r, resp, 18.0);
-    }
-
     let action_pill = |ui: &mut Ui, rect: Rect, glyph: Option<char>, label: Option<&str>, tip: &str, active: bool, id_salt: &str| -> bool {
         let resp = named(ui.interact(rect, ui.scope_id().with(id_salt), Sense::click()), tip)
             .on_hover_text(tip)
@@ -1542,7 +1539,7 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             rect.center() - vec2(0.0, 1.2 * h_s),
             rect.size() * (1.0 + 0.025 * h_s).max(0.95) * press,
         );
-        super::glass::paint_coal_pill(ui.painter(), drawn, 19.0, h, active, true);
+        super::glass::paint_coal_pill(ui.painter(), drawn, 19.0, h, active, true, 1.0);
         let fg = if active { primary_fg } else { theme::lerp_color(secondary_fg, primary_fg, h) };
         let paint_icon = |ui: &Ui, center: Pos2, px: f32| match glyph {
             Some(ch) => icon_at(ui, center, ch, px, fg),
@@ -2410,13 +2407,21 @@ pub(super) fn force_bar_idle_for_shot(ctx: &egui::Context, now: f64, opacity: Op
 /// Where the floating bar is in its panel, `slot`: narrower than it in some themes.
 pub fn floating_rect_for(studio_ui: bool, look: &crate::preset::Preset, slot: Rect) -> Rect {
     if studio_ui {
-        let target_w = (slot.width() * 0.62).clamp(840.0, 1220.0).min(slot.width());
+        let max_w = (slot.width() - 32.0).max(0.0);
+        let target_w = (slot.width() * 0.62).clamp(840.0, 1220.0).min(max_w);
         return Rect::from_center_size(slot.center(), vec2(target_w, slot.height()));
     }
     match look.chrome.bar_max_px {
         Some(w) if slot.width() > w => Rect::from_center_size(slot.center(), vec2(w, slot.height())),
         _ => slot,
     }
+}
+
+/// Returns `(backing_opacity, foreground_opacity)` for the Studio floating player bar so both
+/// the matte black coal capsule and all inner controls fade together down to near-transparent.
+fn studio_bar_layer_opacities(bar_opacity: f32) -> (f32, f32) {
+    let op = bar_opacity.clamp(0.0, 1.0);
+    (op, op)
 }
 
 /// The floating bar, over the page. `slot`: its panel.
@@ -2465,14 +2470,17 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let bar_alpha = look.app.bar_alpha.clamp(0.0, 1.0);
     let flat = flat_bar_color(app);
     let glass = look.app.glass.bar.filter(|_| crate::shader::glass_ready() && !theme::light() && flat.is_none());
+    let (studio_bg_op, studio_fg_op) = studio_bar_layer_opacities(bar_opacity);
     if app.studio_ui {
-        let accent = smooth_accent(ui.ctx(), app.accent_color());
-        // Keep matte coal glass backing solid during idle-dim so bright artwork never ghosts through.
-        super::glass::paint_surface(
+        super::glass::paint_coal_capsule(
             ui.painter(),
-            ui.ctx(),
             r,
-            super::glass::GlassSpec::player_bar(radius, 1.0, accent),
+            radius,
+            0.0,
+            false,
+            true,
+            studio_bg_op,
+            Some((10.0, 32.0, 0.48)),
         );
     } else {
         let [sy, sb, sa] = look.chrome.bar_shadow.unwrap_or([14.0, 40.0, 0.52]);
@@ -2496,8 +2504,7 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
     bar.set_clip_rect(r);
     if app.studio_ui {
-        let fg_opacity = egui::lerp(0.50..=1.0, bar_opacity);
-        bar.multiply_opacity(fg_opacity);
+        bar.multiply_opacity(studio_fg_op);
         bar.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("bar-fade-opacity"), bar_opacity));
     }
     player_bar(app, &mut bar, now);
@@ -2927,28 +2934,30 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             // A knob colour of the theme's own is for a dark bar: on a light one the knob is
             // white with a hairline round it, as Windows' light sliders.
             let edge = (theme::light() && crate::preset::colour(&chrome.progress_thumb_color).is_some()).then(|| egui::Stroke::new(1.0, theme::shade(0.15)));
+            let bar_op = ui.opacity();
             let knob_c = match edge {
                 Some(_) => Color32::WHITE,
                 None if chrome.progress_thumb_color.is_empty() => progress_color,
                 None => crate::preset::paint(&chrome.progress_thumb_color, app.accent_color()),
-            };
+            }
+            .gamma_multiply(bar_op);
             match chrome.progress_thumb_pill {
                 Some([kw, kh]) => {
                     let r = Rect::from_center_size(knob, vec2(kw, kh) * k);
                     over.rect_filled(r, kw.min(kh) / 2.0, knob_c);
                     if let Some(s) = edge {
-                        over.rect_stroke(r, kw.min(kh) / 2.0, s, egui::StrokeKind::Outside);
+                        over.rect_stroke(r, kw.min(kh) / 2.0, egui::Stroke::new(s.width, s.color.gamma_multiply(bar_op)), egui::StrokeKind::Outside);
                     }
                 }
                 None => {
                     over.circle_filled(knob, chrome.progress_thumb_px * k, knob_c);
                     if let Some(s) = edge {
-                        over.circle_stroke(knob, chrome.progress_thumb_px * k + 0.5, s);
+                        over.circle_stroke(knob, chrome.progress_thumb_px * k + 0.5, egui::Stroke::new(s.width, s.color.gamma_multiply(bar_op)));
                     }
                 }
             }
             if chrome.progress_thumb_dot {
-                let dot_c = if chrome.progress_thumb_dot_color.is_empty() { theme::on_text() } else { crate::preset::paint(&chrome.progress_thumb_dot_color, app.accent_color()) };
+                let dot_c = if chrome.progress_thumb_dot_color.is_empty() { theme::on_text() } else { crate::preset::paint(&chrome.progress_thumb_dot_color, app.accent_color()) }.gamma_multiply(bar_op);
                 over.circle_filled(knob, chrome.progress_thumb_px * chrome.progress_thumb_dot_frac * k, dot_c);
             }
         }
@@ -4772,11 +4781,21 @@ mod tests {
     #[test]
     fn studio_floating_bar_scales_responsively() {
         let look = crate::preset::active();
-        for (slot_w, expected) in [(2560.0_f32, 1220.0_f32), (1920.0, 1190.4), (1024.0, 840.0), (700.0, 700.0)] {
+        for (slot_w, expected) in [(2560.0_f32, 1220.0_f32), (1920.0, 1190.4), (1024.0, 840.0), (700.0, 668.0)] {
             let slot = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(slot_w, 74.0));
             let r = super::floating_rect_for(true, look, slot);
             assert!((r.width() - expected).abs() < 0.5, "slot_w={slot_w}: got {}, expected {expected}", r.width());
             assert!((r.center().x - slot.center().x).abs() < 0.5);
         }
+    }
+
+    #[test]
+    fn studio_bar_idle_dim_fades_backing_and_foreground_together() {
+        let (bg, fg) = super::studio_bar_layer_opacities(0.12);
+        assert!((bg - 0.12).abs() < 0.001, "backing opacity should fade to 0.12, got {bg}");
+        assert!((fg - 0.12).abs() < 0.001, "foreground opacity should fade to 0.12, got {fg}");
+
+        let (bg_full, fg_full) = super::studio_bar_layer_opacities(1.0);
+        assert_eq!((bg_full, fg_full), (1.0, 1.0));
     }
 }

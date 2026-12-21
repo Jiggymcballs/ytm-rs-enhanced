@@ -269,7 +269,7 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
     }
 
     app.stage_lyric_view.reset();
-    app.bar_idle_opacity = 30;
+    app.bar_idle_opacity = 12;
     match scene {
         "stage_default" => {
             super::shell::force_bar_idle_for_shot(ctx, now, None);
@@ -403,12 +403,12 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
                     c.selected = false;
                 }
             }
-            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
+            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.12));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
         }
         "bar_idle_dim" => {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
-            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
+            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.12));
             app.lyric_fx_preview.set_scene(Some("time"), now, 1.4, true);
         }
         "stage_slot2_heart" => {
@@ -465,7 +465,7 @@ pub(super) fn before_frame(app: &mut App, ctx: &Context, now: f64) {
     } else {
         app.lyric_fx_preview.step_frame();
         if matches!(scene.as_str(), "bar_idle_dim" | "bar_idle_dim_over_art") {
-            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
+            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.12));
         }
     }
 }

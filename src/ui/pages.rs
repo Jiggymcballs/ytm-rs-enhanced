@@ -859,7 +859,7 @@ fn home_quick_strip(app: &mut App, ui: &mut Ui) {
             let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with(("qt-h", idx)), resp.hovered(), super::spring::SpringConfig::BOUNCY);
             let h = h_s.clamp(0.0, 1.0);
             let rect = base_rect.translate(vec2(0.0, -1.4 * h_s));
-            super::glass::paint_coal_pill(ui.painter(), rect, rect.height() * 0.5, h, false, true);
+            super::glass::paint_coal_pill(ui.painter(), rect, rect.height() * 0.5, h, false, true, 1.0);
             widgets::icon_at(ui, pos2(rect.left() + 23.5, rect.center().y), glyph, 15.0, primary_fg);
             ui.painter().galley(pos2(rect.left() + 39.0, rect.center().y - galley.size().y * 0.5), galley, primary_fg);
             if resp.clicked() {
@@ -1117,7 +1117,7 @@ fn coal_mood_chip(ui: &mut Ui, label: &str, selected: bool, accent: Color32) -> 
         base_rect.center() - vec2(0.0, 1.2 * h_s),
         base_rect.size() * (1.0 + 0.025 * h_s).max(0.95) * press,
     );
-    super::glass::paint_coal_pill(ui.painter(), rect, rect.height() * 0.5, h, selected, true);
+    super::glass::paint_coal_pill(ui.painter(), rect, rect.height() * 0.5, h, selected, true, 1.0);
     let primary_fg = if theme::light() { theme::text() } else { super::glass::coal::TEXT_PRIMARY };
     let secondary_fg = if theme::light() { theme::text_dim() } else { super::glass::coal::TEXT_SECONDARY };
     let fg = if selected { primary_fg } else { theme::lerp_color(secondary_fg, primary_fg, h) };
@@ -1319,7 +1319,7 @@ fn mood_button(ui: &mut Ui, m: &crate::ytm::Mood, w: f32, studio_ui: bool) -> eg
     let font = theme::semibold(14.0);
     let y = rect.center().y - ui.fonts_mut(|f| f.row_height(&font)) / 2.0;
     if studio_ui {
-        super::glass::paint_coal_pill(ui.painter(), rect, 14.0, h, false, true);
+        super::glass::paint_coal_pill(ui.painter(), rect, 14.0, h, false, true, 1.0);
         ui.painter().circle_filled(pos2(rect.left() + 18.0, rect.center().y), 4.0, Color32::from_rgb(r, g, b));
         let fg = if theme::light() { theme::text() } else { super::glass::coal::TEXT_PRIMARY };
         widgets::text_at(ui, pos2(rect.left() + 32.0, y), title, font, fg, w - 42.0);

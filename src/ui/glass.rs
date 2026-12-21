@@ -16,18 +16,29 @@ use crate::theme;
 
 /// Neutral charcoal tint used on dark glass surfaces so blurred video never picks up a blue cast.
 const NEUTRAL_DARK_TINT: Color32 = Color32::from_rgb(14, 15, 17);
-/// Tile size for the cached monochrome noise texture.
+/// Tile size for the cached monochrome noise texture used by `paint_surface`.
 const GRAIN_SIZE: usize = 64;
-/// Number of tessellation steps per rounded corner.
+/// Tile size for the seamless procedural bead-blasted matte black coal texture.
+const COAL_GRAIN_SIZE: usize = 128;
+/// Number of tessellation steps per rounded corner for whisper glass meshes.
 const CORNER_STEPS: usize = 6;
+/// Higher tessellation steps per rounded corner for crisp matte black coal capsules.
+const COAL_CORNER_STEPS: usize = 12;
 
-/// Centralized matte coal frosted glass design tokens shared by the shell, Home, Explore,
+/// Centralized matte black coal design tokens shared by the shell, Home, Explore,
 /// and floating bottom player bar.
 pub(super) mod coal {
     use egui::Color32;
 
-    /// Deep cool matte charcoal base (`#101014`, slight slate/graphite bias, never muddy).
-    pub(in crate::ui) const BASE: Color32 = Color32::from_rgb(16, 16, 20);
+    /// Deep matte black coal base (`#0C0C0F`, holds neutral black over any album cover).
+    pub(in crate::ui) const BASE: Color32 = Color32::from_rgb(12, 12, 15);
+    /// Subtle dry vertical matte gradient stops (top -> bottom) for rest, hover, and active.
+    pub(in crate::ui) const GRAD_TOP_REST: Color32 = Color32::from_rgb(21, 21, 25);
+    pub(in crate::ui) const GRAD_BOT_REST: Color32 = Color32::from_rgb(11, 11, 14);
+    pub(in crate::ui) const GRAD_TOP_HOVER: Color32 = Color32::from_rgb(28, 28, 33);
+    pub(in crate::ui) const GRAD_BOT_HOVER: Color32 = Color32::from_rgb(19, 19, 23);
+    pub(in crate::ui) const GRAD_TOP_ACTIVE: Color32 = Color32::from_rgb(36, 36, 42);
+    pub(in crate::ui) const GRAD_BOT_ACTIVE: Color32 = Color32::from_rgb(26, 26, 31);
     /// Crisp off-white primary text (`#F2F2F5`).
     pub(in crate::ui) const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 242, 245);
     /// Neutral muted secondary / metadata text (`0.56` alpha, premultiplied).
@@ -35,18 +46,30 @@ pub(super) mod coal {
     /// Subtle tertiary labels (`0.40` alpha, premultiplied).
     #[allow(dead_code)]
     pub(in crate::ui) const TEXT_TERTIARY: Color32 = Color32::from_rgba_premultiplied(97, 97, 98, 102);
-    /// Restrained outer hairline stroke alpha (`0.06–0.08`).
-    pub(in crate::ui) const HAIRLINE_ALPHA: f32 = 0.07;
-    /// Crisp 1 px top inner specular sheen alpha (`0.09–0.11`).
-    pub(in crate::ui) const TOP_SHEEN_ALPHA: f32 = 0.10;
-    /// Subtle tonal lift alphas for resting, hover, and active controls.
+    /// Chalky dry outer hairline stroke alphas.
+    pub(in crate::ui) const HAIRLINE_ALPHA: f32 = 0.075;
+    pub(in crate::ui) const HAIRLINE_HOVER: f32 = 0.115;
+    pub(in crate::ui) const HAIRLINE_ACTIVE: f32 = 0.13;
+    /// Dry top inner highlight alphas (matte edge, not glossy plastic).
+    pub(in crate::ui) const TOP_SHEEN_ALPHA: f32 = 0.09;
+    pub(in crate::ui) const TOP_SHEEN_HOVER: f32 = 0.11;
+    pub(in crate::ui) const TOP_SHEEN_ACTIVE: f32 = 0.12;
+    /// Subtle dark inner bottom recess alpha for tactile depth.
+    pub(in crate::ui) const BOTTOM_RECESS_ALPHA: f32 = 0.30;
+    /// Bead-blasted grain overlay alphas for rest, hover, and active states.
+    pub(in crate::ui) const GRAIN_REST: f32 = 0.048;
+    pub(in crate::ui) const GRAIN_HOVER: f32 = 0.054;
+    pub(in crate::ui) const GRAIN_ACTIVE: f32 = 0.058;
+    /// Subtle tonal lift alphas kept for compatibility with non-coal helpers.
+    #[allow(dead_code)]
     pub(in crate::ui) const TONAL_REST: f32 = 0.03;
     pub(in crate::ui) const TONAL_HOVER: f32 = 0.07;
+    #[allow(dead_code)]
     pub(in crate::ui) const TONAL_ACTIVE: f32 = 0.12;
-    /// Opaque-ish matte charcoal opacity behind pills to block colored backdrop bleed.
-    pub(in crate::ui) const PILL_COAL_REST_ALPHA: f32 = 0.84;
-    pub(in crate::ui) const PILL_COAL_HOVER_ALPHA: f32 = 0.88;
-    pub(in crate::ui) const PILL_COAL_ACTIVE_ALPHA: f32 = 0.92;
+    /// High base matte black opacity behind pills to block colored backdrop bleed.
+    pub(in crate::ui) const PILL_COAL_REST_ALPHA: f32 = 0.94;
+    pub(in crate::ui) const PILL_COAL_HOVER_ALPHA: f32 = 0.96;
+    pub(in crate::ui) const PILL_COAL_ACTIVE_ALPHA: f32 = 0.97;
 }
 
 /// Visual recipe for a frosted-glass surface.
@@ -92,6 +115,7 @@ pub(super) fn backdrop_tint(accent: Color32) -> Color32 {
 
 impl GlassSpec {
     /// Material preset for the centered top navigation pill capsule.
+    #[allow(dead_code)]
     pub(super) fn nav_pill(radius: f32) -> Self {
         Self {
             radius,
@@ -112,6 +136,7 @@ impl GlassSpec {
     }
 
     /// Material preset for the floating bottom player capsule.
+    #[allow(dead_code)]
     pub(super) fn player_bar(radius: f32, opacity: f32, _accent: Color32) -> Self {
         Self {
             radius,
@@ -153,7 +178,109 @@ impl GlassSpec {
     }
 }
 
-/// Paints a borderless matte coal glass pill with optional subtle 1 px top inner sheen.
+/// Paints a procedural bead-blasted matte black coal capsule with optional drop shadow,
+/// dry vertical matte gradient, consistent physical-pixel grain, dark bottom recess,
+/// chalky outer hairline, and subtle dry top highlight. All layers scale smoothly by `opacity`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_coal_capsule(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    hover: f32,
+    active: bool,
+    with_sheen: bool,
+    opacity: f32,
+    shadow: Option<(f32, f32, f32)>,
+) {
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.004 || !rect.is_positive() {
+        return;
+    }
+    let h = hover.clamp(0.0, 1.0);
+    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if theme::light() {
+        let a = (if active { 0.94 } else { 0.82 + 0.08 * h }) * op;
+        painter.rect_filled(rect, r, theme::panel(a));
+        return;
+    }
+
+    // 1. Optional soft drop shadow (quadratic fade so idle-dim leaves zero shadow smudge).
+    if let Some((oy, blur, alpha)) = shadow {
+        let sa = alpha * op * op;
+        if sa > 0.003 {
+            let s = egui::epaint::Shadow {
+                offset: [0, oy.round() as i8],
+                blur: blur.clamp(0.0, 255.0) as u8,
+                spread: 0,
+                color: theme::shade(sa),
+            };
+            painter.add(s.as_shape(rect, egui::CornerRadius::same(r.round() as u8)));
+        }
+    }
+
+    // 2. Dry vertical matte gradient fill with 0.5 px AA fringe.
+    let (top_c, bot_c, base_a, grain_a, hairline_a, top_a) = if active {
+        (
+            coal::GRAD_TOP_ACTIVE,
+            coal::GRAD_BOT_ACTIVE,
+            coal::PILL_COAL_ACTIVE_ALPHA,
+            coal::GRAIN_ACTIVE,
+            coal::HAIRLINE_ACTIVE,
+            coal::TOP_SHEEN_ACTIVE,
+        )
+    } else {
+        (
+            theme::lerp_color(coal::GRAD_TOP_REST, coal::GRAD_TOP_HOVER, h),
+            theme::lerp_color(coal::GRAD_BOT_REST, coal::GRAD_BOT_HOVER, h),
+            egui::lerp(coal::PILL_COAL_REST_ALPHA..=coal::PILL_COAL_HOVER_ALPHA, h),
+            egui::lerp(coal::GRAIN_REST..=coal::GRAIN_HOVER, h),
+            egui::lerp(coal::HAIRLINE_ALPHA..=coal::HAIRLINE_HOVER, h),
+            egui::lerp(coal::TOP_SHEEN_ALPHA..=coal::TOP_SHEEN_HOVER, h),
+        )
+    };
+    let fill_mesh = rounded_coal_gradient_mesh(rect, r, top_c, bot_c, base_a * op);
+    painter.add(Shape::mesh(fill_mesh));
+
+    // 3. Seamless procedural bead-blasted grain in consistent physical-pixel space.
+    let ga = grain_a * op;
+    if ga > 0.001 {
+        let ctx = painter.ctx();
+        let grain = coal_grain_texture(ctx);
+        let grain_mesh = rounded_coal_grain_mesh(rect, r, ga, ctx.pixels_per_point(), grain.id());
+        painter.add(Shape::mesh(grain_mesh));
+    }
+
+    // 4. Subtle dark inner bottom recess for tactile dry depth.
+    if rect.width() >= 4.0 && rect.height() >= 4.0 {
+        let recess_a = coal::BOTTOM_RECESS_ALPHA * op;
+        if recess_a > 0.003 {
+            let recess = bottom_recess_mesh(rect, r, 1.0, recess_a);
+            painter.add(Shape::mesh(recess));
+        }
+    }
+
+    // 5. Chalky dry outer hairline stroke.
+    let ha = hairline_a * op;
+    if ha > 0.002 {
+        painter.rect_stroke(
+            rect,
+            r,
+            egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, ha)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    // 6. Subtle dry top inner highlight.
+    if with_sheen && rect.width() >= 4.0 && rect.height() >= 4.0 {
+        let ta = top_a * op;
+        if ta > 0.002 {
+            let rim = directional_rim_mesh(rect, r, 1.0, ta, 0.0, 0.0, false);
+            painter.add(Shape::mesh(rim));
+        }
+    }
+}
+
+/// Paints a borderless matte black coal pill with optional subtle dry top inner highlight.
 pub(super) fn paint_coal_pill(
     painter: &egui::Painter,
     rect: Rect,
@@ -161,44 +288,18 @@ pub(super) fn paint_coal_pill(
     hover: f32,
     active: bool,
     with_sheen: bool,
+    opacity: f32,
 ) {
-    let h = hover.clamp(0.0, 1.0);
-    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
-    if theme::light() {
-        let a = if active { 0.94 } else { 0.82 + 0.08 * h };
-        painter.rect_filled(rect, r, theme::panel(a));
-        return;
-    }
-    let shadow = egui::epaint::Shadow {
-        offset: [0, 4],
-        blur: 14,
-        spread: 0,
-        color: theme::shade(0.28),
-    };
-    painter.add(shadow.as_shape(rect, egui::CornerRadius::same(r.round() as u8)));
-    let coal_a = if active {
-        coal::PILL_COAL_ACTIVE_ALPHA
-    } else {
-        egui::lerp(coal::PILL_COAL_REST_ALPHA..=coal::PILL_COAL_HOVER_ALPHA, h)
-    };
-    painter.rect_filled(rect, r, theme::with_alpha(coal::BASE, coal_a));
-    let lift_a = if active {
-        coal::TONAL_ACTIVE
-    } else {
-        egui::lerp(coal::TONAL_REST..=coal::TONAL_HOVER, h)
-    };
-    painter.rect_filled(rect, r, theme::with_alpha(Color32::WHITE, lift_a));
-    painter.rect_stroke(
+    paint_coal_capsule(
+        painter,
         rect,
-        r,
-        egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, coal::HAIRLINE_ALPHA)),
-        egui::StrokeKind::Inside,
+        radius,
+        hover,
+        active,
+        with_sheen,
+        opacity,
+        Some((4.0, 14.0, 0.34)),
     );
-    if with_sheen && rect.width() >= 4.0 && rect.height() >= 4.0 {
-        let top_a = if active { 0.11 } else { 0.09 + 0.02 * h };
-        let rim = directional_rim_mesh(rect, r, 1.0, top_a, 0.0, 0.0, false);
-        painter.add(Shape::mesh(rim));
-    }
 }
 
 /// Paints a frosted-glass surface over `rect` using `spec`.
@@ -378,7 +479,81 @@ fn grain_texture(ctx: &Context) -> TextureHandle {
     tex
 }
 
+/// Deterministic 2D hash returning a float in `[0.0, 1.0)` with zero external dependencies.
+fn splitmix_hash(x: u32, y: u32, seed: u32) -> f32 {
+    let mut z = (x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B) ^ seed).wrapping_add(0xC2B2_AE35);
+    z = (z ^ (z >> 16)).wrapping_mul(0x7FEB_352D);
+    z = (z ^ (z >> 15)).wrapping_mul(0x846C_A68B);
+    z = z ^ (z >> 16);
+    (z as f32) / (u32::MAX as f32 + 1.0)
+}
+
+/// Generates a seamless, tileable monochrome bead-blasted matte texture (`size × size`).
+/// Blends tight triangular per-pixel micro-grit (0.78) with a toroidally wrapped 2 px coarse
+/// speckle field (0.22) so seams are invisible and the grain reads dry and tactile.
+fn build_bead_blasted_tile(size: usize) -> Vec<Color32> {
+    let coarse_n = (size / 2).max(1) as u32;
+    let coarse_val = |cx: u32, cy: u32| -> f32 {
+        let wx = cx % coarse_n;
+        let wy = cy % coarse_n;
+        splitmix_hash(wx, wy, 0x517C_C1B7) * 2.0 - 1.0
+    };
+    let mut pixels = Vec::with_capacity(size * size);
+    for y in 0..size {
+        let fy = (y as f32) * 0.5;
+        let y0 = fy.floor() as u32;
+        let ty = fy - y0 as f32;
+        let y1 = y0 + 1;
+        for x in 0..size {
+            let fx = (x as f32) * 0.5;
+            let x0 = fx.floor() as u32;
+            let tx = fx - x0 as f32;
+            let x1 = x0 + 1;
+
+            let u1 = splitmix_hash(x as u32, y as u32, 0x9E37_79B9);
+            let u2 = splitmix_hash(x as u32, y as u32, 0x243F_6A88);
+            let micro = u1 + u2 - 1.0;
+
+            let c00 = coarse_val(x0, y0);
+            let c10 = coarse_val(x1, y0);
+            let c01 = coarse_val(x0, y1);
+            let c11 = coarse_val(x1, y1);
+            let top = c00 + (c10 - c00) * tx;
+            let bot = c01 + (c11 - c01) * tx;
+            let speckle = top + (bot - top) * ty;
+
+            let v = (micro * 0.78 + speckle * 0.22).clamp(-1.0, 1.0);
+            let lum = (118.0 + v * 114.0).round().clamp(8.0, 242.0) as u8;
+            pixels.push(Color32::from_rgba_unmultiplied(lum, lum, lum, 255));
+        }
+    }
+    pixels
+}
+
+/// Returns a deterministic 128×128 seamless bead-blasted matte grain texture cached per context.
+fn coal_grain_texture(ctx: &Context) -> TextureHandle {
+    let id = egui::Id::unique("coal-bead-grain-tex");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return tex;
+    }
+    let pixels = build_bead_blasted_tile(COAL_GRAIN_SIZE);
+    let img = egui::ColorImage::new([COAL_GRAIN_SIZE, COAL_GRAIN_SIZE], pixels);
+    let opts = TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::Repeat,
+        mipmap_mode: None,
+    };
+    let tex = ctx.load_texture("coal-bead-grain", img, opts);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
 fn rounded_perimeter(rect: Rect, radius: f32) -> Vec<Pos2> {
+    rounded_perimeter_steps(rect, radius, CORNER_STEPS)
+}
+
+fn rounded_perimeter_steps(rect: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
     let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
     if r <= 0.5 {
         return vec![
@@ -388,7 +563,7 @@ fn rounded_perimeter(rect: Rect, radius: f32) -> Vec<Pos2> {
             rect.left_bottom(),
         ];
     }
-    let mut pts = Vec::with_capacity((CORNER_STEPS + 1) * 4);
+    let mut pts = Vec::with_capacity((steps + 1) * 4);
     let corners = [
         (pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2, 0.0),
         (pos2(rect.right() - r, rect.bottom() - r), 0.0, std::f32::consts::FRAC_PI_2),
@@ -396,12 +571,114 @@ fn rounded_perimeter(rect: Rect, radius: f32) -> Vec<Pos2> {
         (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, std::f32::consts::PI * 1.5),
     ];
     for (center, a0, a1) in corners {
-        for i in 0..=CORNER_STEPS {
-            let a = a0 + (a1 - a0) * (i as f32 / CORNER_STEPS as f32);
+        for i in 0..=steps {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
             pts.push(center + vec2(a.cos(), a.sin()) * r);
         }
     }
     pts
+}
+
+fn rounded_coal_gradient_mesh(rect: Rect, radius: f32, top: Color32, bottom: Color32, alpha: f32) -> Mesh {
+    let inner_rect = rect.shrink(0.5);
+    let r_in = (radius - 0.5).max(0.0);
+    let inner = rounded_perimeter_steps(inner_rect, r_in, COAL_CORNER_STEPS);
+    let outer = rounded_perimeter_steps(rect, radius, COAL_CORNER_STEPS);
+    let n = inner.len().min(outer.len());
+    let h = rect.height().max(1.0);
+    let color_at = |y: f32, a: f32| {
+        let t = ((y - rect.top()) / h).clamp(0.0, 1.0);
+        theme::with_alpha(theme::lerp_color(top, bottom, t), a)
+    };
+    let mut mesh = Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, color_at(center.y, alpha));
+    for i in 0..n {
+        mesh.colored_vertex(inner[i], color_at(inner[i].y, alpha));
+        mesh.colored_vertex(outer[i], color_at(outer[i].y, 0.0));
+    }
+    let nu = n as u32;
+    for i in 0..nu {
+        let j = (i + 1) % nu;
+        let in0 = 1 + i * 2;
+        let out0 = in0 + 1;
+        let in1 = 1 + j * 2;
+        let out1 = in1 + 1;
+        mesh.add_triangle(0, in0, in1);
+        mesh.add_triangle(in0, out0, out1);
+        mesh.add_triangle(in0, out1, in1);
+    }
+    mesh
+}
+
+fn rounded_coal_grain_mesh(rect: Rect, radius: f32, alpha: f32, ppp: f32, tex_id: egui::TextureId) -> Mesh {
+    let inner_rect = rect.shrink(0.5);
+    let r_in = (radius - 0.5).max(0.0);
+    let inner = rounded_perimeter_steps(inner_rect, r_in, COAL_CORNER_STEPS);
+    let outer = rounded_perimeter_steps(rect, radius, COAL_CORNER_STEPS);
+    let n = inner.len().min(outer.len());
+    let inv_tile = ppp.max(1.0) / COAL_GRAIN_SIZE as f32;
+    let uv_at = |p: Pos2| pos2((p.x - rect.left()) * inv_tile, (p.y - rect.top()) * inv_tile);
+    let mut mesh = Mesh::with_texture(tex_id);
+    let center = rect.center();
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: uv_at(center),
+        color: theme::with_alpha(Color32::WHITE, alpha),
+    });
+    for i in 0..n {
+        mesh.vertices.push(Vertex {
+            pos: inner[i],
+            uv: uv_at(inner[i]),
+            color: theme::with_alpha(Color32::WHITE, alpha),
+        });
+        mesh.vertices.push(Vertex {
+            pos: outer[i],
+            uv: uv_at(outer[i]),
+            color: Color32::TRANSPARENT,
+        });
+    }
+    let nu = n as u32;
+    for i in 0..nu {
+        let j = (i + 1) % nu;
+        let in0 = 1 + i * 2;
+        let out0 = in0 + 1;
+        let in1 = 1 + j * 2;
+        let out1 = in1 + 1;
+        mesh.add_triangle(0, in0, in1);
+        mesh.add_triangle(in0, out0, out1);
+        mesh.add_triangle(in0, out1, in1);
+    }
+    mesh
+}
+
+fn bottom_recess_mesh(rect: Rect, radius: f32, opacity: f32, alpha: f32) -> Mesh {
+    let outer = rounded_perimeter_steps(rect, radius, COAL_CORNER_STEPS);
+    let inner = rounded_perimeter_steps(rect.shrink(1.0), (radius - 1.0).max(0.0), COAL_CORNER_STEPS);
+    let n = outer.len().min(inner.len());
+    let h = rect.height().max(1.0);
+    let mut mesh = Mesh::default();
+    for i in 0..n {
+        let po = outer[i];
+        let pi = inner[i];
+        let t = ((po.y - rect.top()) / h).clamp(0.0, 1.0);
+        let grad = t.powf(2.0);
+        let a = (alpha * grad * opacity).clamp(0.0, 1.0);
+        let c = theme::with_alpha(Color32::BLACK, a);
+        mesh.colored_vertex(po, c);
+        mesh.colored_vertex(pi, c);
+    }
+    let nu = n as u32;
+    for i in 0..nu {
+        let j = (i + 1) % nu;
+        let o0 = i * 2;
+        let i0 = o0 + 1;
+        let o1 = j * 2;
+        let i1 = o1 + 1;
+        mesh.add_triangle(o0, o1, i1);
+        mesh.add_triangle(o0, i1, i0);
+    }
+    mesh
 }
 
 fn rounded_grain_mesh(rect: Rect, radius: f32, alpha: f32, feather: f32, tex_id: egui::TextureId) -> Mesh {
@@ -492,5 +769,66 @@ mod tests {
         assert!(gray.g() >= 10 && gray.g() <= 40);
         assert!(gray.b() >= 10 && gray.b() <= 40);
         assert!((gray.r() as i32 - gray.b() as i32).abs() <= 4, "monochrome art should stay near-neutral");
+    }
+
+    #[test]
+    fn bead_blasted_tile_is_deterministic_and_wraps_seamlessly() {
+        let size = COAL_GRAIN_SIZE;
+        let a = build_bead_blasted_tile(size);
+        let b = build_bead_blasted_tile(size);
+        assert_eq!(a.len(), size * size);
+        assert_eq!(a, b, "noise tile must be deterministic across calls");
+
+        let lum = |x: usize, y: usize| a[y * size + x].r() as f64;
+        let mut sum = 0.0;
+        let mut sum_sq = 0.0;
+        for y in 0..size {
+            for x in 0..size {
+                let v = lum(x, y);
+                sum += v;
+                sum_sq += v * v;
+            }
+        }
+        let n = (size * size) as f64;
+        let mean = sum / n;
+        let variance = (sum_sq / n - mean * mean).max(0.0);
+        let stddev = variance.sqrt();
+        assert!((95.0..=145.0).contains(&mean), "mean {mean} should stay near neutral gray");
+        assert!(stddev >= 20.0, "stddev {stddev} too flat for bead-blasted grit");
+
+        let mut interior_diff = 0.0;
+        let mut interior_count = 0.0;
+        for y in 0..size {
+            for x in 0..(size - 1) {
+                interior_diff += (lum(x, y) - lum(x + 1, y)).abs();
+                interior_count += 1.0;
+            }
+        }
+        for y in 0..(size - 1) {
+            for x in 0..size {
+                interior_diff += (lum(x, y) - lum(x, y + 1)).abs();
+                interior_count += 1.0;
+            }
+        }
+        let avg_interior = interior_diff / interior_count;
+
+        let mut seam_x_diff = 0.0;
+        let mut seam_y_diff = 0.0;
+        for y in 0..size {
+            seam_x_diff += (lum(0, y) - lum(size - 1, y)).abs();
+        }
+        for x in 0..size {
+            seam_y_diff += (lum(x, 0) - lum(x, size - 1)).abs();
+        }
+        let avg_seam_x = seam_x_diff / size as f64;
+        let avg_seam_y = seam_y_diff / size as f64;
+        assert!(
+            avg_seam_x <= avg_interior * 1.15,
+            "x wrap seam {avg_seam_x:.2} exceeds interior {avg_interior:.2}"
+        );
+        assert!(
+            avg_seam_y <= avg_interior * 1.15,
+            "y wrap seam {avg_seam_y:.2} exceeds interior {avg_interior:.2}"
+        );
     }
 }

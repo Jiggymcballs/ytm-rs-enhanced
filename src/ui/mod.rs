@@ -4405,7 +4405,7 @@ mod focus_mini_tests {
 /// The player bar's own layer, over now playing, takes the pointer over `rect` from the
 /// sheet under it. A layer that isn't an `Area` needs telling where it is, every frame.
 /// Default idle opacity percentage for the auto-fading bottom player bar.
-pub(super) const DEFAULT_BAR_IDLE_OPACITY: u8 = 30;
+pub(super) const DEFAULT_BAR_IDLE_OPACITY: u8 = 12;
 
 /// Parses a persisted `bar_idle_opacity` string, clamping into `0..=100` and defaulting to `30`.
 pub(super) fn parse_bar_idle_opacity(raw: Option<&str>) -> u8 {

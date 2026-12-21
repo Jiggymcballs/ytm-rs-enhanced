@@ -394,9 +394,9 @@ mod tests {
         let app = include_str!("mod.rs");
         assert!(app.contains("storage.set_string(\"bar_idle_opacity\", self.bar_idle_opacity.to_string())"));
 
-        assert_eq!(super::super::parse_bar_idle_opacity(None), 30);
-        assert_eq!(super::super::parse_bar_idle_opacity(Some("")), 30);
-        assert_eq!(super::super::parse_bar_idle_opacity(Some("invalid")), 30);
+        assert_eq!(super::super::parse_bar_idle_opacity(None), 12);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("")), 12);
+        assert_eq!(super::super::parse_bar_idle_opacity(Some("invalid")), 12);
         assert_eq!(super::super::parse_bar_idle_opacity(Some("0")), 0);
         assert_eq!(super::super::parse_bar_idle_opacity(Some("30")), 30);
         assert_eq!(super::super::parse_bar_idle_opacity(Some("100")), 100);
