@@ -99,9 +99,8 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         };
         if app.studio_ui {
             let full_w = ui.available_width();
-            let side_pad = (full_w * 0.03).clamp(8.0, 48.0);
-            let stage_w = (full_w - side_pad * 2.0).clamp(320.0, 2400.0).min(full_w);
-            let pad_x = ((full_w - stage_w) * 0.5).max(0.0);
+            let pad_x = super::shell::studio_content_inset(full_w);
+            let stage_w = (full_w - pad_x * 2.0).max(0.0);
             ui.horizontal(|ui| {
                 if pad_x > 0.0 {
                     ui.add_space(pad_x);
@@ -160,6 +159,7 @@ pub(super) struct Rows {
     /// Settings › Appearance › Artist column in song lists: on a wide list, the artists in a
     /// column of their own.
     pub(super) artist_column: bool,
+    pub(super) studio_ui: bool,
 }
 
 impl Rows {
@@ -173,6 +173,7 @@ impl Rows {
             replays: app.click_replays(),
             transfer_pick: app.xfer.picking.is_some(),
             artist_column: app.artist_column,
+            studio_ui: app.studio_ui,
         }
     }
 
@@ -379,6 +380,19 @@ fn release_card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &m
     }).1
 }
 
+/// Responsive column count for `Song mixes` to close wide horizontal gaps on 21:9.
+fn song_grid_cols(avail: f32) -> f32 {
+    if avail >= 1850.0 {
+        4.0
+    } else if avail >= 1150.0 {
+        3.0
+    } else if avail >= 700.0 {
+        2.0
+    } else {
+        1.0
+    }
+}
+
 /// Songs laid out in columns of `rows`, scrolling sideways (Quick picks). Clicking a
 /// song starts its radio. Returns whether the arrows reached the end, where there can be
 /// `more` to bring in.
@@ -392,14 +406,16 @@ fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut V
         acts.push(Action::PlayAll(tracks.iter().copied().cloned().collect()));
     }
     let nudge = r as i32 - l as i32;
-    // Responsive 3-column Quick picks grid on wide/ultrawide displays, 2 on desktop, 1 on narrow.
     let avail = ui.available_width();
-    let cols = if avail >= 1220.0 { 3.0 } else if avail >= 760.0 { 2.0 } else { 1.0 };
-    let col_w = ((avail + 16.0) / cols - 16.0).max(1.0);
+    let cols = song_grid_cols(avail);
+    let col_gap = 20.0;
+    let col_w = ((avail + col_gap) / cols - col_gap).max(1.0);
     let mut picked = None;
     let dur_w = widgets::list_dur_w(tracks.iter().copied());
-    let (_, reached_end) = h_scroll(ui, id, nudge, tracks.len().div_ceil(rows.max(1)), col_w, 16.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
+    let prev_boxless = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("song-grid-boxless"))).unwrap_or(false);
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("song-grid-boxless"), rows_ctx.studio_ui));
+    let (_, reached_end) = h_scroll(ui, id, nudge, tracks.len().div_ceil(rows.max(1)), col_w, col_gap, |ui| {
+        ui.spacing_mut().item_spacing.x = col_gap;
         let col_h = rows as f32 * widgets::row_height(ui) + 8.0;
         for (c, col) in tracks.chunks(rows.max(1)).enumerate() {
             ui.allocate_ui(vec2(col_w, col_h), |ui| {
@@ -417,6 +433,7 @@ fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut V
             });
         }
     });
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("song-grid-boxless"), prev_boxless));
     if let Some(i) = picked {
         acts.push(rows_ctx.open_song(Track::clone(tracks[i])));
     }
@@ -823,61 +840,34 @@ fn studio_home(app: &mut App, ui: &mut Ui, now: f64) {
 }
 
 fn home_quick_strip(app: &mut App, ui: &mut Ui) {
-    let liked_n = app.liked.len();
-    let liked_sub = if liked_n > 0 { format!("{liked_n} liked tracks") } else { "Your favourite songs".to_owned() };
-    let dl_n = app.downloads.as_ref().map_or(0, Vec::len);
-    let dl_sub = if dl_n > 0 { format!("{dl_n} tracks ready offline") } else { "Save music for offline".to_owned() };
-    let tiles: [(&str, String, char, Page); 4] = [
-        ("Liked Music", liked_sub, icon::HEART, Page::Library(LibTab::Songs)),
-        ("Your Library", "Playlists, albums & artists".to_owned(), icon::LIBRARY, Page::Library(LibTab::Saved)),
-        ("Offline Downloads", dl_sub, icon::DOWNLOAD, Page::Library(LibTab::Downloads)),
-        ("Explore & Moods", "Charts, genres & new releases".to_owned(), icon::COMPASS, Page::Explore),
+    let tiles: [(&str, char, Page); 4] = [
+        ("Liked Music", icon::HEART, Page::Library(LibTab::Songs)),
+        ("Your Library", icon::LIBRARY, Page::Library(LibTab::Saved)),
+        ("Offline Downloads", icon::DOWNLOAD, Page::Library(LibTab::Downloads)),
+        ("Explore & Moods", icon::COMPASS, Page::Explore),
     ];
 
-    let w = ui.available_width();
-    let gap = 12.0;
-    let cols = if w >= 1060.0 { 4 } else if w >= 460.0 { 2 } else { 1 };
-    let tile_w = ((w - gap * (cols as f32 - 1.0)) / cols as f32).max(160.0);
-    let tile_h = 56.0;
+    let h_capsule = 38.0;
     let primary_fg = if theme::light() { theme::text() } else { super::glass::coal::TEXT_PRIMARY };
-    let secondary_fg = if theme::light() { theme::text_dim() } else { super::glass::coal::TEXT_SECONDARY };
-
-    let mut draw_tile = |ui: &mut Ui, idx: usize, title: &str, sub: &str, glyph: char, page: Page| {
-        let (base_rect, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
-        let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with(("qt-h", idx)), resp.hovered(), super::spring::SpringConfig::BOUNCY);
-        let h = h_s.clamp(0.0, 1.0);
-        let rect = base_rect.translate(vec2(0.0, -1.6 * h_s));
-        super::glass::paint_coal_pill(ui.painter(), rect, 16.0, h, false, true);
-        let med_c = pos2(rect.left() + 28.0, rect.center().y);
-        let icon_bg = if theme::light() {
-            theme::glass(0.08 + 0.04 * h)
-        } else {
-            theme::with_alpha(Color32::WHITE, 0.06 + 0.04 * h)
-        };
-        ui.painter().circle_filled(med_c, 17.0, icon_bg);
-        widgets::icon_at(ui, med_c, glyph, 16.0, primary_fg);
-        let tx = med_c.x + 28.0;
-        let tw = (rect.right() - tx - 14.0).max(50.0);
-        widgets::text_at_elided(ui, pos2(tx, rect.center().y - 16.0), title, theme::semibold(13.5), primary_fg, tw);
-        widgets::text_at_elided(ui, pos2(tx, rect.center().y + 2.0), sub, theme::regular(11.5), secondary_fg, tw);
-        if resp.clicked() {
-            app.actions.push(Action::Go(page));
-        }
-    };
-
-    for (row_i, row) in tiles.chunks(cols).enumerate() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (i, (title, sub, glyph, page)) in row.iter().enumerate() {
-                draw_tile(ui, row_i * cols + i, title, sub, *glyph, page.clone());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+        for (idx, (title, glyph, page)) in tiles.into_iter().enumerate() {
+            let galley = ui.painter().layout_no_wrap(title.to_owned(), theme::semibold(13.5), primary_fg);
+            let pill_w = 16.0 + 15.0 + 8.0 + galley.size().x + 18.0;
+            let (base_rect, resp) = ui.allocate_exact_size(vec2(pill_w, h_capsule), Sense::click());
+            let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with(("qt-h", idx)), resp.hovered(), super::spring::SpringConfig::BOUNCY);
+            let h = h_s.clamp(0.0, 1.0);
+            let rect = base_rect.translate(vec2(0.0, -1.4 * h_s));
+            super::glass::paint_coal_pill(ui.painter(), rect, rect.height() * 0.5, h, false, true);
+            widgets::icon_at(ui, pos2(rect.left() + 23.5, rect.center().y), glyph, 15.0, primary_fg);
+            ui.painter().galley(pos2(rect.left() + 39.0, rect.center().y - galley.size().y * 0.5), galley, primary_fg);
+            if resp.clicked() {
+                app.actions.push(Action::Go(page));
             }
-        });
-        if cols < 4 && row_i == 0 {
-            ui.add_space(gap);
         }
-    }
-    ui.add_space(8.0);
+    });
+    ui.add_space(6.0);
 }
 
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
@@ -7218,7 +7208,7 @@ mod transfer_pick_tests {
     use super::*;
 
     fn rows(transfer_pick: bool) -> Rows {
-        Rows { current: Default::default(), playing: false, accent: Color32::RED, now: 0.0, hide_explicit: false, replays: false, transfer_pick, artist_column: false }
+        Rows { current: Default::default(), playing: false, accent: Color32::RED, now: 0.0, hide_explicit: false, replays: false, transfer_pick, artist_column: false, studio_ui: false }
     }
 
     /// While a transfer match is chosen, a song row picks its song; the header's Play,
@@ -7306,6 +7296,7 @@ mod song_grid_tests {
             replays: false,
             transfer_pick: false,
             artist_column: false,
+            studio_ui: false,
         }
     }
 
@@ -7361,6 +7352,17 @@ mod song_grid_tests {
         // Podcast episode shelves and shelves with every track hidden don't show Play all.
         assert!(play_all_center(&ctx, &rows_ctx, &tracks, false).is_none());
         assert!(play_all_center(&ctx, &rows_ctx, &[track("b", true)], true).is_none());
+    }
+
+    #[test]
+    fn song_grid_column_breakpoints_match_viewports() {
+        assert_eq!(super::song_grid_cols(2400.0), 4.0);
+        assert_eq!(super::song_grid_cols(1850.0), 4.0);
+        assert_eq!(super::song_grid_cols(1849.0), 3.0);
+        assert_eq!(super::song_grid_cols(1150.0), 3.0);
+        assert_eq!(super::song_grid_cols(1149.0), 2.0);
+        assert_eq!(super::song_grid_cols(700.0), 2.0);
+        assert_eq!(super::song_grid_cols(699.0), 1.0);
     }
 }
 

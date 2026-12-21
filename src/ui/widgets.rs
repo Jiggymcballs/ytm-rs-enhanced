@@ -715,25 +715,32 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     let p_spring = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
     let c = &crate::preset::active().app.controls;
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let studio_coal = !primary && !theme::light() && ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("studio-ui"))).unwrap_or(false);
     let (fill, fg) = if primary && c.accent_primary {
         (theme::lerp_color(accent, Color32::WHITE, 0.12 * h), theme::on_fill(accent))
     } else if primary {
         if theme::light() { (theme::lerp_color(theme::text(), Color32::BLACK, h), Color32::WHITE) } else { (theme::lerp_color(Color32::from_gray(240), Color32::WHITE, h), Color32::from_gray(12)) }
+    } else if studio_coal {
+        (Color32::TRANSPARENT, super::glass::coal::TEXT_PRIMARY)
     } else {
         (theme::glass(c.button_fill + c.button_hover * h), theme::text())
     };
     let press = egui::lerp(1.0..=c.press_scale.min(0.95), p_spring).clamp(0.88, 1.05);
     let scale = (1.0 + 0.032 * h_spring).max(0.92) * press;
     let r = Rect::from_center_size(rect.center() - vec2(0.0, 2.0 * h_spring), rect.size() * scale);
-    if let Some([y, blur, a]) = c.shadow {
-        soft_shadow(ui, r.translate(vec2(0.0, y)), 19.0, blur, a);
+    if studio_coal {
+        super::glass::paint_coal_pill(ui.painter(), r, r.height() * 0.5, h, false, true);
+    } else {
+        if let Some([y, blur, a]) = c.shadow {
+            soft_shadow(ui, r.translate(vec2(0.0, y)), 19.0, blur, a);
+        }
+        ui.painter().rect_filled(r, 19.0, fill);
     }
-    ui.painter().rect_filled(r, 19.0, fill);
     if c.press_fill > 0.0 && !primary && resp.is_pointer_button_down_on() {
         ui.painter().rect_filled(r, 19.0, theme::glass(c.press_fill));
     }
     let edge = c.ghost_outline + c.hover_border * h;
-    if edge > 0.0 && !primary {
+    if edge > 0.0 && !primary && !studio_coal {
         ui.painter().rect_stroke(r, 19.0, egui::Stroke::new(1.0, theme::glass(edge)), egui::StrokeKind::Inside);
     }
     focus_ring(ui, &resp, r, 19.0);
@@ -1385,8 +1392,8 @@ pub fn card_sized(ui: &mut Ui, c: &Card, size: Vec2, wide: bool, liked: bool, pi
         download_mark(ui, text_x, sub_y + 8.0, 1.0);
     }
     linked_text(ui, pos2(text_x + mark_w, sub_y), &c.subtitle, &c.links, theme::regular(12.5), theme::with_alpha(theme::text_dim(), cl.subtitle_alpha), (text_w - 30.0 - mark_w).max(20.0), acts);
-    // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
-    let more_cy = (sub_y + 8.0).min(rect.bottom() - 16.0);
+    // Lock `⋮` to a consistent horizontal baseline across mixed 1-line and 2-line titles.
+    let more_cy = rect.bottom() - 16.0;
     let more_rect = Rect::from_center_size(pos2(img.right() - 12.0, more_cy), Vec2::splat(28.0));
     let more = more_button(ui, more_rect, resp.id.with("more"), crate::tr!("ui-options"));
     let behavior = if matches!(c.target, Target::Song(_)) { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
@@ -2441,25 +2448,47 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     let bg_w = ((base_rect.width() - 4.0) + 4.0 * h_spring).max(40.0) * press;
     let bg_h = ((base_rect.height() - 4.0) * (1.0 + 0.016 * h_spring)).max(24.0) * press;
     let bg_rect = Rect::from_center_size(base_rect.center() + vec2(0.0, lift_y), vec2(bg_w, bg_h));
+    let boxless = !theme::light() && ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("song-grid-boxless"))).unwrap_or(false);
     let sum = |c: Color32| c.r() as u16 + c.g() as u16 + c.b() as u16;
     let mut row_bg = [theme::bg(), Color32::from_gray(212)].into_iter().min_by_key(|&c| sum(c)).unwrap_or_default();
-    let rest_fill = if !theme::light() && rl.radius >= 14.0 { 0.036 } else { 0.0 };
-    let fill_a = if o.current { rl.current + 0.05 * h } else { rest_fill + (rl.hover - rest_fill).max(0.04) * h };
-    if fill_a > 0.0 || o.current {
-        if o.current && !theme::light() {
-            ui.painter().rect_filled(bg_rect.expand(1.5), rl.radius + 1.5, theme::with_alpha(o.accent, 0.14));
+    if boxless {
+        let row_r = 11.0;
+        if o.current {
+            let fill = theme::with_alpha(super::glass::coal::BASE, 0.56);
+            row_bg = theme::over(fill, row_bg);
+            fill_rounded(ui, bg_rect, row_r, fill);
+            fill_rounded(ui, bg_rect, row_r, theme::with_alpha(Color32::WHITE, 0.07 + 0.03 * h));
+            ui.painter().rect_stroke(
+                bg_rect,
+                row_r,
+                egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, super::glass::coal::HAIRLINE_ALPHA)),
+                egui::StrokeKind::Inside,
+            );
+        } else if h > 0.005 {
+            let fill = theme::with_alpha(super::glass::coal::BASE, 0.50 * h);
+            row_bg = theme::over(fill, row_bg);
+            fill_rounded(ui, bg_rect, row_r, fill);
+            fill_rounded(ui, bg_rect, row_r, theme::with_alpha(Color32::WHITE, 0.05 * h));
         }
-        let fill = if o.current && !rl.current_color.is_empty() { theme::with_alpha(crate::preset::paint(&rl.current_color, o.accent), fill_a) } else { theme::glass(fill_a) };
-        row_bg = theme::over(fill, row_bg);
-        fill_rounded(ui, bg_rect, rl.radius, fill);
-        let rest_border = if !theme::light() && rl.radius >= 14.0 { 0.055 } else { 0.0 };
-        let outline = crate::preset::active().app.controls.ghost_outline.max(rl.hover_border);
-        let border_a = if o.current { 0.24 } else { rest_border + (outline - rest_border).max(0.0) * h };
-        if border_a > 0.0 {
-            ui.painter().rect_stroke(bg_rect, rl.radius, egui::Stroke::new(1.0, theme::glass(border_a)), egui::StrokeKind::Inside);
-        }
-        if o.current && rl.current_bar > 0.0 {
-            ui.painter().rect_filled(Rect::from_min_size(bg_rect.min, vec2(rl.current_bar, bg_rect.height())), rl.current_bar / 2.0, o.accent);
+    } else {
+        let rest_fill = if !theme::light() && rl.radius >= 14.0 { 0.036 } else { 0.0 };
+        let fill_a = if o.current { rl.current + 0.05 * h } else { rest_fill + (rl.hover - rest_fill).max(0.04) * h };
+        if fill_a > 0.0 || o.current {
+            if o.current && !theme::light() {
+                ui.painter().rect_filled(bg_rect.expand(1.5), rl.radius + 1.5, theme::with_alpha(o.accent, 0.14));
+            }
+            let fill = if o.current && !rl.current_color.is_empty() { theme::with_alpha(crate::preset::paint(&rl.current_color, o.accent), fill_a) } else { theme::glass(fill_a) };
+            row_bg = theme::over(fill, row_bg);
+            fill_rounded(ui, bg_rect, rl.radius, fill);
+            let rest_border = if !theme::light() && rl.radius >= 14.0 { 0.055 } else { 0.0 };
+            let outline = crate::preset::active().app.controls.ghost_outline.max(rl.hover_border);
+            let border_a = if o.current { 0.24 } else { rest_border + (outline - rest_border).max(0.0) * h };
+            if border_a > 0.0 {
+                ui.painter().rect_stroke(bg_rect, rl.radius, egui::Stroke::new(1.0, theme::glass(border_a)), egui::StrokeKind::Inside);
+            }
+            if o.current && rl.current_bar > 0.0 {
+                ui.painter().rect_filled(Rect::from_min_size(bg_rect.min, vec2(rl.current_bar, bg_rect.height())), rl.current_bar / 2.0, o.accent);
+            }
         }
     }
     if rl.separator > 0.0 {
@@ -2533,20 +2562,40 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     // An album's own artists are left out, so those rows keep the usual columns.
     let RowColumns { title_w, artist_x, album_x, plays_x } = row_columns(x, avail, o.show_album, o.plays_col, o.artist_col && !o.album_artists);
     let plays = t.plays.map(|n| crate::tr!("status-plays", count = n, shown = crate::i18n::count(n)));
+    let inline_plays = (boxless && o.plays_col && !o.show_album && avail >= 260.0)
+        .then(|| plays.as_ref().map(|p| galley(ui, p, theme::regular(12.5), dim, 104.0)))
+        .flatten();
+    let title_w = if let Some(pg) = &inline_plays {
+        (avail - pg.size().x - 12.0).max(60.0)
+    } else {
+        title_w
+    };
     // On light pages the accent is deepened against the page, not the playing row's darker
     // fill: a pale one fell to 2:1 there.
     let title_col = if dimmed || o.hidden {
         theme::with_alpha(theme::text_dim(), opacity)
     } else if o.current {
-        if theme::light() { theme::deepen(o.accent, row_bg, 4.5) } else { o.accent }
+        if boxless {
+            super::glass::coal::TEXT_PRIMARY
+        } else if theme::light() {
+            theme::deepen(o.accent, row_bg, 4.5)
+        } else {
+            o.accent
+        }
+    } else if boxless {
+        super::glass::coal::TEXT_PRIMARY
     } else {
         theme::text()
     };
     let artists = if o.album_artists || artist_x.is_some() { String::new() } else { t.artist_line() };
-    let sub = match (&plays, plays_x) {
-        (Some(p), None) if artists.is_empty() => Some(p.clone()),
-        (Some(p), None) => Some(format!("{artists} \u{2022} {p}")),
-        _ => (!artists.is_empty()).then_some(artists),
+    let sub = if inline_plays.is_some() {
+        (!artists.is_empty()).then_some(artists)
+    } else {
+        match (&plays, plays_x) {
+            (Some(p), None) if artists.is_empty() => Some(p.clone()),
+            (Some(p), None) => Some(format!("{artists} \u{2022} {p}")),
+            _ => (!artists.is_empty()).then_some(artists),
+        }
     };
     // Who added it first: in a narrow queue the end of the line is cut off.
     let sub = match (sub, &o.added) {
@@ -2573,7 +2622,12 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
         let room = album_x.or(plays_x).unwrap_or(text_right) - ax - 10.0;
         artist_text(ui, pos2(ax, cy - 8.0), &t.artist_line(), &t.artists, video_id, Some(base.id), theme::regular(13.0), dim, room, acts);
     }
-    if let (Some(px), Some(p)) = (plays_x, &plays) {
+    if let (Some(pg), Some(p)) = (inline_plays, &plays) {
+        let px = (text_right - pg.size().x).max(x + title_w + 8.0);
+        let pr = Rect::from_min_size(pos2(px, cy - pg.size().y / 2.0), pg.size());
+        ui.painter().galley(pr.min, pg.clone(), dim);
+        tip_if_elided(ui, pr, &pg, p);
+    } else if let (Some(px), Some(p)) = (plays_x, &plays) {
         let g = plays_galley(ui, p, px, text_right, dim);
         let pr = Rect::from_min_size(pos2(px, cy - g.size().y / 2.0), g.size());
         ui.painter().galley(pr.min, g.clone(), dim);
@@ -2882,8 +2936,25 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
                             // They keep their room, or the page would shift as they come and go.
                             ui.set_invisible();
                         }
+                        let studio_coal = !theme::light() && ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("studio-ui"))).unwrap_or(false);
                         let turn = crate::preset::active().app.controls.arrow_hover;
-                        let mut arrow = |on, glyph, name: &str| ui.add_enabled_ui(on, |ui| icon_button_turning(ui, glyph, 18.0, name, false, turn)).inner.clicked();
+                        let mut arrow = |on, glyph, name: &str| {
+                            ui.add_enabled_ui(on, |ui| {
+                                if studio_coal {
+                                    let d = 34.0;
+                                    let r = Rect::from_min_size(ui.cursor().min, Vec2::splat(d));
+                                    let h = if on {
+                                        super::spring::animate_bool(ui.ctx(), ui.scope_id().with(("sh-arr", glyph as u32)), ui.rect_contains_pointer(r), super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    super::glass::paint_coal_pill(ui.painter(), r, d * 0.5, h, false, true);
+                                }
+                                icon_button_turning(ui, glyph, 18.0, name, false, turn)
+                            })
+                            .inner
+                            .clicked()
+                        };
                         res.1 = arrow(right, icon::CHEVRON_RIGHT, &crate::tr!("ui-scroll-right", title = title));
                         res.0 = arrow(left, icon::CHEVRON_LEFT, &crate::tr!("ui-scroll-left", title = title));
                     });

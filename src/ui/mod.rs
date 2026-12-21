@@ -2865,6 +2865,7 @@ impl eframe::App for App {
         let screen = ctx.content_rect();
 
         self.sync_look();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("studio-ui"), self.studio_ui));
         let look = self.look();
         let np = if self.studio_ui {
             nowplaying::open_spring(&ctx, self.np_open && self.current().is_some()).clamp(0.0, 1.0)

@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use egui::Context;
 
-use super::{App, HomeState, NpTab, Page};
+use super::{AccentSource, App, HomeState, NpTab, Page};
 use crate::backend::Explore;
-use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Track};
+use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Thumb, Track};
 
 const DEFAULT_WAIT_FRAMES: usize = 15;
 const FIRST_SCENE_MIN_WAIT: usize = 28;
@@ -77,11 +77,44 @@ fn ensure_init(d: &mut Driver) {
     d.started_at = Some(Instant::now());
 }
 
-fn seed_demo_browse(app: &mut App) {
+fn bright_cover_uri(ctx: &Context, name: &str, c0: [u8; 3], c1: [u8; 3]) -> String {
+    let uri = format!("bytes://ui-shot-{name}.png");
+    let loaded_id = egui::Id::unique(("ui-shot-bytes-loaded", name));
+    if ctx.data(|d| d.get_temp::<bool>(loaded_id)).unwrap_or(false) {
+        return uri;
+    }
+    let size = 96u32;
+    let mut img = image::RgbaImage::new(size, size);
+    for y in 0..size {
+        for x in 0..size {
+            let t = ((x + y) as f32 / (2.0 * (size - 1) as f32)).clamp(0.0, 1.0);
+            let ch = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+            img.put_pixel(x, y, image::Rgba([ch(c0[0], c1[0]), ch(c0[1], c1[1]), ch(c0[2], c1[2]), 255]));
+        }
+    }
+    let mut png = Vec::new();
+    let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+    ctx.include_bytes(uri.clone(), png);
+    ctx.data_mut(|d| d.insert_temp(loaded_id, true));
+    uri
+}
+
+fn demo_thumbs(uri: String) -> Vec<Thumb> {
+    vec![Thumb { url: uri, width: 96, height: 96 }]
+}
+
+fn seed_demo_browse(app: &mut App, ctx: &Context) {
+    let bright_gold = demo_thumbs(bright_cover_uri(ctx, "gold", [255, 224, 120], [238, 152, 42]));
+    let bright_coral = demo_thumbs(bright_cover_uri(ctx, "coral", [255, 138, 146], [192, 62, 168]));
+    let bright_sky = demo_thumbs(bright_cover_uri(ctx, "sky", [122, 222, 255], [76, 130, 248]));
+    let bright_mint = demo_thumbs(bright_cover_uri(ctx, "mint", [138, 248, 206], [42, 182, 148]));
+    let bright_cream = demo_thumbs(bright_cover_uri(ctx, "cream", [255, 246, 224], [244, 198, 120]));
+    let palette = [bright_gold.clone(), bright_coral.clone(), bright_sky.clone(), bright_mint.clone(), bright_cream.clone()];
+
     let demo_card = |idx: usize, title: &str, subtitle: &str| Card {
         title: title.to_owned(),
         subtitle: subtitle.to_owned(),
-        thumbs: Vec::new(),
+        thumbs: palette[idx % palette.len()].clone(),
         target: Target::Album(format!("MPREb_demo_{idx}")),
         round: false,
         links: Vec::new(),
@@ -89,6 +122,9 @@ fn seed_demo_browse(app: &mut App) {
     };
     if app.account_name.is_none() {
         app.account_name = Some("Jiggy".to_owned());
+    }
+    if app.back.is_empty() {
+        app.back.push(Page::Explore);
     }
     if app.home.is_none() {
         let chip_titles = [
@@ -104,11 +140,43 @@ fn seed_demo_browse(app: &mut App) {
                 selected: false,
             })
             .collect();
+        let mix_tracks: Vec<Track> = [
+            ("ui-shot-mix-0", "American Boy", "Estelle, Kanye West", 447_000_000u64, 284u32),
+            ("ui-shot-demo", "Midnight Horizon", "Glass Stage Preview", 124_000_000, 214),
+            ("ui-shot-mix-2", "Electric Feel", "MGMT", 312_000_000, 229),
+            ("ui-shot-mix-3", "Digital Love", "Daft Punk", 198_000_000, 301),
+            ("ui-shot-mix-4", "Nightcall", "Kavinsky", 286_000_000, 258),
+            ("ui-shot-mix-5", "Sunset Lover", "Petit Biscuit", 402_000_000, 237),
+            ("ui-shot-mix-6", "Loverboy", "A-Wall", 6_800_000, 206),
+            ("ui-shot-mix-7", "Veridis Quo", "Daft Punk", 94_000_000, 345),
+            ("ui-shot-mix-8", "After Dark", "Mr.Kitty", 345_000_000, 259),
+            ("ui-shot-mix-9", "Chamber of Reflection", "Mac DeMarco", 512_000_000, 231),
+            ("ui-shot-mix-10", "Let It Happen", "Tame Impala", 268_000_000, 467),
+            ("ui-shot-mix-11", "Space Song", "Beach House", 620_000_000, 320),
+            ("ui-shot-mix-12", "Resonance", "HOME", 184_000_000, 212),
+            ("ui-shot-mix-13", "Redbone", "Childish Gambino", 710_000_000, 326),
+            ("ui-shot-mix-14", "Genesis", "Grimes", 142_000_000, 255),
+            ("ui-shot-mix-15", "Get Lucky", "Daft Punk, Pharrell", 890_000_000, 248),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, title, artist, plays, dur))| Track {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            artists: vec![Link { name: artist.to_owned(), id: None }],
+            thumbs: palette[i % palette.len()].clone(),
+            plays: Some(plays),
+            duration: Some(dur),
+            ..Track::default()
+        })
+        .collect();
         let recaps = vec![
-            demo_card(1, "September-November Recap '26", "Playlist • 50 songs"),
-            demo_card(2, "June-August Recap '26", "Playlist • 48 songs"),
-            demo_card(3, "March-May Recap '26", "Playlist • 42 songs"),
-            demo_card(4, "2026 Year Recap", "Playlist • 100 songs"),
+            demo_card(4, "September-November Recap '26", "Playlist • 50 songs"),
+            demo_card(0, "June-August Recap '26", "Playlist • 48 songs"),
+            demo_card(2, "March-May Recap '26", "Playlist • 42 songs"),
+            demo_card(3, "2026 Year Recap", "Playlist • 100 songs"),
+            demo_card(1, "Summer Night Drive", "Playlist • 36 songs"),
+            demo_card(0, "Peak Hours Mix", "Playlist • 40 songs"),
         ];
         let listen_again = (1..=8)
             .map(|i| demo_card(10 + i, &format!("Late Night Mix #{i}"), "Mix • Ambient & Electronic"))
@@ -118,6 +186,14 @@ fn seed_demo_browse(app: &mut App) {
             .collect();
         let shelves = vec![
             Shelf {
+                title: "Song mixes".to_owned(),
+                strapline: Some("START RADIO FROM A SONG".to_owned()),
+                strap_thumb: None,
+                own: false,
+                speed_dial: false,
+                kind: ShelfKind::Songs { tracks: mix_tracks, rows: 3, episodes: false },
+            },
+            Shelf {
                 title: "Recaps".to_owned(),
                 strapline: None,
                 strap_thumb: None,
@@ -126,20 +202,20 @@ fn seed_demo_browse(app: &mut App) {
                 kind: ShelfKind::Cards(recaps),
             },
             Shelf {
-                title: "Listen again".to_owned(),
-                strapline: None,
-                strap_thumb: None,
-                own: false,
-                speed_dial: false,
-                kind: ShelfKind::Cards(listen_again),
-            },
-            Shelf {
                 title: "New releases".to_owned(),
                 strapline: None,
                 strap_thumb: None,
                 own: false,
                 speed_dial: false,
                 kind: ShelfKind::Cards(new_releases),
+            },
+            Shelf {
+                title: "Listen again".to_owned(),
+                strapline: None,
+                strap_thumb: None,
+                own: false,
+                speed_dial: false,
+                kind: ShelfKind::Cards(listen_again),
             },
         ];
         app.home = Some(HomeState {
@@ -211,12 +287,42 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some("rain"), now, 2.5, false);
         }
+        "coal_home_21x9_amber" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(225, 162, 42));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(2560.0, 1080.0)));
+        }
+        "coal_home_21x9_red" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(220, 46, 98));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(2560.0, 1080.0)));
+        }
         "coal_home_21x9" => {
             app.np_open = false;
             app.page = Page::Home;
             app.home_mood = false;
             app.debug_shots.scroll_y = Some(0.0);
-            seed_demo_browse(app);
+            seed_demo_browse(app, ctx);
             if let Some(h) = &mut app.home {
                 for c in &mut h.chips {
                     c.selected = false;
@@ -229,8 +335,9 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             app.np_open = false;
             app.page = Page::Home;
             app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(225, 162, 42));
             app.debug_shots.scroll_y = Some(0.0);
-            seed_demo_browse(app);
+            seed_demo_browse(app, ctx);
             if let Some(h) = &mut app.home {
                 for c in &mut h.chips {
                     c.selected = false;
@@ -243,8 +350,9 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             app.np_open = false;
             app.page = Page::Home;
             app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(220, 46, 98));
             app.debug_shots.scroll_y = Some(0.0);
-            seed_demo_browse(app);
+            seed_demo_browse(app, ctx);
             if let Some(h) = &mut app.home {
                 for c in &mut h.chips {
                     c.selected = false;
@@ -259,7 +367,7 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             app.home_mood = false;
             app.debug_shots.scroll_y = None;
             app.debug_shots.scroll_to_bottom = true;
-            seed_demo_browse(app);
+            seed_demo_browse(app, ctx);
             if let Some(h) = &mut app.home {
                 for c in &mut h.chips {
                     c.selected = false;
@@ -272,14 +380,30 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             app.np_open = false;
             app.page = Page::Explore;
             app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(220, 46, 98));
             app.debug_shots.scroll_y = Some(0.0);
-            seed_demo_browse(app);
+            seed_demo_browse(app, ctx);
             if let Some(h) = &mut app.home {
                 for c in &mut h.chips {
                     c.selected = c.title == "Relax";
                 }
             }
             super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
+        }
+        "bar_idle_dim_over_art" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(225, 162, 42));
+            app.debug_shots.scroll_y = Some(260.0);
+            seed_demo_browse(app, ctx);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
         }
         "bar_idle_dim" => {
@@ -340,7 +464,7 @@ pub(super) fn before_frame(app: &mut App, ctx: &Context, now: f64) {
         apply_scene(app, ctx, &scene, now);
     } else {
         app.lyric_fx_preview.step_frame();
-        if scene == "bar_idle_dim" {
+        if matches!(scene.as_str(), "bar_idle_dim" | "bar_idle_dim_over_art") {
             super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
         }
     }
@@ -386,7 +510,11 @@ pub(super) fn after_frame(app: &mut App, ctx: &Context, _now: f64) {
 
     app.debug_shots.scene_frames += 1;
     let cur_scene = app.debug_shots.scenes.get(app.debug_shots.scene_idx).map(String::as_str);
-    let custom_min_wait = if matches!(cur_scene, Some("stage_slot2_heart" | "stage_multi_lights_baby")) { 20 } else { 0 };
+    let custom_min_wait = match cur_scene {
+        Some("stage_slot2_heart" | "stage_multi_lights_baby") => 20,
+        Some("coal_home_21x9_amber" | "coal_home_21x9_red" | "coal_home_16x9" | "coal_explore_16x9" | "bar_idle_dim_over_art") => 30,
+        _ => 0,
+    };
     let needed = if app.debug_shots.scene_idx == 0 {
         app.debug_shots.wait_frames.max(FIRST_SCENE_MIN_WAIT).max(custom_min_wait)
     } else {
