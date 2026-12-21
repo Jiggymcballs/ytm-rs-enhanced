@@ -21,6 +21,35 @@ const GRAIN_SIZE: usize = 64;
 /// Number of tessellation steps per rounded corner.
 const CORNER_STEPS: usize = 6;
 
+/// Centralized matte coal frosted glass design tokens shared by the shell, Home, Explore,
+/// and floating bottom player bar.
+pub(super) mod coal {
+    use egui::Color32;
+
+    /// Deep matte translucent charcoal base (never magenta/purple/red).
+    pub(in crate::ui) const BASE: Color32 = Color32::from_rgb(18, 18, 22);
+    /// Crisp off-white primary text (`#F2F2F5`).
+    pub(in crate::ui) const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 242, 245);
+    /// Neutral muted secondary / metadata text (`0.58` alpha, premultiplied).
+    pub(in crate::ui) const TEXT_SECONDARY: Color32 = Color32::from_rgba_premultiplied(140, 140, 142, 148);
+    /// Subtle tertiary labels (`0.40` alpha, premultiplied).
+    #[allow(dead_code)]
+    pub(in crate::ui) const TEXT_TERTIARY: Color32 = Color32::from_rgba_premultiplied(97, 97, 98, 102);
+    /// Maximum hairline outer stroke alpha.
+    #[allow(dead_code)]
+    pub(in crate::ui) const HAIRLINE_ALPHA: f32 = 0.07;
+    /// Subtle 1 px top inner specular sheen alpha.
+    pub(in crate::ui) const TOP_SHEEN_ALPHA: f32 = 0.08;
+    /// Subtle tonal lift alphas for resting, hover, and active controls.
+    pub(in crate::ui) const TONAL_REST: f32 = 0.05;
+    pub(in crate::ui) const TONAL_HOVER: f32 = 0.09;
+    pub(in crate::ui) const TONAL_ACTIVE: f32 = 0.14;
+    /// Charcoal backdrop opacity behind pills over busy album artwork.
+    pub(in crate::ui) const PILL_COAL_REST_ALPHA: f32 = 0.48;
+    pub(in crate::ui) const PILL_COAL_HOVER_ALPHA: f32 = 0.56;
+    pub(in crate::ui) const PILL_COAL_ACTIVE_ALPHA: f32 = 0.64;
+}
+
 /// Visual recipe for a frosted-glass surface.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GlassSpec {
@@ -63,23 +92,43 @@ pub(super) fn backdrop_tint(accent: Color32) -> Color32 {
 }
 
 impl GlassSpec {
+    /// Material preset for the centered top navigation pill capsule.
+    pub(super) fn nav_pill(radius: f32) -> Self {
+        Self {
+            radius,
+            opacity: 1.0,
+            blur: 20.0,
+            saturate: 1.04,
+            contrast: 1.01,
+            tint_color: coal::BASE,
+            tint_alpha: 0.60,
+            fallback_alpha: 0.66,
+            grain_alpha: 0.020,
+            rim_top_alpha: coal::TOP_SHEEN_ALPHA,
+            rim_bottom_alpha: 0.03,
+            edge_feather: 0.0,
+            top_sheen_alpha: 0.018,
+            shadow: Some((8.0, 26.0, 0.34)),
+        }
+    }
+
     /// Material preset for the floating bottom player capsule.
-    pub(super) fn player_bar(radius: f32, opacity: f32, accent: Color32) -> Self {
+    pub(super) fn player_bar(radius: f32, opacity: f32, _accent: Color32) -> Self {
         Self {
             radius,
             opacity: opacity.clamp(0.0, 1.0),
             blur: 22.0,
-            saturate: 1.08,
+            saturate: 1.05,
             contrast: 1.02,
-            tint_color: backdrop_tint(accent),
-            tint_alpha: 0.44,
-            fallback_alpha: 0.72,
-            grain_alpha: 0.026,
-            rim_top_alpha: 0.24,
-            rim_bottom_alpha: 0.04,
+            tint_color: coal::BASE,
+            tint_alpha: 0.64,
+            fallback_alpha: 0.68,
+            grain_alpha: 0.022,
+            rim_top_alpha: coal::TOP_SHEEN_ALPHA,
+            rim_bottom_alpha: 0.03,
             edge_feather: 0.0,
-            top_sheen_alpha: 0.045,
-            shadow: Some((10.0, 32.0, 0.42)),
+            top_sheen_alpha: 0.020,
+            shadow: Some((10.0, 32.0, 0.44)),
         }
     }
 
@@ -102,6 +151,41 @@ impl GlassSpec {
             top_sheen_alpha: 0.012,
             shadow: None,
         }
+    }
+}
+
+/// Paints a borderless matte coal glass pill with optional subtle 1 px top inner sheen.
+pub(super) fn paint_coal_pill(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    hover: f32,
+    active: bool,
+    with_sheen: bool,
+) {
+    let h = hover.clamp(0.0, 1.0);
+    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if theme::light() {
+        let a = if active { 0.94 } else { 0.82 + 0.08 * h };
+        painter.rect_filled(rect, r, theme::panel(a));
+        return;
+    }
+    let coal_a = if active {
+        coal::PILL_COAL_ACTIVE_ALPHA
+    } else {
+        egui::lerp(coal::PILL_COAL_REST_ALPHA..=coal::PILL_COAL_HOVER_ALPHA, h)
+    };
+    painter.rect_filled(rect, r, theme::with_alpha(coal::BASE, coal_a));
+    let lift_a = if active {
+        coal::TONAL_ACTIVE
+    } else {
+        egui::lerp(coal::TONAL_REST..=coal::TONAL_HOVER, h)
+    };
+    painter.rect_filled(rect, r, theme::with_alpha(Color32::WHITE, lift_a));
+    if with_sheen && rect.width() >= 4.0 && rect.height() >= 4.0 {
+        let top_a = if active { 0.09 } else { 0.06 + 0.02 * h };
+        let rim = directional_rim_mesh(rect, r, 1.0, top_a, 0.0, 0.0, false);
+        painter.add(Shape::mesh(rim));
     }
 }
 

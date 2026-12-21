@@ -1103,7 +1103,7 @@ impl App {
         });
         self.home_loading = false;
         self.home_stale = false;
-        if self.page == Page::Home {
+        if matches!(self.page, Page::Home | Page::Explore) {
             self.loading = false;
         }
         // Kept for the next launch, unless a mood filters it.

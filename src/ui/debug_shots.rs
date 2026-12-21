@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use egui::Context;
 
-use super::{App, NpTab};
-use crate::model::{Link, Track};
+use super::{App, HomeState, NpTab, Page};
+use crate::backend::Explore;
+use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Track};
 
 const DEFAULT_WAIT_FRAMES: usize = 15;
 const FIRST_SCENE_MIN_WAIT: usize = 28;
@@ -34,6 +35,8 @@ pub(super) struct Driver {
     save_done: Arc<AtomicBool>,
     closing: bool,
     seeded_track: bool,
+    pub(super) scroll_y: Option<f32>,
+    pub(super) scroll_to_bottom: bool,
 }
 
 /// Returns `true` when `YTM_UI_SHOT_DIR` is configured in this debug run.
@@ -74,6 +77,98 @@ fn ensure_init(d: &mut Driver) {
     d.started_at = Some(Instant::now());
 }
 
+fn seed_demo_browse(app: &mut App) {
+    let demo_card = |idx: usize, title: &str, subtitle: &str| Card {
+        title: title.to_owned(),
+        subtitle: subtitle.to_owned(),
+        thumbs: Vec::new(),
+        target: Target::Album(format!("MPREb_demo_{idx}")),
+        round: false,
+        links: Vec::new(),
+        album: None,
+    };
+    if app.account_name.is_none() {
+        app.account_name = Some("Jiggy".to_owned());
+    }
+    if app.home.is_none() {
+        let chip_titles = [
+            "Relax", "Workout", "Energize", "Feel good", "Party",
+            "Romance", "Commute", "Sad", "Focus", "Sleep",
+        ];
+        let chips = chip_titles
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| Chip {
+                title: t.to_owned(),
+                params: Some(format!("demo-mood-{i}")),
+                selected: false,
+            })
+            .collect();
+        let recaps = vec![
+            demo_card(1, "September-November Recap '26", "Playlist • 50 songs"),
+            demo_card(2, "June-August Recap '26", "Playlist • 48 songs"),
+            demo_card(3, "March-May Recap '26", "Playlist • 42 songs"),
+            demo_card(4, "2026 Year Recap", "Playlist • 100 songs"),
+        ];
+        let listen_again = (1..=8)
+            .map(|i| demo_card(10 + i, &format!("Late Night Mix #{i}"), "Mix • Ambient & Electronic"))
+            .collect();
+        let new_releases = (1..=10)
+            .map(|i| demo_card(30 + i, &format!("Glass Horizon Vol. {i}"), "Album • 2026"))
+            .collect();
+        let shelves = vec![
+            Shelf {
+                title: "Recaps".to_owned(),
+                strapline: None,
+                strap_thumb: None,
+                own: false,
+                speed_dial: false,
+                kind: ShelfKind::Cards(recaps),
+            },
+            Shelf {
+                title: "Listen again".to_owned(),
+                strapline: None,
+                strap_thumb: None,
+                own: false,
+                speed_dial: false,
+                kind: ShelfKind::Cards(listen_again),
+            },
+            Shelf {
+                title: "New releases".to_owned(),
+                strapline: None,
+                strap_thumb: None,
+                own: false,
+                speed_dial: false,
+                kind: ShelfKind::Cards(new_releases),
+            },
+        ];
+        app.home = Some(HomeState {
+            chips,
+            shelves,
+            continuation: None,
+            loading_more: None,
+            picks_loading: false,
+            picks_expanded: false,
+        });
+        app.home_loading = false;
+    }
+    if app.explore.is_none() {
+        let new_albums = (1..=10)
+            .map(|i| demo_card(50 + i, &format!("Midnight Release {i}"), "Album • 2026"))
+            .collect();
+        let charts = (1..=6)
+            .map(|i| demo_card(70 + i, &format!("Top Chart #{i}"), "Chart • Weekly"))
+            .collect();
+        app.explore = Some(Explore {
+            new_albums,
+            new_all: Vec::new(),
+            top: Vec::new(),
+            charts,
+            moods: Vec::new(),
+        });
+    }
+}
+
 fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
     app.studio_ui = true;
     app.np_open = true;
@@ -82,6 +177,8 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
     app.settings_open = false;
     app.palette.open = false;
     app.lyric_effects = true;
+    app.debug_shots.scroll_y = None;
+    app.debug_shots.scroll_to_bottom = false;
 
     if !app.debug_shots.seeded_track && app.current().is_none() {
         app.debug_shots.seeded_track = true;
@@ -114,7 +211,79 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some("rain"), now, 2.5, false);
         }
+        "coal_home_21x9" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(2560.0, 1080.0)));
+        }
+        "coal_home_16x9" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
+        }
+        "coal_home_compact" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1024.0, 640.0)));
+        }
+        "coal_home_bottom_16x9" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.debug_shots.scroll_y = None;
+            app.debug_shots.scroll_to_bottom = true;
+            seed_demo_browse(app);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
+        }
+        "coal_explore_16x9" => {
+            app.np_open = false;
+            app.page = Page::Explore;
+            app.home_mood = false;
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app);
+            if let Some(h) = &mut app.home {
+                for c in &mut h.chips {
+                    c.selected = c.title == "Relax";
+                }
+            }
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
+        }
         "bar_idle_dim" => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1920.0, 1080.0)));
             super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
             app.lyric_fx_preview.set_scene(Some("time"), now, 1.4, true);
         }

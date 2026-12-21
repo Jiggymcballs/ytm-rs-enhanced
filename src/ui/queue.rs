@@ -573,6 +573,7 @@ impl Queue {
     }
 
     /// Up to `limit` tracks queued after the current song, paired with their queue index.
+    #[allow(dead_code)]
     pub fn upcoming_list(&self, limit: usize) -> Vec<(usize, &Track)> {
         let Some(i) = self.index else { return Vec::new() };
         self.entries

@@ -1296,8 +1296,6 @@ fn search_box_layout(
 const MIN_BAND_SHADE: f32 = 0.55;
 
 struct TopBarLayout {
-    brand_w: f32,
-    brand_rect: Rect,
     back_r: Option<Rect>,
     fwd_r: Option<Rect>,
     compact_right: bool,
@@ -1313,39 +1311,32 @@ struct TopBarLayout {
 fn top_bar_layout(bar_rect: Rect, left_gap: f32, right_gap: f32, has_history: bool, in_notch: bool) -> TopBarLayout {
     let cy = bar_rect.center().y;
     let avail_for_bars = (bar_rect.width() - left_gap - right_gap).max(0.0);
-    let compact_right = avail_for_bars < 780.0;
+    let compact_right = avail_for_bars < 1040.0;
     let mut lx = bar_rect.left() + left_gap;
-    let brand_w = if avail_for_bars >= 940.0 {
-        216.0
-    } else if avail_for_bars >= 640.0 {
-        134.0
-    } else {
-        38.0
-    };
-    let brand_rect = Rect::from_min_size(pos2(lx, cy - 19.0), vec2(brand_w, 38.0));
-    lx = brand_rect.right() + 8.0;
     let (back_r, fwd_r) = if has_history {
-        let back = Rect::from_center_size(pos2(lx + 16.0, cy), Vec2::splat(32.0));
-        let fwd = Rect::from_center_size(pos2(lx + 50.0, cy), Vec2::splat(32.0));
-        lx += 70.0;
+        let back = Rect::from_center_size(pos2(lx + 17.0, cy), Vec2::splat(34.0));
+        let fwd = Rect::from_center_size(pos2(lx + 55.0, cy), Vec2::splat(34.0));
+        lx += 78.0;
         (Some(back), Some(fwd))
     } else {
         (None, None)
     };
-    let eq_w = if compact_right { 36.0 } else { 66.0 };
-    let mini_w = if compact_right { 36.0 } else { 72.0 };
-    let settings_w = 36.0;
-    let right_pills_w = if !in_notch { 44.0 } else { 0.0 } + settings_w + 8.0 + mini_w + 8.0 + eq_w + 8.0;
+    let pill_h = 38.0;
+    let eq_w = if compact_right { pill_h } else { 66.0 };
+    let mini_w = if compact_right { pill_h } else { 72.0 };
+    let settings_w = pill_h;
+    let right_pills_w = if !in_notch { 46.0 } else { 0.0 } + settings_w + 8.0 + mini_w + 8.0 + eq_w + 8.0;
     let right_edge = bar_rect.right() - right_gap - right_pills_w;
     let pad = 4.0;
-    let free_span = (right_edge - lx - 12.0).max(146.0);
-    let compact_tabs = free_span < 236.0;
+    let tab_count = 4.0;
+    let free_span = (right_edge - lx - 12.0).max(180.0);
+    let compact_tabs = free_span < 340.0;
     let tab_w = if compact_tabs {
-        ((free_span - pad * 2.0) / 3.0).clamp(44.0, 68.0)
+        ((free_span - pad * 2.0) / tab_count).clamp(42.0, 64.0)
     } else {
-        ((free_span - pad * 2.0) / 3.0).clamp(76.0, 104.0)
+        ((free_span - pad * 2.0) / tab_count).clamp(76.0, 102.0)
     };
-    let nav_w = tab_w * 3.0 + pad * 2.0;
+    let nav_w = tab_w * tab_count + pad * 2.0;
     let min_cx = lx + 6.0 + nav_w * 0.5;
     let max_cx = (right_edge - 6.0 - nav_w * 0.5).max(min_cx);
     let nav_cx = bar_rect.center().x.clamp(min_cx, max_cx);
@@ -1353,21 +1344,19 @@ fn top_bar_layout(bar_rect: Rect, left_gap: f32, right_gap: f32, has_history: bo
 
     let mut rx = bar_rect.right() - right_gap;
     let account_rect = if !in_notch {
-        let r = Rect::from_center_size(pos2(rx - 18.0, cy), Vec2::splat(36.0));
-        rx -= 44.0;
+        let r = Rect::from_center_size(pos2(rx - pill_h * 0.5, cy), Vec2::splat(pill_h));
+        rx -= 46.0;
         Some(r)
     } else {
         None
     };
-    let settings_rect = Rect::from_min_size(pos2(rx - settings_w, cy - 18.0), vec2(settings_w, 36.0));
+    let settings_rect = Rect::from_min_size(pos2(rx - settings_w, cy - pill_h * 0.5), vec2(settings_w, pill_h));
     rx -= settings_w + 8.0;
-    let mini_rect = Rect::from_min_size(pos2(rx - mini_w, cy - 18.0), vec2(mini_w, 36.0));
+    let mini_rect = Rect::from_min_size(pos2(rx - mini_w, cy - pill_h * 0.5), vec2(mini_w, pill_h));
     rx -= mini_w + 8.0;
-    let eq_rect = Rect::from_min_size(pos2(rx - eq_w, cy - 18.0), vec2(eq_w, 36.0));
+    let eq_rect = Rect::from_min_size(pos2(rx - eq_w, cy - pill_h * 0.5), vec2(eq_w, pill_h));
 
     TopBarLayout {
-        brand_w,
-        brand_rect,
         back_r,
         fwd_r,
         compact_right,
@@ -1381,7 +1370,7 @@ fn top_bar_layout(bar_rect: Rect, left_gap: f32, right_gap: f32, has_history: bo
     }
 }
 
-/// Studio UI (Design v2) Floating Frosted Top Pill Navigation Bar.
+/// Matte coal frosted glass floating top navigation bar.
 fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
     let in_notch = super::titlebar::notch_shown(ui.ctx());
     if in_notch
@@ -1412,56 +1401,10 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
     let right_gap = super::titlebar::right_gap(ui.ctx(), bar_rect, 12.0);
     let has_history = !app.back.is_empty() || !app.forward.is_empty();
     let lay = top_bar_layout(bar_rect, left_gap, right_gap, has_history, in_notch);
-    let (brand_w, brand_rect) = (lay.brand_w, lay.brand_rect);
     let (compact_right, compact_tabs, tab_w, nav_rect) = (lay.compact_right, lay.compact_tabs, lay.tab_w, lay.nav_rect);
     let pad = 4.0;
 
-    // ---- LEFT: Brand pill + conditional back/forward nav ----
-    let brand_resp = named(
-        ui.interact(brand_rect, ui.scope_id().with("v2-brand-pill"), Sense::click()),
-        crate::tr!("settings-home"),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let bh = super::spring::animate_bool(ui.ctx(), brand_resp.id.with("h"), brand_resp.hovered(), super::spring::SpringConfig::BOUNCY);
-    let bp = super::spring::animate_bool(ui.ctx(), brand_resp.id.with("p"), brand_resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
-    let brand_press = egui::lerp(1.0..=0.94, bp).clamp(0.88, 1.05);
-    let brand_drawn = Rect::from_center_size(
-        brand_rect.center() - vec2(0.0, 1.5 * bh),
-        brand_rect.size() * (1.0 + 0.025 * bh).max(0.94) * brand_press,
-    );
-    let brand_bg = if theme::light() {
-        theme::panel(0.86)
-    } else {
-        theme::with_alpha(theme::lerp_color(Color32::from_rgb(18, 18, 25), accent, 0.18), 0.82)
-    };
-    ui.painter().rect_filled(brand_drawn, 19.0, brand_bg);
-    ui.painter().rect_stroke(brand_drawn, 19.0, egui::Stroke::new(1.0, theme::lerp_color(theme::glass(0.14 + 0.07 * bh.clamp(0.0, 1.0)), accent, 0.32)), egui::StrokeKind::Inside);
-    let dot_c = if brand_w <= 42.0 {
-        brand_drawn.center()
-    } else {
-        pos2(brand_drawn.left() + 20.0, brand_drawn.center().y)
-    };
-    ui.painter().circle_filled(dot_c, 15.0, theme::with_alpha(accent, 0.24));
-    ui.painter().circle_filled(dot_c, 11.5, accent);
-    widgets::play_triangle(ui, dot_c + vec2(0.8, 0.0), 4.5, Color32::WHITE);
-    if brand_w > 42.0 {
-        ui.painter().text(
-            pos2(dot_c.x + 18.0, brand_drawn.center().y),
-            Align2::LEFT_CENTER,
-            "ytm-rs",
-            theme::bold(13.5),
-            theme::text(),
-        );
-    }
-    if brand_w >= 210.0 {
-        let tag_r = Rect::from_center_size(pos2(brand_drawn.right() - 46.0, brand_drawn.center().y), vec2(74.0, 19.0));
-        ui.painter().rect_filled(tag_r, 9.5, theme::glass(0.09));
-        ui.painter().text(tag_r.center(), Align2::CENTER_CENTER, "STUDIO", theme::bold(9.5), theme::text_dim());
-    }
-    if brand_resp.clicked() {
-        app.actions.push(Action::Go(Page::Home));
-    }
-
+    // ---- LEFT: Optional back/forward history buttons (no brand badge) ----
     if let (Some(back_r), Some(fwd_r)) = (lay.back_r, lay.fwd_r) {
         let mut back_ui = ui.new_child(egui::UiBuilder::new().max_rect(back_r));
         if icon_button(&mut back_ui, icon::CHEVRON_LEFT, 17.0, crate::tr!("nav-back"), false).clicked() {
@@ -1473,20 +1416,19 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
     }
 
-    // ---- CENTER: Floating Frosted Nav Pill Capsule with Bouncy Spring Slider ----
-    let tabs: [(char, &str, Page, bool); 3] = [
-        (icon::HOUSE, crate::tr!("settings-home"), Page::Home, matches!(app.page, Page::Home | Page::Explore | Page::Mood(_))),
+    // ---- CENTER: Floating Matte Coal Glass Nav Pill Capsule ----
+    let tabs: [(char, &str, Page, bool); 4] = [
+        (icon::HOUSE, crate::tr!("settings-home"), Page::Home, matches!(app.page, Page::Home)),
+        (icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(app.page, Page::Explore | Page::NewReleases | Page::Mood(_))),
         (icon::SEARCH, crate::tr!("nav-search"), Page::Search(app.search_text.clone()), matches!(app.page, Page::Search(_))),
         (icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(app.page, Page::Library(_))),
     ];
-    widgets::soft_shadow(ui, nav_rect.translate(vec2(0.0, 8.0)), 21.0, 28.0, 0.38);
-    let nav_bg_col = if theme::light() {
-        theme::panel(0.88)
-    } else {
-        theme::with_alpha(theme::lerp_color(Color32::from_rgb(18, 18, 26), accent, 0.15), 0.84)
-    };
-    ui.painter().rect_filled(nav_rect, 21.0, nav_bg_col);
-    ui.painter().rect_stroke(nav_rect, 21.0, egui::Stroke::new(1.0, theme::lerp_color(theme::glass(0.18), accent, 0.30)), egui::StrokeKind::Inside);
+    super::glass::paint_surface(
+        ui.painter(),
+        ui.ctx(),
+        nav_rect,
+        super::glass::GlassSpec::nav_pill(21.0),
+    );
 
     let active_idx = tabs.iter().position(|(_, _, _, sel)| *sel);
     let slider_vis = super::spring::animate_bool(
@@ -1511,12 +1453,18 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             let pill_r = raw_pill.intersect(inner_bounds);
             if pill_r.width() > 6.0 {
                 let r_corner = (pill_r.height() * 0.5).min(pill_r.width() * 0.5);
-                ui.painter().rect_filled(pill_r, r_corner, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.42), 0.24 * slider_vis));
-                ui.painter().rect_stroke(pill_r, r_corner, egui::Stroke::new(1.0, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.35), 0.34 * slider_vis)), egui::StrokeKind::Inside);
+                let active_fill = if theme::light() {
+                    theme::glass(0.14 * slider_vis)
+                } else {
+                    theme::with_alpha(Color32::WHITE, super::glass::coal::TONAL_ACTIVE * slider_vis)
+                };
+                ui.painter().rect_filled(pill_r, r_corner, active_fill);
             }
         }
     }
 
+    let primary_fg = if theme::light() { theme::text() } else { super::glass::coal::TEXT_PRIMARY };
+    let secondary_fg = if theme::light() { theme::text_dim() } else { super::glass::coal::TEXT_SECONDARY };
     for (i, (glyph, label, page, selected)) in tabs.into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(nav_rect.left() + pad + i as f32 * tab_w, nav_rect.top() + pad), vec2(tab_w, 34.0));
         let mut resp = named(ui.interact(r, ui.scope_id().with(("v2-nav-tab", i)), Sense::click()), label)
@@ -1527,9 +1475,18 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         let th_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
         let th = th_s.clamp(0.0, 1.0);
         let tp_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
-        let icon_scale = (1.0 + 0.05 * th_s).max(0.92) * egui::lerp(1.0..=0.92, tp_s).clamp(0.86, 1.06);
-        let y_shift = -0.9 * th_s + 0.9 * tp_s;
-        let fg = if selected { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), th) };
+        let icon_scale = (1.0 + 0.04 * th_s).max(0.92) * egui::lerp(1.0..=0.94, tp_s).clamp(0.88, 1.05);
+        let y_shift = -0.6 * th_s + 0.6 * tp_s;
+        if !selected && th > 0.01 {
+            let hover_r = Rect::from_center_size(r.center(), vec2((r.width() - 2.0).max(8.0), 34.0));
+            let hover_fill = if theme::light() {
+                theme::glass(0.08 * th)
+            } else {
+                theme::with_alpha(Color32::WHITE, super::glass::coal::TONAL_HOVER * th)
+            };
+            ui.painter().rect_filled(hover_r, 17.0, hover_fill);
+        }
+        let fg = if selected { primary_fg } else { theme::lerp_color(secondary_fg, primary_fg, th) };
         if compact_tabs {
             icon_at(ui, pos2(r.center().x, cy + y_shift), glyph, 16.0 * icon_scale, fg);
         } else {
@@ -1547,10 +1504,10 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
     }
 
-    // ---- RIGHT: Floating Action Pills (EQ, Mini, Settings, Account) ----
+    // ---- RIGHT: Matching Borderless Coal Glass Action Pills (EQ, Mini, Settings, Account) ----
     if let Some(r) = lay.account_rect {
         let resp = ui.interact(r, ui.scope_id().with("v2-account"), Sense::click());
-        account_button(app, ui, r, resp, 17.0);
+        account_button(app, ui, r, resp, 18.0);
     }
 
     let action_pill = |ui: &mut Ui, rect: Rect, glyph: Option<char>, label: Option<&str>, tip: &str, active: bool, id_salt: &str| -> bool {
@@ -1560,25 +1517,13 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::BOUNCY);
         let h = h_s.clamp(0.0, 1.0);
         let p_s = super::spring::animate_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), super::spring::SpringConfig::SNAPPY);
-        let press = egui::lerp(1.0..=0.92, p_s).clamp(0.86, 1.05);
+        let press = egui::lerp(1.0..=0.93, p_s).clamp(0.88, 1.04);
         let drawn = Rect::from_center_size(
-            rect.center() - vec2(0.0, 1.8 * h_s),
-            rect.size() * (1.0 + 0.035 * h_s).max(0.94) * press,
+            rect.center() - vec2(0.0, 1.2 * h_s),
+            rect.size() * (1.0 + 0.025 * h_s).max(0.95) * press,
         );
-        if active {
-            ui.painter().rect_filled(drawn.expand(2.5), 20.5, theme::with_alpha(accent, 0.22));
-        }
-        let fill = if active {
-            theme::glass(0.16 + 0.04 * h)
-        } else if theme::light() {
-            theme::panel(0.80 + 0.10 * h)
-        } else {
-            theme::lerp_color(Color32::from_rgba_unmultiplied(18, 18, 26, 186), theme::glass(0.14), h)
-        };
-        ui.painter().rect_filled(drawn, 18.0, fill);
-        let stroke_a = if active { 0.28 } else { 0.10 + 0.08 * h };
-        ui.painter().rect_stroke(drawn, 18.0, egui::Stroke::new(1.0, theme::glass(stroke_a)), egui::StrokeKind::Inside);
-        let fg = if active { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+        super::glass::paint_coal_pill(ui.painter(), drawn, 19.0, h, active, true);
+        let fg = if active { primary_fg } else { theme::lerp_color(secondary_fg, primary_fg, h) };
         let paint_icon = |ui: &Ui, center: Pos2, px: f32| match glyph {
             Some(ch) => icon_at(ui, center, ch, px, fg),
             None => super::vector::lucide(ui, super::vector::SLIDERS_HORIZONTAL, center, px, fg),
@@ -1591,6 +1536,9 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             ui.painter().galley(pos2(sx + 20.0, drawn.center().y - g.size().y * 0.5), g, fg);
         } else {
             paint_icon(ui, drawn.center(), 16.0);
+        }
+        if active {
+            ui.painter().circle_filled(pos2(drawn.center().x, drawn.bottom() - 4.0), 1.8, accent);
         }
         resp.clicked()
     };
@@ -1613,7 +1561,7 @@ fn studio_top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         widgets::loader(&mut child);
     }
 
-    brand_rect
+    lay.back_r.unwrap_or(Rect::NOTHING)
 }
 
 /// Studio UI full-width frosted pill search input displayed directly on `Page::Search`.
@@ -2441,7 +2389,7 @@ pub(super) fn force_bar_idle_for_shot(ctx: &egui::Context, now: f64, opacity: Op
 
 /// Where the floating bar is in its panel, `slot`: narrower than it in some themes.
 pub fn floating_rect_for(studio_ui: bool, look: &crate::preset::Preset, slot: Rect) -> Rect {
-    let max_px = if studio_ui { look.chrome.bar_max_px.or(Some(880.0)) } else { look.chrome.bar_max_px };
+    let max_px = if studio_ui { look.chrome.bar_max_px.or(Some(920.0)) } else { look.chrome.bar_max_px };
     match max_px {
         Some(w) if slot.width() > w => Rect::from_center_size(slot.center(), vec2(w, slot.height())),
         _ => slot,
@@ -2453,7 +2401,7 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let look = app.look();
     let r = floating_rect_for(app.studio_ui, look, slot);
     let radius = if app.studio_ui {
-        18.0_f32.min(r.height() / 2.0)
+        22.0_f32.min(r.height() / 2.0)
     } else {
         look.chrome.bar_radius.min(r.height() / 2.0)
     };
@@ -2746,7 +2694,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // A floating bar is rounded: keep the progress line clear of its corners.
     let look = app.look();
     let inset = if app.studio_ui {
-        (18.0_f32.min(full.height() / 2.0)) * 0.85
+        (22.0_f32.min(full.height() / 2.0)) * 0.85
     } else if look.chrome.player_bar == crate::preset::PlayerBar::Floating {
         look.chrome.bar_radius.min(full.height() / 2.0)
     } else {
@@ -3141,7 +3089,23 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         // first, so the art, title and artist links above it keep their clicks; they get the
         // same menu below.
         let song_area = Rect::from_min_max(art.left_top(), pos2(x + w + song_tail, art.bottom()));
-        let song_menu = ui.interact(song_area, ui.scope_id().with("song-menu"), Sense::click());
+        let song_menu = ui.interact(song_area, ui.scope_id().with("song-menu"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        // Subtle borderless hover tint behind art + title area to signal click-to-open Now Playing.
+        if app.studio_ui && !theme::light() {
+            let np_hover_rect = Rect::from_min_max(
+                art.left_top() - vec2(4.0, 4.0),
+                pos2((x + w + 6.0).min(song_area.right()), art.bottom() + 4.0),
+            );
+            let np_h = theme::anim_bool(
+                ui.ctx(),
+                ui.scope_id().with("np-open-affordance"),
+                ui.rect_contains_pointer(np_hover_rect),
+                0.14,
+            );
+            if np_h > 0.01 {
+                ui.painter().rect_filled(np_hover_rect, 10.0, theme::with_alpha(Color32::WHITE, 0.06 * np_h));
+            }
+        }
         // Between the art, the title and the artists, a click is on the bar's empty space.
         if song_menu.clicked() {
             app.actions.push(Action::OpenNowPlaying(!app.np_open));
@@ -4608,11 +4572,11 @@ mod tests {
 
     #[test]
     fn top_bar_pills_do_not_overlap_across_widths() {
-        for width in [640.0_f32, 760.0, 880.0, 1280.0] {
+        for width in [640.0_f32, 760.0, 1024.0, 1280.0, 1920.0, 2560.0] {
             for has_history in [false, true] {
                 let bar_rect = egui::Rect::from_min_size(egui::pos2(24.0, 12.0), egui::vec2(width - 48.0, 44.0));
                 let lay = super::top_bar_layout(bar_rect, 0.0, 12.0, has_history, false);
-                let mut pills = vec![("brand", lay.brand_rect)];
+                let mut pills = Vec::new();
                 if let Some(b) = lay.back_r {
                     pills.push(("back", b));
                 }
@@ -4625,6 +4589,14 @@ mod tests {
                 pills.push(("settings", lay.settings_rect));
                 if let Some(a) = lay.account_rect {
                     pills.push(("account", a));
+                }
+                if width >= 1024.0 {
+                    assert!(
+                        (lay.nav_rect.center().x - bar_rect.center().x).abs() < 0.5,
+                        "width={width} history={has_history}: nav center {} != bar center {}",
+                        lay.nav_rect.center().x,
+                        bar_rect.center().x,
+                    );
                 }
                 for (name, r) in &pills {
                     assert!(

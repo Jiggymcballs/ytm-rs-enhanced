@@ -2001,6 +2001,17 @@ impl App {
             }
             return;
         }
+        if self.studio_ui && page == Page::Home && self.home_mood {
+            self.home_mood = false;
+            if let Some(h) = &mut self.home {
+                for c in &mut h.chips {
+                    c.selected = false;
+                }
+                h.shelves.clear();
+            }
+            self.home_loading = true;
+            self.request_home(None);
+        }
         let prev = std::mem::replace(&mut self.page, page);
         self.back.push(prev);
         self.forward.clear();
@@ -2335,7 +2346,7 @@ impl App {
 
     fn bar_height(&self) -> f32 {
         if self.studio_ui {
-            return 60.0 + 12.0;
+            return 66.0 + 16.0;
         }
         let c = &self.look().chrome;
         if c.player_bar == crate::preset::PlayerBar::Floating { c.bar_height + c.bar_margin[1] } else { c.bar_height }
@@ -3024,7 +3035,7 @@ impl eframe::App for App {
             let pages = theme::set_mode(&ctx, bar_light);
             let bar_alpha = app_style.bar_alpha.clamp(0.0, 1.0);
             let frame = if floating {
-                let [x, y] = if self.studio_ui { [16.0, 12.0] } else { look.chrome.bar_margin };
+                let [x, y] = if self.studio_ui { [18.0, 16.0] } else { look.chrome.bar_margin };
                 egui::Frame::new().inner_margin(egui::Margin { left: x as i8, right: x as i8, top: 0, bottom: y as i8 })
             } else {
                 let fill = match look.chrome.bar_np_alpha.filter(|_| self.np_open) {
@@ -3094,7 +3105,7 @@ impl eframe::App for App {
                         let under_bar = glass && floating_slot.is_some();
                         let page_id = egui::Id::unique("main-page");
                         if !under_top && !under_bar {
-                            self.page_insets = [0.0, 0.0];
+                            self.page_insets = [0.0, 24.0];
                             let back = shell::top_bar(self, ui);
                             ui.add_space(10.0);
                             ui.scope_builder(egui::UiBuilder::new().scope_id(page_id), |ui| pages::page(self, ui, now));
@@ -3105,7 +3116,7 @@ impl eframe::App for App {
                         let top = if under_top { screen.top() } else { panel.top() + row_h };
                         let bottom = if under_bar { screen.bottom() } else { panel.bottom() };
                         let page_rect = egui::Rect::from_min_max(egui::pos2(panel.left(), top), egui::pos2(panel.right(), bottom));
-                        self.page_insets = [if under_top { panel.top() + row_h - screen.top() } else { 0.0 }, if under_bar { self.bar_height() + 22.0 } else { 0.0 }];
+                        self.page_insets = [if under_top { panel.top() + row_h - screen.top() } else { 0.0 }, if under_bar { self.bar_height() + 32.0 } else { 24.0 }];
                         let mut page_ui = ui.new_child(egui::UiBuilder::new().scope_id(page_id).max_rect(page_rect));
                         page_ui.set_clip_rect(page_rect);
                         pages::page(self, &mut page_ui, now);

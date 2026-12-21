@@ -4254,8 +4254,8 @@ mod clipping_and_bounce_tests {
             // drop shadows (Shape::Mesh / large soft shadows).
             for clipped in &out.shapes {
                 if let Shape::Rect(r) = &clipped.shape {
-                    // Identify the first card's outer glass shell (~248px wide, ~316px tall).
-                    if r.rect.width() >= 240.0 && r.rect.width() <= 270.0 && r.rect.height() >= 300.0 && r.rect.left() < 120.0 {
+                    // Identify the first card's painted outer shell or borderless cover (~248px wide, ~248px cover / ~316px shell).
+                    if r.rect.width() >= 240.0 && r.rect.width() <= 270.0 && r.rect.height() >= 240.0 && r.rect.height() <= 325.0 && r.rect.left() < 120.0 {
                         if frame == 2 {
                             rest_top = rest_top.min(r.rect.top());
                         } else if frame >= 4 {
