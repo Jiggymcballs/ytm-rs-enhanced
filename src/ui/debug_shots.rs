@@ -148,6 +148,8 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
                 2.72
             } else if eff.eq_ignore_ascii_case("glitch") {
                 2.48
+            } else if eff.eq_ignore_ascii_case("disintegrate") {
+                3.35
             } else {
                 2.2
             };
