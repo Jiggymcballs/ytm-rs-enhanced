@@ -138,7 +138,13 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
                 log::warn!("ui-shots: unknown effect scene '{other}' (parsed '{eff}')");
             }
             super::shell::force_bar_idle_for_shot(ctx, now, None);
-            let offset = if eff.eq_ignore_ascii_case("world") { 3.55 } else { 2.2 };
+            let offset = if eff.eq_ignore_ascii_case("world") {
+                3.55
+            } else if eff.eq_ignore_ascii_case("wind") {
+                3.25
+            } else {
+                2.2
+            };
             app.lyric_fx_preview.set_scene(Some(eff), now, offset, false);
         }
     }
