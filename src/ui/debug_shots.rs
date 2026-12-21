@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use egui::Context;
 
+use super::pages::SettingsTab;
 use super::{AccentSource, App, HomeState, NpTab, Page};
 use crate::backend::Explore;
 use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Thumb, Track};
@@ -411,6 +412,87 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
             super::shell::force_bar_idle_for_shot(ctx, now, Some(0.12));
             app.lyric_fx_preview.set_scene(Some("time"), now, 1.4, true);
         }
+        "coal_settings_playback_blue" | "coal_settings_grain_closeup" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(48, 136, 255));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            app.settings_open = true;
+            app.settings_tab = SettingsTab::Playback;
+            app.settings_query.clear();
+            app.autoplay = true;
+            app.pick_up_queue = true;
+            app.resume_on_open = false;
+            app.shuffle_unplayed_albums = false;
+            app.smart_shuffle = false;
+            app.automix = true;
+            app.gapless = true;
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1600.0, 960.0)));
+        }
+        "coal_settings_playback_red" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(225, 62, 54));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            app.settings_open = true;
+            app.settings_tab = SettingsTab::Playback;
+            app.settings_query.clear();
+            app.autoplay = true;
+            app.pick_up_queue = true;
+            app.resume_on_open = false;
+            app.shuffle_unplayed_albums = false;
+            app.smart_shuffle = false;
+            app.automix = true;
+            app.gapless = true;
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1600.0, 960.0)));
+        }
+        "coal_settings_look" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(48, 136, 255));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            app.settings_open = true;
+            app.settings_tab = SettingsTab::Themes;
+            app.settings_query.clear();
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1600.0, 960.0)));
+        }
+        "coal_settings_accounts" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(48, 136, 255));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            app.settings_open = true;
+            app.settings_tab = SettingsTab::Account;
+            app.settings_query.clear();
+            app.logged_in = true;
+            app.account_name = Some("Jiggy".to_owned());
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1600.0, 960.0)));
+        }
+        "coal_settings_app" => {
+            app.np_open = false;
+            app.page = Page::Home;
+            app.home_mood = false;
+            app.accent_source = AccentSource::Custom(egui::Color32::from_rgb(48, 136, 255));
+            app.debug_shots.scroll_y = Some(0.0);
+            seed_demo_browse(app, ctx);
+            app.settings_open = true;
+            app.settings_tab = SettingsTab::General;
+            app.settings_query.clear();
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1600.0, 960.0)));
+        }
         "stage_slot2_heart" => {
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_custom_scene(super::lyric_fx::debug_preview::CustomScene::Slot2Heart, now);
@@ -512,7 +594,19 @@ pub(super) fn after_frame(app: &mut App, ctx: &Context, _now: f64) {
     let cur_scene = app.debug_shots.scenes.get(app.debug_shots.scene_idx).map(String::as_str);
     let custom_min_wait = match cur_scene {
         Some("stage_slot2_heart" | "stage_multi_lights_baby") => 20,
-        Some("coal_home_21x9_amber" | "coal_home_21x9_red" | "coal_home_16x9" | "coal_explore_16x9" | "bar_idle_dim_over_art") => 30,
+        Some(
+            "coal_home_21x9_amber"
+            | "coal_home_21x9_red"
+            | "coal_home_16x9"
+            | "coal_explore_16x9"
+            | "bar_idle_dim_over_art"
+            | "coal_settings_playback_blue"
+            | "coal_settings_playback_red"
+            | "coal_settings_look"
+            | "coal_settings_accounts"
+            | "coal_settings_app"
+            | "coal_settings_grain_closeup",
+        ) => 30,
         _ => 0,
     };
     let needed = if app.debug_shots.scene_idx == 0 {
@@ -530,8 +624,27 @@ pub(super) fn after_frame(app: &mut App, ctx: &Context, _now: f64) {
         ctx.request_screenshot(move |img| {
             let [w, h] = img.size;
             let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-            match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|i| i.save(&out_path)) {
-                Some(Ok(())) => log::info!("ui-shots: saved {} ({w}x{h})", out_path.display()),
+            let saved = image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|raw| {
+                let final_img = if scene == "coal_settings_grain_closeup" {
+                    let cx = ((w as f32) * 0.42).round() as u32;
+                    let cy = ((h as f32) * 0.08).round() as u32;
+                    let cw = ((w as f32) * 0.36).round().max(1.0) as u32;
+                    let ch = ((h as f32) * 0.36).round().max(1.0) as u32;
+                    let cx = cx.min(raw.width().saturating_sub(1));
+                    let cy = cy.min(raw.height().saturating_sub(1));
+                    let cw = cw.min(raw.width().saturating_sub(cx)).max(1);
+                    let ch = ch.min(raw.height().saturating_sub(cy)).max(1);
+                    let cropped = image::imageops::crop_imm(&raw, cx, cy, cw, ch).to_image();
+                    image::imageops::resize(&cropped, cw * 2, ch * 2, image::imageops::FilterType::Nearest)
+                } else {
+                    raw
+                };
+                let fw = final_img.width();
+                let fh = final_img.height();
+                final_img.save(&out_path).map(|()| (fw, fh))
+            });
+            match saved {
+                Some(Ok((fw, fh))) => log::info!("ui-shots: saved {} ({fw}x{fh})", out_path.display()),
                 other => log::warn!("ui-shots: failed saving {}: {other:?}", out_path.display()),
             }
             done.store(true, Ordering::Release);

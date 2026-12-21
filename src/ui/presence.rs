@@ -193,13 +193,19 @@ fn link_toggle(ui: &mut Ui, on: &mut bool, name: &str, enabled: bool) {
     let resp = if enabled { resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t = theme::anim_bool(ui.ctx(), resp.id.with("t"), value && enabled, 0.16);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() && enabled, 0.12);
-    // On, it's the accent, like the switches.
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    // On, it's the accent, like the switches (or lifted monochrome coal inside Settings).
     let fade = if enabled { 1.0 } else { 0.45 };
-    let off = theme::glass(0.06 + 0.06 * h);
-    ui.painter().circle_filled(rect.center(), 17.0, theme::with_alpha(theme::lerp_color(off, accent, t), fade));
-    let color = theme::lerp_color(theme::lerp_color(theme::text_faint(), theme::text(), h), theme::on_fill(accent), t);
-    widgets::icon_at(ui, rect.center(), icon::LINK, 16.0, theme::with_alpha(color, fade));
+    if super::pages::coal_settings() {
+        super::glass::paint_coal_capsule(ui.painter(), rect, 17.0, h, value && enabled, true, fade, None);
+        let color = theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, h.max(t));
+        widgets::icon_at(ui, rect.center(), icon::LINK, 16.0, theme::with_alpha(color, fade));
+    } else {
+        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+        let off = theme::glass(0.06 + 0.06 * h);
+        ui.painter().circle_filled(rect.center(), 17.0, theme::with_alpha(theme::lerp_color(off, accent, t), fade));
+        let color = theme::lerp_color(theme::lerp_color(theme::text_faint(), theme::text(), h), theme::on_fill(accent), t);
+        widgets::icon_at(ui, rect.center(), icon::LINK, 16.0, theme::with_alpha(color, fade));
+    }
 }
 
 /// The app name box: `sync_discord` holds the name back while it has focus.
@@ -209,8 +215,22 @@ pub(super) fn name_id() -> Id {
 
 fn name_field(ui: &mut Ui, name: &mut String) {
     let (rect, _) = ui.allocate_exact_size(vec2(CONTROL_W, 36.0), Sense::hover());
-    // Painted first, so the text box draws over it.
+    let coal = super::pages::coal_settings();
+    // Painted before the text box so the text draws over it.
     let bg = ui.painter().add(egui::Shape::Noop);
+    if coal {
+        let focused = ui.ctx().memory(|m| m.has_focus(name_id()));
+        let f = theme::anim_bool(ui.ctx(), name_id().with("coal-focus"), focused, 0.15);
+        super::glass::paint_coal_capsule(ui.painter(), rect, 10.0, f, false, false, 1.0, None);
+        if f > 0.01 {
+            ui.painter().rect_stroke(
+                rect,
+                10.0,
+                egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.16 * f)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
     let inner = rect.shrink2(vec2(14.0, 4.0));
     let edit = egui::TextEdit::singleline(name)
         .id(name_id())
@@ -221,8 +241,10 @@ fn name_field(ui: &mut Ui, name: &mut String) {
         .align(Align2::LEFT_CENTER)
         .desired_width(inner.width());
     let resp = ui.put(inner, edit);
-    let focus = theme::anim_bool(ui.ctx(), resp.id.with("focus"), resp.has_focus(), 0.15);
-    ui.painter().set(bg, egui::Shape::rect_filled(rect, theme::corner(10.0), theme::glass(0.08 + 0.03 * focus)));
+    if !coal {
+        let focus = theme::anim_bool(ui.ctx(), resp.id.with("focus"), resp.has_focus(), 0.15);
+        ui.painter().set(bg, egui::Shape::rect_filled(rect, theme::corner(10.0), theme::glass(0.08 + 0.03 * focus)));
+    }
 }
 
 /// Shown with nothing playing.

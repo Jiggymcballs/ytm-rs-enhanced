@@ -2873,10 +2873,6 @@ impl SettingsTab {
         }
     }
 
-    fn group_label(self) -> &'static str {
-        Self::groups()[self.group_index()].0
-    }
-
     fn paint_icon(self, ui: &Ui, center: egui::Pos2, size: f32, color: Color32) {
         match self.icon() {
             TabIcon::Glyph(g) => widgets::icon_at(ui, center, g, size, color),
@@ -2900,6 +2896,14 @@ struct SettingsFilter {
 
 thread_local! {
     static FILTER: RefCell<SettingsFilter> = RefCell::default();
+    static COAL_SETTINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True while painting the Studio Settings overlay in dark mode so shared Settings
+/// controls render with the monochrome bead-blasted coal material without affecting
+/// Home, Explore, Classic UI, or other pages.
+pub(super) fn coal_settings() -> bool {
+    COAL_SETTINGS.get()
 }
 
 fn settings_words(query: &str) -> Vec<String> {
@@ -3583,7 +3587,8 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                         let bar = ui.allocate_exact_size(vec2(110.0, 6.0), Sense::hover()).0;
                         ui.painter().rect_filled(bar, 3.0, theme::glass(0.18));
                         let fill = Rect::from_min_size(bar.min, vec2(bar.width() * p.clamp(0.0, 1.0), bar.height()));
-                        ui.painter().rect_filled(fill, 3.0, app.accent_color());
+                        let bar_col = if coal_settings() { super::glass::coal::TEXT_PRIMARY } else { app.accent_color() };
+                        ui.painter().rect_filled(fill, 3.0, bar_col);
                     }
                 }
             });
@@ -3701,10 +3706,10 @@ fn source_rows(ui: &mut Ui, list: &[crate::sources::UserSource]) -> Option<Sourc
             if pill(ui, tr!("ui-remove"), None, false).clicked() {
                 change = Some(SourceChange::Remove(i));
             }
-            if ui.add_enabled(i + 1 < list.len(), egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text(tr!("settings-lower")).clicked() {
+            if coal_mini_button(ui, "↓", vec2(28.0, 24.0), i + 1 < list.len(), tr!("settings-lower")).clicked() {
                 change = Some(SourceChange::Swap(i, i + 1));
             }
-            if ui.add_enabled(i > 0, egui::Button::new("↑").min_size(vec2(28.0, 24.0))).on_hover_text(tr!("settings-higher")).clicked() {
+            if coal_mini_button(ui, "↑", vec2(28.0, 24.0), i > 0, tr!("settings-higher")).clicked() {
                 change = Some(SourceChange::Swap(i, i - 1));
             }
         });
@@ -4420,11 +4425,11 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
                     1 => &mut app.lyric_prefs.word_trim,
                     _ => &mut app.lyric_prefs.line_trim,
                 };
-                if ui.add(egui::Button::new("+").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-later")).clicked() {
+                if coal_mini_button(ui, "+", vec2(28.0, 26.0), true, tr!("settings-later")).clicked() {
                     *v = ((*v + 0.1) * 10.0).round() / 10.0;
                 }
                 ui.label(egui::RichText::new(format!("{:+.1} s", *v).replace("+0.0", "0.0")).font(theme::semibold(13.0)));
-                if ui.add(egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-earlier")).clicked() {
+                if coal_mini_button(ui, "−", vec2(28.0, 26.0), true, tr!("settings-earlier")).clicked() {
                     *v = ((*v - 0.1) * 10.0).round() / 10.0;
                 }
             });
@@ -4470,10 +4475,10 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
             row.label(egui::RichText::new(p.name()).font(theme::semibold(13.5)).color(if on { theme::text() } else { theme::text_dim() }));
             row.label(egui::RichText::new(kind).font(theme::regular(12.0)).color(theme::text_dim()));
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(i + 1 < n, egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text(tr!("settings-lower")).clicked() {
+                if coal_mini_button(ui, "↓", vec2(28.0, 24.0), i + 1 < n, tr!("settings-lower")).clicked() {
                     swap = Some((i, i + 1));
                 }
-                if ui.add_enabled(i > 0, egui::Button::new("↑").min_size(vec2(28.0, 24.0))).on_hover_text(tr!("settings-higher")).clicked() {
+                if coal_mini_button(ui, "↑", vec2(28.0, 24.0), i > 0, tr!("settings-higher")).clicked() {
                     swap = Some((i, i - 1));
                 }
             });
@@ -4493,16 +4498,37 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Small stepper/reorder button (`+`, `−`, `↑`, `↓`) styled in bead-blasted coal inside
+/// Studio Settings and falling back to `egui::Button` elsewhere.
+fn coal_mini_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool, tip: &str) -> egui::Response {
+    if !coal_settings() {
+        return ui.add_enabled(enabled, egui::Button::new(label).min_size(size)).on_hover_text(tip);
+    }
+    let eff = enabled && ui.is_enabled();
+    let (rect, resp) = ui.allocate_exact_size(size, if eff { Sense::click() } else { Sense::hover() });
+    let resp = named(resp, tip).on_hover_text(tip);
+    let resp = if eff { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() && eff, 0.12);
+    let fade = if eff { 1.0 } else { 0.38 };
+    super::glass::paint_coal_capsule(ui.painter(), rect, 8.0, h, false, true, 0.94 * fade, None);
+    let fg = theme::with_alpha(
+        theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, h.max(0.55)),
+        fade,
+    );
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::semibold(13.0), fg);
+    resp
+}
+
 /// A setting that's a multiple of the theme's own value: + and − by `step` within
 /// `min..=max`, shown as a percentage (100%: the theme's).
 fn percent_stepper(ui: &mut Ui, v: &mut f32, (min, max, step): (f32, f32, f32), more: &str, less: &str) {
     // In hundredths, so steps land on exact values and 100% is exactly the theme's.
     let snap = |x: f32| (x * 100.0).round() / 100.0;
-    if ui.add_enabled(*v < max - 0.001, egui::Button::new("+").min_size(vec2(28.0, 26.0))).on_hover_text(more).clicked() {
+    if coal_mini_button(ui, "+", vec2(28.0, 26.0), *v < max - 0.001, more).clicked() {
         *v = snap(*v + step).min(max);
     }
     ui.label(egui::RichText::new(format!("{:.0}%", *v * 100.0)).font(theme::semibold(13.0)));
-    if ui.add_enabled(*v > min + 0.001, egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(less).clicked() {
+    if coal_mini_button(ui, "−", vec2(28.0, 26.0), *v > min + 0.001, less).clicked() {
         *v = snap(*v - step).max(min);
     }
 }
@@ -4511,14 +4537,14 @@ fn percent_stepper(ui: &mut Ui, v: &mut f32, (min, max, step): (f32, f32, f32), 
 fn anim_speed_stepper(ui: &mut Ui, v: &mut f32) {
     let (min, max, step) = theme::ANIM_SPEED_RANGE;
     let snap = |x: f32| (x * 100.0).round() / 100.0;
-    if ui.add_enabled(*v < theme::ANIM_OFF, egui::Button::new("+").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-faster")).clicked() {
+    if coal_mini_button(ui, "+", vec2(28.0, 26.0), *v < theme::ANIM_OFF, tr!("settings-faster")).clicked() {
         *v = if *v >= max - 0.001 { theme::ANIM_OFF } else { snap(*v + step).min(max) };
     }
     // After the click: + at 400% shows Off at once.
     let off = *v >= theme::ANIM_OFF;
     let shown = if off { tr!("ui-off").to_owned() } else { format!("{:.0}%", *v * 100.0) };
     ui.label(egui::RichText::new(shown).font(theme::semibold(13.0)));
-    if ui.add_enabled(*v > min + 0.001, egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-slower")).clicked() {
+    if coal_mini_button(ui, "−", vec2(28.0, 26.0), *v > min + 0.001, tr!("settings-slower")).clicked() {
         *v = if off { max } else { snap(*v - step).max(min) };
     }
 }
@@ -5757,9 +5783,22 @@ fn app_icon_tile(ui: &mut Ui, v: &crate::appicon::Variant, w: f32, selected: boo
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
     let painter = ui.painter();
-    painter.rect_filled(rect, theme::corner(12.0), theme::glass(0.03 + 0.04 * h).lerp_to_gamma(theme::with_alpha(accent, 0.14), s));
-    let ring = theme::glass(0.06).lerp_to_gamma(accent, s);
-    painter.rect_stroke(rect, theme::corner(12.0), egui::Stroke::new(2.0, ring), egui::StrokeKind::Inside);
+    if coal_settings() {
+        super::glass::paint_coal_capsule(painter, rect, theme::corner(12.0), h, selected, true, 0.94, None);
+        let ring_a = if s > 0.01 { 0.65 * s } else { 0.0 };
+        if ring_a > 0.005 {
+            painter.rect_stroke(
+                rect,
+                theme::corner(12.0),
+                egui::Stroke::new(1.5, theme::with_alpha(super::glass::coal::TEXT_PRIMARY, ring_a)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    } else {
+        painter.rect_filled(rect, theme::corner(12.0), theme::glass(0.03 + 0.04 * h).lerp_to_gamma(theme::with_alpha(accent, 0.14), s));
+        let ring = theme::glass(0.06).lerp_to_gamma(accent, s);
+        painter.rect_stroke(rect, theme::corner(12.0), egui::Stroke::new(2.0, ring), egui::StrokeKind::Inside);
+    }
     icon_at(ui, v, Rect::from_center_size(pos2(rect.center().x, rect.top() + 46.0), Vec2::splat(56.0)));
     // Narrow tiles get a smaller label so "YouTube Music" still fits.
     let font = theme::semibold(if w >= 108.0 { 13.0 } else { 12.0 });
@@ -6284,7 +6323,12 @@ pub(super) fn eq_bands(ui: &mut Ui, gains: &mut crate::audio::eq::Gains) -> bool
     const GUTTER: f32 = 34.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 210.0), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let coal = coal_settings();
+    let accent = if coal {
+        super::glass::coal::TEXT_PRIMARY
+    } else {
+        ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED)
+    };
     let p = ui.painter();
     let top = rect.top() + 26.0;
     let bottom = rect.bottom() - 30.0;
@@ -6295,7 +6339,8 @@ pub(super) fn eq_bands(ui: &mut Ui, gains: &mut crate::audio::eq::Gains) -> bool
     for (db, text) in [(MAX_DB, "+12"), (0.0, "0"), (-MAX_DB, "−12")] {
         p.text(pos2(rect.left(), y_of(db)), Align2::LEFT_CENTER, text, theme::regular(11.5), theme::with_alpha(theme::text_dim(), fade));
     }
-    p.line_segment([pos2(x_of(-0.5), mid), pos2(x_of(9.5), mid)], egui::Stroke::new(1.0, theme::glass(0.10 * fade)));
+    let zero_col = if coal { theme::with_alpha(Color32::WHITE, 0.10 * fade) } else { theme::glass(0.10 * fade) };
+    p.line_segment([pos2(x_of(-0.5), mid), pos2(x_of(9.5), mid)], egui::Stroke::new(1.0, zero_col));
     // Bands are an octave apart, so evenly spaced columns sit on a log frequency axis.
     // The curve can go a little past ±12 between bands; it runs off the top rather than
     // flattening there and hiding it. It's drawn from the first band to the last: past
@@ -6307,7 +6352,8 @@ pub(super) fn eq_bands(ui: &mut Ui, gains: &mut crate::audio::eq::Gains) -> bool
             pos2(x_of(i), y_of(db_at(BANDS[0] * 2f32.powf(i))))
         })
         .collect();
-    ui.painter_at(rect).add(egui::Shape::line(curve, egui::Stroke::new(2.0, theme::with_alpha(accent, 0.55 * fade))));
+    let curve_a = if coal { 0.65 } else { 0.55 };
+    ui.painter_at(rect).add(egui::Shape::line(curve, egui::Stroke::new(2.0, theme::with_alpha(accent, curve_a * fade))));
     let mut changed = false;
     for (i, g) in gains.iter_mut().enumerate() {
         let x = x_of(i as f32);
@@ -6333,11 +6379,14 @@ pub(super) fn eq_bands(ui: &mut Ui, gains: &mut crate::audio::eq::Gains) -> bool
         let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged() || resp.has_focus(), 0.12);
         let track = Rect::from_center_size(pos2(x, mid), vec2(4.0, bottom - top));
-        p.rect_filled(track, 2.0, theme::glass(0.15 * fade));
+        let rail_col = if coal { theme::with_alpha(Color32::WHITE, 0.12 * fade) } else { theme::glass(0.15 * fade) };
+        p.rect_filled(track, 2.0, rail_col);
         let knob = pos2(x, y_of(value));
-        p.rect_filled(Rect::from_two_pos(pos2(x - 2.0, mid), pos2(x + 2.0, knob.y)), 2.0, theme::with_alpha(accent, fade));
+        let fill_a = if coal { 0.75 * fade } else { fade };
+        p.rect_filled(Rect::from_two_pos(pos2(x - 2.0, mid), pos2(x + 2.0, knob.y)), 2.0, theme::with_alpha(accent, fill_a));
         p.circle_filled(knob + vec2(0.0, 1.0), 7.0 + h, theme::shade(0.25 * fade));
-        p.circle_filled(knob, 7.0 + h, theme::with_alpha(Color32::WHITE, fade));
+        let knob_col = if coal { super::glass::coal::TEXT_PRIMARY } else { Color32::WHITE };
+        p.circle_filled(knob, 7.0 + h, theme::with_alpha(knob_col, fade));
         if h > 0.0 {
             let text = match value {
                 0.0 => tr!("settings-0-db").to_owned(),
@@ -6413,10 +6462,29 @@ pub(super) fn dropdown_button(ui: &mut Ui, value: &str, width: f32, name: &str) 
     let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
-    ui.painter().rect_filled(rect, theme::corner(10.0), theme::glass(0.08 + 0.05 * h));
-    widgets::text_at(ui, pos2(rect.left() + 14.0, rect.center().y - 9.0), value, theme::regular(14.0), theme::text(), rect.width() - 44.0);
-    let glyph = if open { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
-    widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    if coal_settings() {
+        let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
+        super::glass::paint_coal_capsule(ui.painter(), rect, 10.0, h, open, true, fade, None);
+        widgets::text_at(
+            ui,
+            pos2(rect.left() + 14.0, rect.center().y - 9.0),
+            value,
+            theme::regular(14.0),
+            theme::with_alpha(super::glass::coal::TEXT_PRIMARY, fade),
+            rect.width() - 44.0,
+        );
+        let glyph = if open { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
+        let icon_col = theme::with_alpha(
+            theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, h),
+            fade,
+        );
+        widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, icon_col);
+    } else {
+        ui.painter().rect_filled(rect, theme::corner(10.0), theme::glass(0.08 + 0.05 * h));
+        widgets::text_at(ui, pos2(rect.left() + 14.0, rect.center().y - 9.0), value, theme::regular(14.0), theme::text(), rect.width() - 44.0);
+        let glyph = if open { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
+        widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    }
     resp
 }
 
@@ -6497,6 +6565,9 @@ fn settings_value(value: Option<&str>) -> Option<String> {
 }
 
 fn settings_frame() -> egui::Frame {
+    if coal_settings() {
+        return egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 2));
+    }
     egui::Frame::new()
         .fill(theme::glass_panel(0.06))
         .stroke(egui::Stroke::new(1.0, theme::glass_panel(0.05)))
@@ -6517,7 +6588,7 @@ pub(super) fn settings_section(ui: &mut Ui, title: &str, value: Option<&str>, no
     if !filtering() {
         // The page's own name, above its first card, is already in the header.
         if FILTER.with_borrow(|f| f.tab == title) {
-            ui.add_space(24.0);
+            ui.add_space(if coal_settings() { 6.0 } else { 24.0 });
         } else {
             section_label(ui, title, value);
         }
@@ -6608,7 +6679,12 @@ pub(super) fn divider(ui: &mut Ui) {
 
 fn divider_line(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::glass_panel(0.07));
+    let col = if coal_settings() {
+        theme::with_alpha(Color32::WHITE, super::glass::coal::DIVIDER_ALPHA)
+    } else {
+        theme::glass_panel(0.07)
+    };
+    ui.painter().rect_filled(rect, 0.0, col);
 }
 
 /// On/off switch tinted with the accent.
@@ -6625,6 +6701,15 @@ pub(super) fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let t = theme::anim_bool(ui.ctx(), resp.id.with("t"), value, 0.16);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    if coal_settings() {
+        let fade = if ui.is_enabled() { 1.0 } else { 0.38 };
+        super::glass::paint_coal_toggle_track(ui.painter(), rect, t, h, fade);
+        let knob_r = tl.knob.unwrap_or(20.0) / 2.0;
+        let knob = pos2(egui::lerp(rect.left() + th / 2.0..=rect.right() - th / 2.0, t), rect.center().y);
+        ui.painter().circle_filled(knob + vec2(0.0, 1.0), knob_r, theme::shade(0.32 * fade));
+        ui.painter().circle_filled(knob, knob_r, theme::with_alpha(super::glass::coal::TOGGLE_THUMB, fade));
+        return resp;
+    }
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     let fade = if ui.is_enabled() { 1.0 } else { 0.4 };
     let off = theme::glass(0.16 + 0.06 * h);
@@ -6713,14 +6798,26 @@ pub(super) fn slider_track_home(ui: &mut Ui, v: &mut f32, (lo, hi, step): (f32, 
     resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), value as f64, name));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     let x = |v: f32| egui::lerp(track.left()..=track.right(), (v - lo) / (hi - lo));
     let knob = pos2(x(value), track.center().y);
     let from = x(fill_from.unwrap_or(lo));
-    ui.painter().rect_filled(track, 2.0, theme::glass(0.15));
-    ui.painter().rect_filled(Rect::from_min_max(pos2(from.min(knob.x), track.min.y), pos2(from.max(knob.x), track.max.y)), 2.0, accent);
-    ui.painter().circle_filled(knob + vec2(0.0, 1.0), 7.0 + h, theme::shade(0.25));
-    ui.painter().circle_filled(knob, 7.0 + h, Color32::WHITE);
+    if coal_settings() {
+        let fade = if ui.is_enabled() { 1.0 } else { 0.4 };
+        ui.painter().rect_filled(track, 2.0, theme::with_alpha(Color32::WHITE, 0.12 * fade));
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(from.min(knob.x), track.min.y), pos2(from.max(knob.x), track.max.y)),
+            2.0,
+            theme::with_alpha(super::glass::coal::TEXT_PRIMARY, 0.72 * fade),
+        );
+        ui.painter().circle_filled(knob + vec2(0.0, 1.0), 7.0 + h, theme::shade(0.30 * fade));
+        ui.painter().circle_filled(knob, 7.0 + h, theme::with_alpha(super::glass::coal::TEXT_PRIMARY, fade));
+    } else {
+        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+        ui.painter().rect_filled(track, 2.0, theme::glass(0.15));
+        ui.painter().rect_filled(Rect::from_min_max(pos2(from.min(knob.x), track.min.y), pos2(from.max(knob.x), track.max.y)), 2.0, accent);
+        ui.painter().circle_filled(knob + vec2(0.0, 1.0), 7.0 + h, theme::shade(0.25));
+        ui.painter().circle_filled(knob, 7.0 + h, Color32::WHITE);
+    }
     resp
 }
 
@@ -6729,10 +6826,15 @@ pub(super) fn keycap(ui: &Ui, right: egui::Pos2, key: &str) -> f32 {
     let g = widgets::galley(ui, key, theme::semibold(12.5), theme::text(), 200.0);
     let size = vec2((g.size().x + 18.0).max(30.0), 26.0);
     let rect = Rect::from_min_size(pos2(right.x - size.x, right.y - size.y / 2.0), size);
-    ui.painter().rect_filled(rect, theme::corner(7.0), theme::glass(0.08));
-    ui.painter().rect_stroke(rect, theme::corner(7.0), egui::Stroke::new(1.0, theme::glass(0.12)), egui::StrokeKind::Inside);
-    ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.bottom() - 2.0), pos2(rect.right() - 2.0, rect.bottom())), 2.0, theme::shade(0.25));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, theme::text());
+    if coal_settings() {
+        super::glass::paint_coal_capsule(ui.painter(), rect, 7.0, 0.0, false, false, 0.95, None);
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, super::glass::coal::TEXT_PRIMARY);
+    } else {
+        ui.painter().rect_filled(rect, theme::corner(7.0), theme::glass(0.08));
+        ui.painter().rect_stroke(rect, theme::corner(7.0), egui::Stroke::new(1.0, theme::glass(0.12)), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.bottom() - 2.0), pos2(rect.right() - 2.0, rect.bottom())), 2.0, theme::shade(0.25));
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, theme::text());
+    }
     rect.left()
 }
 
@@ -6914,7 +7016,12 @@ fn theme_card_of(ui: &mut Ui, card: ThemeCard, w: f32, selected: bool, accent: C
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
     let img = Rect::from_min_size(rect.min, vec2(w, img_h));
     let painter = ui.painter();
-    painter.rect_filled(rect.expand(6.0), theme::corner(16.0), theme::glass(0.04 * h + 0.06 * s));
+    let frame_tint = if coal_settings() {
+        theme::with_alpha(Color32::WHITE, 0.04 * h + 0.05 * s)
+    } else {
+        theme::glass(0.04 * h + 0.06 * s)
+    };
+    painter.rect_filled(rect.expand(6.0), theme::corner(16.0), frame_tint);
     let cover = if let ThemeArt::Cover(id) = card.art { crate::preset::cover(id).map(|bytes| (id, bytes)) } else { None };
     match cover {
         Some((id, bytes)) => {
@@ -7514,6 +7621,8 @@ fn studio_settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
     let e = e_spring.clamp(0.0, 1.0);
     let words = settings_words(&app.settings_query);
     FILTER.set(SettingsFilter { words, ..Default::default() });
+    let dark_coal = !theme::light();
+    COAL_SETTINGS.set(dark_coal);
 
     let group_mem_id = egui::Id::unique("settings-group-last");
     let mut group_last = ctx
@@ -7530,12 +7639,15 @@ fn studio_settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
         let room = Rect::from_min_max(pos2(region.left() + 28.0, region.top() + top), pos2(region.right() - 28.0, region.bottom() - 18.0));
         Rect::from_center_size(room.center(), room.size().min(STUDIO_SETTINGS_MAX))
     };
-    let accent = super::shell::smooth_accent(ctx, app.accent_color());
-    let harmonic = super::shell::shift_hue(accent, 34.0, 1.0);
     let sheet = sheet.translate(vec2(0.0, (1.0 - e_spring) * 22.0));
     let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("settings-sheet"));
     ctx.move_to_top(layer);
-    ctx.layer_painter(layer).rect_filled(region, 0.0, theme::shade(0.54 * e));
+    let scrim_col = if dark_coal {
+        theme::with_alpha(super::glass::coal::SCRIM_COLOR, 0.52 * e)
+    } else {
+        theme::shade(0.45 * e)
+    };
+    ctx.layer_painter(layer).rect_filled(region, 0.0, scrim_col);
     egui::Area::new(egui::Id::unique("settings-sheet"))
         .order(egui::Order::Middle)
         .fixed_pos(region.min)
@@ -7546,60 +7658,35 @@ fn studio_settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
             super::titlebar::drag_area(ui, Rect::from_min_size(region.min, vec2(region.width(), top)), "settings-scrim");
             ui.multiply_opacity(e);
 
-            let r_corner: u8 = 28;
-            let radius = if narrow {
-                egui::CornerRadius { nw: r_corner, ne: r_corner, sw: 0, se: 0 }
-            } else {
-                egui::CornerRadius::same(r_corner)
-            };
-            let glass = crate::shader::glass_ready() && !theme::light();
-
-            if !narrow {
-                widgets::soft_shadow(ui, sheet.translate(vec2(0.0, 20.0)), f32::from(r_corner), 54.0, 0.64);
-                if !theme::light() {
-                    let halo = egui::epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 50,
-                        spread: 2,
-                        color: theme::with_alpha(accent, 0.24),
-                    };
-                    ui.painter().add(halo.as_shape(sheet, radius));
-                }
-            }
+            let r_corner = super::glass::coal::SHEET_RADIUS;
+            let glass = crate::shader::glass_ready() && dark_coal;
             if glass {
                 crate::shader::frost(
                     ui.painter(),
                     sheet,
-                    crate::shader::Frost { look: [26.0, 1.38, 1.06], radius: f32::from(r_corner), opacity: e, fade: 0.0 },
+                    crate::shader::Frost { look: [20.0, 0.55, 1.0], radius: r_corner, opacity: e, fade: 0.0 },
                 );
             }
-            let modal_fill = if theme::light() {
-                theme::menu_fill_solid()
+            if dark_coal {
+                let shadow = (!narrow).then_some((18.0, 48.0, 0.56));
+                super::glass::paint_coal_panel(ui.painter(), sheet, r_corner, e, shadow);
             } else {
-                let tinted = theme::lerp_color(Color32::from_rgb(13, 13, 20), accent, 0.11);
-                let alpha = if glass { 202 } else { 242 };
-                Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), alpha)
-            };
-            ui.painter().rect_filled(sheet, radius, modal_fill);
-            if !theme::light() {
-                let wash = Rect::from_min_size(sheet.min, vec2(sheet.width(), 176.0));
-                paint_rounded_top_vgradient(ui.painter(), wash, f32::from(r_corner), theme::with_alpha(accent, 0.14), Color32::TRANSPARENT);
-                let sheen = Rect::from_min_size(pos2(sheet.left() + sheet.width() * 0.45, sheet.top()), vec2(sheet.width() * 0.55, 110.0));
-                paint_rounded_top_vgradient(ui.painter(), sheen, f32::from(r_corner), theme::with_alpha(harmonic, 0.08), Color32::TRANSPARENT);
-                let spec_y = sheet.top() + 1.0;
-                let spec = Rect::from_min_max(pos2(sheet.left() + f32::from(r_corner), spec_y), pos2(sheet.right() - f32::from(r_corner), spec_y + 1.0));
-                super::shell::hgradient(ui.painter(), spec, Color32::TRANSPARENT, theme::with_alpha(Color32::WHITE, 0.24));
+                let rc = r_corner.round() as u8;
+                let radius = if narrow {
+                    egui::CornerRadius { nw: rc, ne: rc, sw: 0, se: 0 }
+                } else {
+                    egui::CornerRadius::same(rc)
+                };
+                if !narrow {
+                    widgets::soft_shadow(ui, sheet.translate(vec2(0.0, 20.0)), r_corner, 54.0, 0.42);
+                }
+                ui.painter().rect_filled(sheet, radius, theme::menu_fill_solid());
+                ui.painter().rect_stroke(sheet, radius, egui::Stroke::new(1.0, theme::glass(0.16)), egui::StrokeKind::Inside);
             }
-            let rim = if theme::light() {
-                theme::glass(0.16)
-            } else {
-                theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.45), 0.24)
-            };
-            ui.painter().rect_stroke(sheet, radius, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside);
             ui.interact(sheet, ui.scope_id().with("sheet"), Sense::click());
 
             let head_rect = Rect::from_min_size(sheet.min, vec2(sheet.width(), STUDIO_SETTINGS_HEAD));
-            settings_studio_header(app, ui, head_rect, narrow, accent, &group_last);
+            settings_studio_header(app, ui, head_rect, narrow, &group_last);
             let mut body_top = head_rect.bottom();
 
             if narrow {
@@ -7608,37 +7695,38 @@ fn studio_settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
                         .max_rect(Rect::from_min_size(pos2(sheet.left() + 16.0, body_top + 2.0), vec2((sheet.width() - 32.0).max(160.0), 96.0)))
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
-                studio_settings_search(app, &mut strip, accent);
+                studio_settings_search(app, &mut strip);
                 strip.add_space(8.0);
-                settings_group_capsule(app, &mut strip, accent, &group_last, true);
+                settings_group_capsule(app, &mut strip, &group_last, true);
                 body_top = strip.min_rect().bottom() + 8.0;
             }
 
             if !filtering() {
                 let ribbon_rect = Rect::from_min_size(pos2(sheet.left(), body_top), vec2(sheet.width(), 96.0));
-                let used_bottom = settings_subtab_ribbon(app, ui, ribbon_rect, accent, narrow);
+                let used_bottom = settings_subtab_ribbon(app, ui, ribbon_rect, narrow);
                 body_top = used_bottom;
             }
 
-            paint_feathered_hline(ui.painter(), sheet.x_range().min + 20.0, sheet.x_range().max - 20.0, body_top, accent);
+            paint_feathered_hline(ui.painter(), sheet.x_range().min + 20.0, sheet.x_range().max - 20.0, body_top);
             let body_rect = sheet.with_min_y(body_top + 1.0);
-            studio_settings_body(app, ui, body_rect, accent);
+            studio_settings_body(app, ui, body_rect, e, r_corner, narrow);
 
             if scrim.clicked() {
                 app.settings_open = false;
             }
         });
+    COAL_SETTINGS.set(false);
     FILTER.take();
 }
 
-fn paint_feathered_hline(painter: &egui::Painter, x0: f32, x1: f32, y: f32, accent: Color32) {
+fn paint_feathered_hline(painter: &egui::Painter, x0: f32, x1: f32, y: f32) {
     if x1 <= x0 + 4.0 {
         return;
     }
     let mid_col = if theme::light() {
         theme::glass_panel(0.11)
     } else {
-        theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.35), 0.13)
+        theme::with_alpha(Color32::WHITE, super::glass::coal::DIVIDER_ALPHA)
     };
     let mid = (x0 + x1) * 0.5;
     super::shell::hgradient(painter, Rect::from_min_max(pos2(x0, y), pos2(mid, y + 1.0)), Color32::TRANSPARENT, mid_col);
@@ -7654,7 +7742,7 @@ fn settings_header_layout(rect: Rect, narrow: bool, has_restart: bool) -> (Rect,
         let right = Rect::from_min_max(pos2(inner.right() - right_w, inner.top()), inner.max);
         return (left, None, right);
     }
-    let left_w = 186.0f32.min(inner.width() * 0.24);
+    let left_w = 140.0f32.min(inner.width() * 0.22);
     let right_w = (if has_restart { 326.0 } else { 244.0f32 }).min(inner.width() * 0.34);
     let left = Rect::from_min_max(inner.min, pos2(inner.left() + left_w, inner.bottom()));
     let right = Rect::from_min_max(pos2(inner.right() - right_w, inner.top()), inner.max);
@@ -7670,34 +7758,20 @@ fn settings_studio_header(
     ui: &mut Ui,
     rect: Rect,
     narrow: bool,
-    accent: Color32,
     group_last: &[SettingsTab; 4],
 ) {
     let why = restart_reasons(app);
     let (left_r, center_r, right_r) = settings_header_layout(rect, narrow, !why.is_empty());
+    let coal = coal_settings();
 
     let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let badge_w = 72.0;
-    let badge_h = 24.0;
-    let (badge, _) = left_ui.allocate_exact_size(vec2(badge_w, badge_h), Sense::hover());
-    let badge_fill = if theme::light() { theme::with_alpha(accent, 0.14) } else { theme::with_alpha(accent, 0.20) };
-    left_ui.painter().rect_filled(badge, badge_h * 0.5, badge_fill);
-    left_ui.painter().rect_stroke(badge, badge_h * 0.5, egui::Stroke::new(1.0, theme::with_alpha(accent, 0.44)), egui::StrokeKind::Inside);
-    left_ui.painter().circle_filled(pos2(badge.left() + 11.0, badge.center().y), 3.0, accent);
-    left_ui.painter().text(
-        pos2(badge.left() + 20.0, badge.center().y),
-        Align2::LEFT_CENTER,
-        "STUDIO",
-        theme::bold(10.5),
-        if theme::light() { theme::text() } else { theme::lerp_color(Color32::WHITE, accent, 0.25) },
-    );
-    left_ui.add_space(6.0);
     let title = if filtering() { tr!("settings-search-results") } else { tr!("settings-title") };
-    left_ui.label(RichText::new(title).font(theme::bold(17.5)).color(theme::text()));
+    let title_col = if coal { super::glass::coal::TEXT_PRIMARY } else { theme::text() };
+    left_ui.label(RichText::new(title).font(theme::bold(17.5)).color(title_col));
 
     if let Some(mid_r) = center_r {
         let mut mid_ui = ui.new_child(egui::UiBuilder::new().max_rect(mid_r).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)));
-        settings_group_capsule(app, &mut mid_ui, accent, group_last, false);
+        settings_group_capsule(app, &mut mid_ui, group_last, false);
     }
 
     let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_r).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -7706,9 +7780,15 @@ fn settings_studio_header(
     let ch_s = super::spring::animate_bool(ui.ctx(), close_resp.id.with("h"), close_resp.hovered(), super::spring::SpringConfig::BOUNCY);
     let ch = ch_s.clamp(0.0, 1.0);
     let close_draw = close_r.translate(vec2(0.0, -1.2 * ch_s));
-    right_ui.painter().circle_filled(close_draw.center(), close_draw.width() * 0.5, theme::glass(0.07 + 0.09 * ch));
-    right_ui.painter().circle_stroke(close_draw.center(), close_draw.width() * 0.5 - 0.5, egui::Stroke::new(1.0, theme::glass(0.14 + 0.14 * ch)));
-    widgets::icon_at(&right_ui, close_draw.center(), icon::X, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), ch));
+    if coal {
+        super::glass::paint_coal_pill(right_ui.painter(), close_draw, close_draw.width() * 0.5, ch, false, true, 1.0);
+        let x_col = theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, ch);
+        widgets::icon_at(&right_ui, close_draw.center(), icon::X, 15.0, x_col);
+    } else {
+        right_ui.painter().circle_filled(close_draw.center(), close_draw.width() * 0.5, theme::glass(0.07 + 0.09 * ch));
+        right_ui.painter().circle_stroke(close_draw.center(), close_draw.width() * 0.5 - 0.5, egui::Stroke::new(1.0, theme::glass(0.14 + 0.14 * ch)));
+        widgets::icon_at(&right_ui, close_draw.center(), icon::X, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), ch));
+    }
     if close_resp.clicked() {
         app.settings_open = false;
     }
@@ -7724,19 +7804,19 @@ fn settings_studio_header(
         let sw = right_ui.available_width().clamp(140.0, 198.0);
         let (s_slot, _) = right_ui.allocate_exact_size(vec2(sw, SETTINGS_SEARCH_H), Sense::hover());
         let mut s_ui = right_ui.new_child(egui::UiBuilder::new().max_rect(s_slot).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        studio_settings_search(app, &mut s_ui, accent);
+        studio_settings_search(app, &mut s_ui);
     }
 }
 
 fn settings_group_capsule(
     app: &mut App,
     ui: &mut Ui,
-    accent: Color32,
     group_last: &[SettingsTab; 4],
     full_width: bool,
 ) {
     let groups = SettingsTab::groups();
     let active_group = if filtering() { None } else { Some(app.settings_tab.group_index()) };
+    let coal = coal_settings();
     let pad_x = 4.0;
     let h = 38.0;
     let max_w = ui.available_width().max(220.0);
@@ -7759,9 +7839,13 @@ fn settings_group_capsule(
 
     let (capsule, _) = ui.allocate_exact_size(vec2(total_w, h), Sense::hover());
     let r = h * 0.5;
-    let cap_fill = if theme::light() { theme::glass(0.08) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 13) };
-    ui.painter().rect_filled(capsule, r, cap_fill);
-    ui.painter().rect_stroke(capsule, r, egui::Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
+    if coal {
+        super::glass::paint_coal_capsule(ui.painter(), capsule, r, 0.0, false, false, 0.92, None);
+    } else {
+        let cap_fill = theme::glass(0.08);
+        ui.painter().rect_filled(capsule, r, cap_fill);
+        ui.painter().rect_stroke(capsule, r, egui::Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
+    }
 
     let mut segs = [Rect::NOTHING; 4];
     let mut x = capsule.left() + pad_x;
@@ -7779,18 +7863,12 @@ fn settings_group_capsule(
         let raw_pill = Rect::from_min_size(pos2(capsule.left() + sx, target.top()), vec2(sw.max(24.0), target.height()));
         let pill_r = raw_pill.intersect(inner_bounds);
         let pr = pill_r.height() * 0.5;
-        let fill = if theme::light() {
-            theme::with_alpha(accent, 0.22)
+        if coal {
+            super::glass::paint_coal_capsule(ui.painter(), pill_r, pr, 0.0, true, true, 1.0, Some((2.0, 8.0, 0.28)));
         } else {
-            theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.72), 0.26)
-        };
-        ui.painter().rect_filled(pill_r, pr, fill);
-        ui.painter().rect_stroke(
-            pill_r,
-            pr,
-            egui::Stroke::new(1.0, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.50), 0.42)),
-            egui::StrokeKind::Inside,
-        );
+            ui.painter().rect_filled(pill_r, pr, theme::glass(0.16));
+            ui.painter().rect_stroke(pill_r, pr, egui::Stroke::new(1.0, theme::glass(0.24)), egui::StrokeKind::Inside);
+        }
     }
 
     let mut pick = None;
@@ -7801,9 +7879,20 @@ fn settings_group_capsule(
         let selected = active_group == Some(i);
         let h_s = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered() && !selected, super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
         if h_s > 0.01 {
-            ui.painter().rect_filled(seg, seg.height() * 0.5, theme::glass(0.07 * h_s));
+            let hov_col = if coal { theme::with_alpha(Color32::WHITE, 0.05 * h_s) } else { theme::glass(0.07 * h_s) };
+            ui.painter().rect_filled(seg, seg.height() * 0.5, hov_col);
         }
-        let col = if selected { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h_s * 0.85) };
+        let col = if coal {
+            if selected {
+                super::glass::coal::TEXT_PRIMARY
+            } else {
+                theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, h_s * 0.85)
+            }
+        } else if selected {
+            theme::text()
+        } else {
+            theme::lerp_color(theme::text_dim(), theme::text(), h_s * 0.85)
+        };
         let font = if selected { theme::semibold(12.5) } else { theme::regular(12.5) };
         let g = widgets::galley(ui, label, font, col, (seg.width() - 10.0).max(20.0));
         ui.painter().galley(pos2(seg.center().x - g.size().x * 0.5, seg.center().y - g.size().y * 0.5), g, col);
@@ -7816,9 +7905,10 @@ fn settings_group_capsule(
     }
 }
 
-fn settings_subtab_ribbon(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color32, narrow: bool) -> f32 {
+fn settings_subtab_ribbon(app: &mut App, ui: &mut Ui, rect: Rect, narrow: bool) -> f32 {
     let group_idx = app.settings_tab.group_index();
     let (_, tabs) = SettingsTab::groups()[group_idx];
+    let coal = coal_settings();
     let pad_x = if narrow { 16.0 } else { 24.0 };
     let inner = Rect::from_min_size(pos2(rect.left() + pad_x, rect.top() + 4.0), vec2((rect.width() - pad_x * 2.0).max(160.0), rect.height()));
     let mut ribbon = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -7839,24 +7929,34 @@ fn settings_subtab_ribbon(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color3
             let s = s_s.clamp(0.0, 1.0);
             let draw = slot.translate(vec2(0.0, -1.4 * h_s.max(-0.2)));
             let r = chip_h * 0.5;
-            let base_fill = if theme::light() { theme::glass(0.06 + 0.05 * h) } else { theme::glass(0.05 + 0.045 * h) };
-            let active_fill = theme::with_alpha(accent, if theme::light() { 0.22 } else { 0.24 });
-            let fill = theme::lerp_color(base_fill, active_fill, s);
-            ui.painter().rect_filled(draw, r, fill);
-            let stroke_col = theme::lerp_color(
-                theme::glass(0.11 + 0.08 * h),
-                theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.50), 0.55),
-                s,
-            );
-            ui.painter().rect_stroke(draw, r, egui::Stroke::new(1.0, stroke_col), egui::StrokeKind::Inside);
-            let icon_col = theme::lerp_color(
-                theme::lerp_color(theme::text_dim(), theme::text(), h),
-                if theme::light() { accent } else { theme::lerp_color(Color32::WHITE, accent, 0.35) },
-                s,
-            );
-            tab.paint_icon(ui, pos2(draw.left() + 19.0, draw.center().y), 14.5, icon_col);
-            let txt_col = theme::lerp_color(theme::text_dim(), theme::text(), h.max(s));
-            ui.painter().galley(pos2(draw.left() + 34.0, draw.center().y - g.size().y * 0.5), g, txt_col);
+            if coal {
+                let op = if selected { 1.0 } else { 0.86 + 0.10 * h };
+                super::glass::paint_coal_capsule(
+                    ui.painter(),
+                    draw,
+                    r,
+                    h,
+                    selected,
+                    true,
+                    op,
+                    selected.then_some((3.0, 10.0, 0.30)),
+                );
+                let col = if selected {
+                    super::glass::coal::TEXT_PRIMARY
+                } else {
+                    theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, h)
+                };
+                tab.paint_icon(ui, pos2(draw.left() + 19.0, draw.center().y), 14.5, col);
+                ui.painter().galley(pos2(draw.left() + 34.0, draw.center().y - g.size().y * 0.5), g, col);
+            } else {
+                let fill = theme::glass(0.06 + 0.05 * h + 0.10 * s);
+                ui.painter().rect_filled(draw, r, fill);
+                let stroke_col = theme::glass(0.11 + 0.08 * h + 0.14 * s);
+                ui.painter().rect_stroke(draw, r, egui::Stroke::new(1.0, stroke_col), egui::StrokeKind::Inside);
+                let col = theme::lerp_color(theme::text_dim(), theme::text(), h.max(s));
+                tab.paint_icon(ui, pos2(draw.left() + 19.0, draw.center().y), 14.5, col);
+                ui.painter().galley(pos2(draw.left() + 34.0, draw.center().y - g.size().y * 0.5), g, col);
+            }
             if resp.clicked() {
                 pick = Some(tab);
             }
@@ -7868,147 +7968,7 @@ fn settings_subtab_ribbon(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color3
     ribbon.min_rect().bottom() + 12.0
 }
 
-fn settings_tab_status(app: &App, tab: SettingsTab) -> Option<(String, bool)> {
-    match tab {
-        SettingsTab::Playback => Some((
-            if app.automix { "AutoMix AI · On".to_owned() } else if app.crossfade { "Crossfade · On".to_owned() } else { "Gapless".to_owned() },
-            app.automix,
-        )),
-        SettingsTab::Sound => Some((
-            if app.high_quality { "High Quality".to_owned() } else { "Standard Audio".to_owned() },
-            app.high_quality,
-        )),
-        SettingsTab::Equalizer => Some((
-            if app.eq_on {
-                crate::audio::eq::preset_name(&app.eq_gains)
-                    .map(|p| format!("EQ · {}", eq_preset_label(p)))
-                    .unwrap_or_else(|| "EQ · Custom".to_owned())
-            } else {
-                "EQ · Bypassed".to_owned()
-            },
-            app.eq_on,
-        )),
-        SettingsTab::Lyrics => Some(("Karaoke Sync".to_owned(), true)),
-        SettingsTab::Themes | SettingsTab::Appearance => Some(("Studio UI · On".to_owned(), true)),
-        SettingsTab::Mini => Some((
-            if app.auto_mini_on_focus_loss { "Auto-Mini · On".to_owned() } else { "Portrait Stage".to_owned() },
-            app.auto_mini_on_focus_loss,
-        )),
-        SettingsTab::Account => Some((
-            if app.logged_in {
-                app.account_name.clone().unwrap_or_else(|| "Connected".to_owned())
-            } else {
-                "Signed Out".to_owned()
-            },
-            app.logged_in,
-        )),
-        SettingsTab::Discord => Some((
-            if app.discord_enabled { "Rich Presence · On".to_owned() } else { "Rich Presence · Off".to_owned() },
-            app.discord_enabled,
-        )),
-        SettingsTab::Downloads => {
-            let n = app.downloads.as_ref().map_or(0, Vec::len);
-            Some((format!("{n} offline"), n > 0))
-        }
-        SettingsTab::About => Some((format!("v{}", crate::update::current_version()), true)),
-        _ => None,
-    }
-}
-
-fn settings_category_banner(app: &mut App, ui: &mut Ui, accent: Color32) {
-    let tab = app.settings_tab;
-    let w = ui.available_width();
-    let h = 76.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let radius = 22.0;
-    let harmonic = super::shell::shift_hue(accent, 28.0, 1.0);
-    if theme::light() {
-        ui.painter().rect_filled(rect, radius, theme::glass(0.06));
-        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
-    } else {
-        paint_rounded_hgradient(ui.painter(), rect, radius, |t| {
-            let c = theme::lerp_color(accent, harmonic, t);
-            let a = egui::lerp(0.20..=0.07, t);
-            theme::with_alpha(c, a)
-        });
-        ui.painter().rect_filled(rect, radius, theme::glass(0.035));
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(1.0, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.45), 0.24)),
-            egui::StrokeKind::Inside,
-        );
-    }
-
-    let med = Rect::from_center_size(pos2(rect.left() + 40.0, rect.center().y), Vec2::splat(44.0));
-    if !theme::light() {
-        let glow = egui::epaint::Shadow {
-            offset: [0, 2],
-            blur: 20,
-            spread: 0,
-            color: theme::with_alpha(accent, 0.36),
-        };
-        ui.painter().add(glow.as_shape(med, egui::CornerRadius::same(14)));
-    }
-    ui.painter().rect_filled(med, 14.0, theme::with_alpha(accent, if theme::light() { 0.20 } else { 0.28 }));
-    ui.painter().rect_stroke(
-        med,
-        14.0,
-        egui::Stroke::new(1.0, theme::with_alpha(theme::lerp_color(Color32::WHITE, accent, 0.35), 0.50)),
-        egui::StrokeKind::Inside,
-    );
-    tab.paint_icon(ui, med.center(), 20.0, if theme::light() { accent } else { theme::lerp_color(Color32::WHITE, accent, 0.15) });
-
-    let status = settings_tab_status(app, tab);
-    let right_reserve = if (status.is_some() || matches!(tab, SettingsTab::Appearance | SettingsTab::Themes)) && w >= 460.0 { 172.0 } else { 20.0 };
-    let text_x = med.right() + 16.0;
-    let text_w = (rect.right() - right_reserve - text_x).max(100.0);
-    let eyebrow = format!("{} · YTM-RS STUDIO", tab.group_label().to_uppercase());
-    widgets::text_at(
-        ui,
-        pos2(text_x, rect.center().y - 20.0),
-        &eyebrow,
-        theme::bold(10.5),
-        if theme::light() { theme::text_dim() } else { theme::lerp_color(theme::text_dim(), accent, 0.45) },
-        text_w,
-    );
-    widgets::text_at(ui, pos2(text_x, rect.center().y - 4.0), tab.label(), theme::bold(21.0), theme::text(), text_w);
-
-    if w >= 460.0 {
-        if matches!(tab, SettingsTab::Appearance | SettingsTab::Themes) {
-            // One-click switch back to Classic UI right from Appearance/Themes banner.
-            let label = "Switch to Classic UI";
-            let g = widgets::galley(ui, label, theme::semibold(12.0), Color32::PLACEHOLDER, 148.0);
-            let pw = (g.size().x + 26.0).min(162.0);
-            let ph = 30.0;
-            let pr = Rect::from_center_size(pos2(rect.right() - 18.0 - pw * 0.5, rect.center().y), vec2(pw, ph));
-            let resp = named(ui.interact(pr, ui.scope_id().with("studio-banner-classic"), Sense::click()), label)
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let h = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
-            ui.painter().rect_filled(pr, ph * 0.5, theme::glass(0.10 + 0.08 * h));
-            ui.painter().rect_stroke(pr, ph * 0.5, egui::Stroke::new(1.0, theme::glass(0.24 + 0.14 * h)), egui::StrokeKind::Inside);
-            ui.painter().galley(pr.center() - g.size() * 0.5, g, theme::text());
-            if resp.clicked() {
-                app.studio_ui = false;
-            }
-        } else if let Some((label, lit)) = status {
-            let g = widgets::galley(ui, &label, theme::semibold(12.0), Color32::PLACEHOLDER, 140.0);
-            let pw = (g.size().x + 28.0).min(156.0);
-            let ph = 28.0;
-            let pr = Rect::from_center_size(pos2(rect.right() - 18.0 - pw * 0.5, rect.center().y), vec2(pw, ph));
-            let pfill = if lit { theme::with_alpha(accent, if theme::light() { 0.18 } else { 0.24 }) } else { theme::glass(0.07) };
-            let pstroke = if lit { theme::with_alpha(accent, 0.48) } else { theme::glass(0.14) };
-            ui.painter().rect_filled(pr, ph * 0.5, pfill);
-            ui.painter().rect_stroke(pr, ph * 0.5, egui::Stroke::new(1.0, pstroke), egui::StrokeKind::Inside);
-            let dot_col = if lit { accent } else { theme::text_faint() };
-            ui.painter().circle_filled(pos2(pr.left() + 12.0, pr.center().y), 3.0, dot_col);
-            let txt_col = if lit && !theme::light() { theme::lerp_color(Color32::WHITE, accent, 0.20) } else { theme::text() };
-            ui.painter().galley(pos2(pr.left() + 21.0, pr.center().y - g.size().y * 0.5), g, txt_col);
-        }
-    }
-}
-
-fn studio_settings_body(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color32) {
+fn studio_settings_body(app: &mut App, ui: &mut Ui, rect: Rect, opacity: f32, r_corner: f32, narrow: bool) {
     let last_tab_id = egui::Id::unique("settings-last-tab");
     let enter_id = egui::Id::unique("settings-tab-enter");
     let cur_key = (filtering(), app.settings_tab as u8);
@@ -8031,7 +7991,9 @@ fn studio_settings_body(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color32)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     column.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let mut scrolled_top = 0.0f32;
     area.show_viewport(&mut column, |ui, viewport| {
+        scrolled_top = viewport.top();
         let w = ui.available_width();
         let col = (w - 48.0).clamp(0.0, SETTINGS_COLUMN);
         let side = ((w - col) / 2.0).min(127.0) as i8;
@@ -8052,12 +8014,11 @@ fn studio_settings_body(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color32)
                     });
                 }
             } else {
-                ui.add_space(18.0);
-                settings_category_banner(app, ui, accent);
+                ui.add_space(10.0);
                 FILTER.with_borrow_mut(|f| f.tab = app.settings_tab.label());
                 settings_tab(app, ui, app.settings_tab);
             }
-            ui.add_space(32.0);
+            ui.add_space(36.0);
         });
         if !filtering() {
             let h = ui.min_rect().height() + ui.spacing().item_spacing.y;
@@ -8067,24 +8028,55 @@ fn studio_settings_body(app: &mut App, ui: &mut Ui, rect: Rect, accent: Color32)
             }
         }
     });
+
+    if coal_settings() {
+        let fade_bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 34.0), rect.max);
+        super::glass::paint_rounded_bottom_vgradient(
+            ui.painter(),
+            fade_bottom,
+            if narrow { 0.0 } else { r_corner },
+            Color32::TRANSPARENT,
+            theme::with_alpha(super::glass::coal::SHEET_BOT, 0.95 * opacity),
+        );
+        if scrolled_top > 2.0 {
+            let fade_top = Rect::from_min_size(rect.min, vec2(rect.width(), 14.0));
+            super::shell::smooth_vgradient(
+                ui.painter(),
+                fade_top,
+                theme::with_alpha(super::glass::coal::SHEET_TOP, 0.85 * opacity),
+                Color32::TRANSPARENT,
+            );
+        }
+    }
 }
 
-fn studio_settings_search(app: &mut App, ui: &mut Ui, accent: Color32) {
+fn studio_settings_search(app: &mut App, ui: &mut Ui) {
     let (rect, field) = ui.allocate_exact_size(vec2(ui.available_width(), SETTINGS_SEARCH_H), Sense::click());
     let field = field.on_hover_cursor(egui::CursorIcon::Text);
     let edit_id = egui::Id::unique("settings-search");
     let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
     let f_s = super::spring::animate_bool(ui.ctx(), edit_id.with("focus"), focused, super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
     let r = rect.height() * 0.5;
-    let fill = if theme::light() {
-        theme::glass(0.08 + 0.04 * f_s)
+    let coal = coal_settings();
+    if coal {
+        super::glass::paint_coal_capsule(ui.painter(), rect, r, f_s, false, true, 1.0, None);
+        if f_s > 0.01 {
+            ui.painter().rect_stroke(
+                rect,
+                r,
+                egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.16 * f_s)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let icon_col = theme::lerp_color(super::glass::coal::TEXT_SECONDARY, super::glass::coal::TEXT_PRIMARY, f_s);
+        widgets::icon_at(ui, pos2(rect.left() + 15.0, rect.center().y), icon::SEARCH, 13.5, icon_col);
     } else {
-        theme::lerp_color(theme::glass(0.07), theme::with_alpha(accent, 0.16), f_s * 0.65)
-    };
-    let stroke = theme::lerp_color(theme::glass(0.14), theme::with_alpha(accent, 0.65), f_s);
-    ui.painter().rect_filled(rect, r, fill);
-    ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-    widgets::icon_at(ui, pos2(rect.left() + 15.0, rect.center().y), icon::SEARCH, 13.5, theme::lerp_color(theme::text_dim(), accent, f_s * 0.7));
+        let fill = theme::glass(0.08 + 0.04 * f_s);
+        let stroke = theme::glass(0.14 + 0.16 * f_s);
+        ui.painter().rect_filled(rect, r, fill);
+        ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        widgets::icon_at(ui, pos2(rect.left() + 15.0, rect.center().y), icon::SEARCH, 13.5, theme::text_dim());
+    }
     let clearable = !app.settings_query.is_empty();
     let end = rect.right() - 32.0;
     let inner = Rect::from_min_max(pos2(rect.left() + 30.0, rect.top() + 3.0), pos2(end, rect.bottom() - 3.0));
@@ -8104,7 +8096,7 @@ fn studio_settings_search(app: &mut App, ui: &mut Ui, accent: Color32) {
         let resp = named(ui.interact(x, ui.scope_id().with("settings-clear"), Sense::click()), tr!("settings-clear")).on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = super::spring::animate_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), super::spring::SpringConfig::SNAPPY).clamp(0.0, 1.0);
         if h > 0.01 {
-            ui.painter().circle_filled(x.center(), 11.0, theme::glass(0.12 * h));
+            ui.painter().circle_filled(x.center(), 11.0, theme::with_alpha(Color32::WHITE, 0.10 * h));
         }
         widgets::icon_at(ui, x.center(), icon::X, 12.5, theme::lerp_color(theme::text_dim(), theme::text(), h));
         if resp.clicked() {
@@ -8113,9 +8105,15 @@ fn studio_settings_search(app: &mut App, ui: &mut Ui, accent: Color32) {
         }
     } else if !edit.has_focus() {
         let key = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(18.0, 18.0));
-        ui.painter().rect_filled(key, 5.0, theme::glass(0.07));
-        ui.painter().rect_stroke(key, 5.0, egui::Stroke::new(1.0, theme::glass(0.18)), egui::StrokeKind::Inside);
-        ui.painter().text(key.center(), Align2::CENTER_CENTER, "/", theme::semibold(11.0), theme::text_faint());
+        if coal {
+            ui.painter().rect_filled(key, 5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 12));
+            ui.painter().rect_stroke(key, 5.0, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.11)), egui::StrokeKind::Inside);
+            ui.painter().text(key.center(), Align2::CENTER_CENTER, "/", theme::semibold(11.0), super::glass::coal::TEXT_SECONDARY);
+        } else {
+            ui.painter().rect_filled(key, 5.0, theme::glass(0.07));
+            ui.painter().rect_stroke(key, 5.0, egui::Stroke::new(1.0, theme::glass(0.18)), egui::StrokeKind::Inside);
+            ui.painter().text(key.center(), Align2::CENTER_CENTER, "/", theme::semibold(11.0), theme::text_faint());
+        }
     }
     if field.clicked() || (!ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Slash))) {
         edit.request_focus();
@@ -8123,111 +8121,6 @@ fn studio_settings_search(app: &mut App, ui: &mut Ui, accent: Color32) {
     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.settings_query.clear();
     }
-}
-
-fn rounded_hgradient_shape(rect: Rect, radius: f32, color_at: impl Fn(f32) -> Color32) -> egui::Shape {
-    let w = rect.width();
-    let h = rect.height();
-    if w <= 0.5 || h <= 0.5 {
-        return egui::Shape::Noop;
-    }
-    let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
-    let mut xs: Vec<f32> = Vec::with_capacity(40);
-    const ARC_STEPS: usize = 6;
-    if r > 0.5 {
-        for i in 0..=ARC_STEPS {
-            let a = std::f32::consts::FRAC_PI_2 * (i as f32 / ARC_STEPS as f32);
-            xs.push(rect.left() + r * (1.0 - a.cos()));
-        }
-    } else {
-        xs.push(rect.left());
-    }
-    let mid_l = rect.left() + r;
-    let mid_r = rect.right() - r;
-    const MID_STEPS: usize = 16;
-    for i in 1..MID_STEPS {
-        let t = i as f32 / MID_STEPS as f32;
-        xs.push(egui::lerp(mid_l..=mid_r, t));
-    }
-    if r > 0.5 {
-        for i in 0..=ARC_STEPS {
-            let a = std::f32::consts::FRAC_PI_2 * (i as f32 / ARC_STEPS as f32);
-            xs.push(rect.right() - r + r * a.sin());
-        }
-    } else {
-        xs.push(rect.right());
-    }
-    let mut mesh = egui::Mesh::default();
-    for (i, x) in xs.into_iter().enumerate() {
-        let inset = if r > 0.5 && x < rect.left() + r {
-            let dx = (rect.left() + r) - x;
-            r - (r * r - dx * dx).max(0.0).sqrt()
-        } else if r > 0.5 && x > rect.right() - r {
-            let dx = x - (rect.right() - r);
-            r - (r * r - dx * dx).max(0.0).sqrt()
-        } else {
-            0.0
-        };
-        let t = ((x - rect.left()) / w).clamp(0.0, 1.0);
-        let c = color_at(t);
-        mesh.colored_vertex(pos2(x, rect.top() + inset), c);
-        mesh.colored_vertex(pos2(x, rect.bottom() - inset), c);
-        if i > 0 {
-            let at = (i * 2) as u32;
-            mesh.add_triangle(at - 2, at - 1, at);
-            mesh.add_triangle(at - 1, at + 1, at);
-        }
-    }
-    egui::Shape::mesh(mesh)
-}
-
-fn paint_rounded_hgradient(painter: &egui::Painter, rect: Rect, radius: f32, color_at: impl Fn(f32) -> Color32) {
-    painter.add(rounded_hgradient_shape(rect, radius, color_at));
-}
-
-fn paint_rounded_top_vgradient(painter: &egui::Painter, rect: Rect, top_radius: f32, top: Color32, bottom: Color32) {
-    let w = rect.width();
-    let h = rect.height();
-    if w <= 0.5 || h <= 0.5 {
-        return;
-    }
-    let r = top_radius.min(w * 0.5).min(h).max(0.0);
-    let mut ys: Vec<f32> = Vec::with_capacity(24);
-    const ARC_STEPS: usize = 6;
-    if r > 0.5 {
-        for i in 0..=ARC_STEPS {
-            let a = std::f32::consts::FRAC_PI_2 * (i as f32 / ARC_STEPS as f32);
-            ys.push(rect.top() + r * (1.0 - a.cos()));
-        }
-    } else {
-        ys.push(rect.top());
-    }
-    let below_r = rect.top() + r;
-    const BODY_STEPS: usize = 10;
-    for i in 1..=BODY_STEPS {
-        let t = i as f32 / BODY_STEPS as f32;
-        ys.push(egui::lerp(below_r..=rect.bottom(), t));
-    }
-    let mut mesh = egui::Mesh::default();
-    for (i, y) in ys.into_iter().enumerate() {
-        let inset = if r > 0.5 && y < rect.top() + r {
-            let dy = (rect.top() + r) - y;
-            r - (r * r - dy * dy).max(0.0).sqrt()
-        } else {
-            0.0
-        };
-        let t = ((y - rect.top()) / h).clamp(0.0, 1.0);
-        let s = t * t * (3.0 - 2.0 * t);
-        let c = top.lerp_to_gamma(bottom, s);
-        mesh.colored_vertex(pos2(rect.left() + inset, y), c);
-        mesh.colored_vertex(pos2(rect.right() - inset, y), c);
-        if i > 0 {
-            let at = (i * 2) as u32;
-            mesh.add_triangle(at - 2, at - 1, at);
-            mesh.add_triangle(at - 1, at + 1, at);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 #[cfg(test)]

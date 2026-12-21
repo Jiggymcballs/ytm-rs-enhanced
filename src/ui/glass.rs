@@ -70,6 +70,25 @@ pub(super) mod coal {
     pub(in crate::ui) const PILL_COAL_REST_ALPHA: f32 = 0.94;
     pub(in crate::ui) const PILL_COAL_HOVER_ALPHA: f32 = 0.96;
     pub(in crate::ui) const PILL_COAL_ACTIVE_ALPHA: f32 = 0.97;
+    /// Settings modal sheet matte black coal tokens (`~0.82` opacity lets a subtle whisper
+    /// of the live backdrop breathe through without navy/plum cast).
+    pub(in crate::ui) const SHEET_TOP: Color32 = Color32::from_rgb(19, 19, 23);
+    pub(in crate::ui) const SHEET_BOT: Color32 = Color32::from_rgb(11, 11, 14);
+    pub(in crate::ui) const SHEET_ALPHA: f32 = 0.82;
+    pub(in crate::ui) const SHEET_GRAIN_ALPHA: f32 = 0.042;
+    pub(in crate::ui) const SHEET_HAIRLINE_ALPHA: f32 = 0.070;
+    pub(in crate::ui) const SHEET_TOP_SHEEN_ALPHA: f32 = 0.080;
+    pub(in crate::ui) const SHEET_RADIUS: f32 = 20.0;
+    /// Neutral dark backdrop scrim behind the Settings modal sheet (no blue cast).
+    pub(in crate::ui) const SCRIM_COLOR: Color32 = Color32::from_rgb(4, 4, 6);
+    /// Ultra-faint neutral row divider hairline alpha inside the Settings sheet.
+    pub(in crate::ui) const DIVIDER_ALPHA: f32 = 0.062;
+    /// Monochrome bead-blasted coal toggle switch track colors and thumb.
+    pub(in crate::ui) const TOGGLE_OFF_TOP: Color32 = Color32::from_rgb(18, 18, 22);
+    pub(in crate::ui) const TOGGLE_OFF_BOT: Color32 = Color32::from_rgb(13, 13, 17);
+    pub(in crate::ui) const TOGGLE_ON_TOP: Color32 = Color32::from_rgb(56, 56, 66);
+    pub(in crate::ui) const TOGGLE_ON_BOT: Color32 = Color32::from_rgb(44, 44, 52);
+    pub(in crate::ui) const TOGGLE_THUMB: Color32 = TEXT_PRIMARY;
 }
 
 /// Visual recipe for a frosted-glass surface.
@@ -300,6 +319,181 @@ pub(super) fn paint_coal_pill(
         opacity,
         Some((4.0, 14.0, 0.34)),
     );
+}
+
+/// Paints a slightly translucent bead-blasted matte black coal panel (such as the Settings
+/// modal sheet) reusing the cached `coal-bead-grain-tex`, physical-pixel UV scaling, `0.5 px`
+/// AA fringe ring, subtle inner bottom recess, neutral hairline, and faint dry top highlight.
+pub(super) fn paint_coal_panel(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    opacity: f32,
+    shadow: Option<(f32, f32, f32)>,
+) {
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.004 || !rect.is_positive() {
+        return;
+    }
+    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if theme::light() {
+        painter.rect_filled(rect, r, theme::menu_fill_solid());
+        return;
+    }
+
+    // 1. Optional soft neutral dark drop shadow (no accent halo).
+    if let Some((oy, blur, alpha)) = shadow {
+        let sa = alpha * op * op;
+        if sa > 0.003 {
+            let s = egui::epaint::Shadow {
+                offset: [0, oy.round() as i8],
+                blur: blur.clamp(0.0, 255.0) as u8,
+                spread: 0,
+                color: theme::shade(sa),
+            };
+            painter.add(s.as_shape(rect, egui::CornerRadius::same(r.round() as u8)));
+        }
+    }
+
+    // 2. Slightly translucent deep matte black coal gradient fill with 0.5 px AA fringe.
+    let fill_mesh = rounded_coal_gradient_mesh(rect, r, coal::SHEET_TOP, coal::SHEET_BOT, coal::SHEET_ALPHA * op);
+    painter.add(Shape::mesh(fill_mesh));
+
+    // 3. Restrained seamless bead-blasted grain in consistent physical-pixel space.
+    let ga = coal::SHEET_GRAIN_ALPHA * op;
+    if ga > 0.001 {
+        let ctx = painter.ctx();
+        let grain = coal_grain_texture(ctx);
+        let grain_mesh = rounded_coal_grain_mesh(rect, r, ga, ctx.pixels_per_point(), grain.id());
+        painter.add(Shape::mesh(grain_mesh));
+    }
+
+    // 4. Subtle dark inner bottom recess for tactile dry depth.
+    if rect.width() >= 4.0 && rect.height() >= 4.0 {
+        let recess_a = coal::BOTTOM_RECESS_ALPHA * 0.75 * op;
+        if recess_a > 0.003 {
+            let recess = bottom_recess_mesh(rect, r, 1.0, recess_a);
+            painter.add(Shape::mesh(recess));
+        }
+    }
+
+    // 5. Whisper-thin neutral outer hairline stroke.
+    let ha = coal::SHEET_HAIRLINE_ALPHA * op;
+    if ha > 0.002 {
+        painter.rect_stroke(
+            rect,
+            r,
+            egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, ha)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    // 6. Faint dry top inner highlight.
+    if rect.width() >= 4.0 && rect.height() >= 4.0 {
+        let ta = coal::SHEET_TOP_SHEEN_ALPHA * op;
+        if ta > 0.002 {
+            let rim = directional_rim_mesh(rect, r, 1.0, ta, 0.0, 0.0, false);
+            painter.add(Shape::mesh(rim));
+        }
+    }
+}
+
+/// Paints a monochrome bead-blasted coal toggle switch track interpolating smoothly between
+/// deep matte black coal (OFF) and subtle lifted slate-graphite coal (ON).
+pub(super) fn paint_coal_toggle_track(
+    painter: &egui::Painter,
+    rect: Rect,
+    on_t: f32,
+    hover: f32,
+    opacity: f32,
+) {
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.004 || !rect.is_positive() {
+        return;
+    }
+    let t = on_t.clamp(0.0, 1.0);
+    let h = hover.clamp(0.0, 1.0);
+    let r = rect.height() * 0.5;
+    let lift = |c: Color32| {
+        let add = (4.0 * h).round() as u8;
+        Color32::from_rgb(
+            c.r().saturating_add(add),
+            c.g().saturating_add(add),
+            c.b().saturating_add(add),
+        )
+    };
+    let top_c = lift(theme::lerp_color(coal::TOGGLE_OFF_TOP, coal::TOGGLE_ON_TOP, t));
+    let bot_c = lift(theme::lerp_color(coal::TOGGLE_OFF_BOT, coal::TOGGLE_ON_BOT, t));
+    let fill_mesh = rounded_coal_gradient_mesh(rect, r, top_c, bot_c, 0.96 * op);
+    painter.add(Shape::mesh(fill_mesh));
+
+    if rect.width() >= 20.0 {
+        let ga = 0.028 * op;
+        if ga > 0.001 {
+            let ctx = painter.ctx();
+            let grain = coal_grain_texture(ctx);
+            let grain_mesh = rounded_coal_grain_mesh(rect, r, ga, ctx.pixels_per_point(), grain.id());
+            painter.add(Shape::mesh(grain_mesh));
+        }
+    }
+
+    let rim_a = (egui::lerp(0.085..=0.20, t) + 0.04 * h) * op;
+    painter.rect_stroke(
+        rect,
+        r,
+        egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, rim_a)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Paints a smooth vertical gradient mesh whose bottom corners curve inward with `bottom_radius`,
+/// keeping scroll-edge fades cleanly tucked inside rounded modal panels.
+pub(super) fn paint_rounded_bottom_vgradient(
+    painter: &egui::Painter,
+    rect: Rect,
+    bottom_radius: f32,
+    top: Color32,
+    bottom: Color32,
+) {
+    let w = rect.width();
+    let h = rect.height();
+    if w <= 0.5 || h <= 0.5 {
+        return;
+    }
+    let r = bottom_radius.min(w * 0.5).min(h).max(0.0);
+    let mut ys: Vec<f32> = Vec::with_capacity(COAL_CORNER_STEPS + 12);
+    let body_end = rect.bottom() - r;
+    const BODY_STEPS: usize = 8;
+    for i in 0..=BODY_STEPS {
+        let t = i as f32 / BODY_STEPS as f32;
+        ys.push(egui::lerp(rect.top()..=body_end, t));
+    }
+    if r > 0.5 {
+        for i in 1..=COAL_CORNER_STEPS {
+            let a = std::f32::consts::FRAC_PI_2 * (i as f32 / COAL_CORNER_STEPS as f32);
+            ys.push(body_end + r * a.sin());
+        }
+    }
+    let mut mesh = Mesh::default();
+    for (i, y) in ys.into_iter().enumerate() {
+        let inset = if r > 0.5 && y > body_end {
+            let dy = y - body_end;
+            r - (r * r - dy * dy).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        let t = ((y - rect.top()) / h).clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        let c = top.lerp_to_gamma(bottom, s);
+        mesh.colored_vertex(pos2(rect.left() + inset, y), c);
+        mesh.colored_vertex(pos2(rect.right() - inset, y), c);
+        if i > 0 {
+            let at = (i * 2) as u32;
+            mesh.add_triangle(at - 2, at - 1, at);
+            mesh.add_triangle(at - 1, at + 1, at);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Paints a frosted-glass surface over `rect` using `spec`.
