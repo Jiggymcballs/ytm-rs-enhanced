@@ -2812,6 +2812,7 @@ pub(super) fn stage_karaoke_bar(
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             "stage-fx-preview".hash(&mut hasher);
+            app.lyric_fx_preview.scene_key().hash(&mut hasher);
             app.theme_id.hash(&mut hasher);
             app.lyric_prefs.look.hash(&mut hasher);
             font_px.to_bits().hash(&mut hasher);

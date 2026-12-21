@@ -2625,7 +2625,11 @@ impl View {
                     } else {
                         if self.effects && three_stage && !is_stage_active {
                             self.fx.begin_page_layer_paint(i);
+                            let main_y = b.words.first().map(|w| w.pos.y);
                             for (wi, w) in b.words.iter().enumerate() {
+                                if main_y.is_some_and(|my| (w.pos.y - my).abs() > 0.5) {
+                                    continue;
+                                }
                                 let screen_box = xf.rect(Rect::from_min_size(w.pos, vec2(w.w, w.h)));
                                 if screen_box.is_positive() {
                                     self.fx.record_page_layer_word_rect(i, wi, screen_box);

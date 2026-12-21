@@ -1349,24 +1349,27 @@ struct ActiveLineFx {
 }
 
 impl ActiveLineFx {
+    /// Returns the screen rect of the first matched group that has already been sung
+    /// (or any recorded group when `is_retained`), preventing unsung ambient leakage.
+    fn sung_keyword_rect(&self, last_song_t: f64, is_retained: bool) -> Option<Rect> {
+        self.matched_groups
+            .iter()
+            .filter(|&&gi| is_retained || self.line_synced || last_song_t >= self.group_times[gi].0)
+            .filter_map(|&gi| self.keyword_rects.get(gi).copied().flatten())
+            .next()
+    }
+
     /// Returns the exact screen-space anchor for this effect's ambient particles without
     /// drifting to `bar.center()`.
     fn ambient_anchor(&self, last_song_t: f64, bar: Rect, is_retained: bool) -> Option<Pos2> {
         match self.kind.staging() {
-            MotifStaging::BackdropRight => Some(pos2(bar.right() - bar.height() * 0.14, bar.center().y)),
+            MotifStaging::BackdropRight => Some(backdrop_right_center(bar)),
             MotifStaging::WordAnchored => self
-                .matched_groups
-                .iter()
-                .filter(|&&gi| is_retained || self.line_synced || last_song_t >= self.group_times[gi].0)
-                .filter_map(|&gi| self.keyword_rects.get(gi).copied().flatten().map(|r| r.center()))
-                .next()
+                .sung_keyword_rect(last_song_t, is_retained)
+                .map(|r| r.center())
                 .or(self.gap_screen_center),
             _ => self.gap_screen_center.or_else(|| {
-                self.matched_groups
-                    .iter()
-                    .filter(|&&gi| is_retained || self.line_synced || last_song_t >= self.group_times[gi].0)
-                    .filter_map(|&gi| self.keyword_rects.get(gi).copied().flatten().map(|r| r.center()))
-                    .next()
+                self.sung_keyword_rect(last_song_t, is_retained).map(|r| r.center())
             }),
         }
     }
@@ -1717,7 +1720,14 @@ impl State {
                 l.alpha = move_toward(l.alpha, l.target_alpha, dt / 0.28);
             }
             if playing {
-                if let Some(target) = self.active.iter().find_map(|a| a.gap_screen_center) {
+                let vortex_target = self.last_bar_rect.and_then(|bar| {
+                    self.active.iter().find_map(|a| {
+                        matches!(a.kind, EffectKind::Portal | EffectKind::Blackhole)
+                            .then(|| a.ambient_anchor(self.last_song_t, bar, false))
+                            .flatten()
+                    })
+                });
+                if let Some(target) = vortex_target {
                     let step_dt = dt.clamp(0.0, 0.05);
                     for p in self.particles.items_mut() {
                         if matches!(p.shape, ParticleShape::PortalSpark | ParticleShape::BlackholeStreak) {
@@ -2912,8 +2922,6 @@ impl State {
         } else {
             (bar.width() * 0.14).clamp(24.0, 52.0)
         };
-        let xs = [bar.left(), bar.left() + feather, bar.right() - feather, bar.right()];
-        let edge = Color32::TRANSPARENT;
 
         // Full-bar atmospheric layers behind text.
         if matches!(self.scrim_kind, Some(EffectKind::Rain | EffectKind::Ghost)) {
@@ -2927,26 +2935,7 @@ impl State {
                 let creep = if self.reduced_motion { 1.0 } else { 0.85 + 0.15 * (self.phase * 1.4).sin() };
                 theme::with_alpha(Color32::from_rgb(168, 182, 204), 0.17 * a * creep)
             };
-            let mut mist = Mesh::default();
-            let my = [mist_top, mist_peak_y, mist_end_y];
-            for (yi, &y) in my.iter().enumerate() {
-                let vy = if yi == 1 { 1.0 } else { 0.0 };
-                for (xi, &x) in xs.iter().enumerate() {
-                    let vx = if xi == 0 || xi == 3 { 0.0 } else { 1.0 };
-                    mist.colored_vertex(pos2(x, y), if vx * vy > 0.0 { mist_col } else { edge });
-                }
-            }
-            for yi in 0..2u32 {
-                for xi in 0..3u32 {
-                    let i0 = yi * 4 + xi;
-                    let i1 = i0 + 1;
-                    let i2 = i0 + 4;
-                    let i3 = i2 + 1;
-                    mist.add_triangle(i0, i1, i3);
-                    mist.add_triangle(i0, i3, i2);
-                }
-            }
-            shapes.push(Shape::mesh(mist));
+            shapes.push(feathered_bar_band(bar, mist_top, mist_peak_y, mist_end_y, feather, mist_col));
         }
 
         match self.scrim_kind {
@@ -2967,25 +2956,13 @@ impl State {
             Some(EffectKind::City) => {
                 // Full-bar soft atmospheric wash (warm amber left + cool cyan right) so short lines
                 // like "All of the lights" fill the entire glass bar evenly while word highlights stay tight.
-                let cy = bar.center().y;
-                let rx = bar.width() * 0.42;
-                let ry = bar.height() * 0.56;
-                shapes.push(radial_glow_shape(
-                    pos2(bar.left() + bar.width() * 0.28, cy),
-                    rx,
-                    ry,
-                    theme::with_alpha(Color32::from_rgb(255, 196, 108), 0.11 * a),
-                    Color32::TRANSPARENT,
-                    24,
-                ));
-                shapes.push(radial_glow_shape(
-                    pos2(bar.left() + bar.width() * 0.72, cy),
-                    rx,
-                    ry,
-                    theme::with_alpha(Color32::from_rgb(98, 212, 255), 0.12 * a),
-                    Color32::TRANSPARENT,
-                    24,
-                ));
+                full_bar_wash_dual(
+                    &mut shapes,
+                    bar,
+                    Color32::from_rgb(255, 196, 108),
+                    Color32::from_rgb(98, 212, 255),
+                    a,
+                );
             }
             Some(EffectKind::Sleep) => {
                 let c = bar.center();
@@ -3097,7 +3074,7 @@ impl State {
                 // Re-staged former split-gap motifs placed strictly behind glyphs (zero text split).
                 match active.kind.staging() {
                     MotifStaging::BackdropRight if !active.lane_suppressed => {
-                        let rc = pos2(bar.right() - bar.height() * 0.14, bar.center().y);
+                        let rc = backdrop_right_center(bar);
                         let r_big = (bar.height() * 0.54).clamp(36.0, 62.0);
                         let alpha = ignite * (0.28 + 0.14 * a);
                         match active.kind {
@@ -3325,10 +3302,10 @@ impl State {
                 for &gi in &active.matched_groups {
                     let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
                     let (w_start, _) = active.group_times[gi];
-                    if !active.line_synced && self.last_song_t < w_start {
+                    if !is_retained && !active.line_synced && self.last_song_t < w_start {
                         continue;
                     }
-                    let elapsed = if active.line_synced { 0.3 } else { (self.last_song_t - w_start).max(0.0) as f32 };
+                    let elapsed = if is_retained || active.line_synced { 0.3 } else { (self.last_song_t - w_start).max(0.0) as f32 };
                     match active.kind {
                         EffectKind::Stars => {
                             let tw = if reduced { 0.85 } else { 0.7 + 0.3 * (phase * 4.2 + gi as f32).sin().abs() };
@@ -3509,170 +3486,17 @@ impl State {
             self.spawn_ambient_for(layer_idx, bar, fx_clip);
         }
 
-        // Paint effect-specific foreground motifs & lines.
+        // Paint effect-specific foreground motifs & lines for retained page layers and active effects.
+        for layer in &self.page_layers {
+            let l_ignite = ease_out_cubic(layer.alpha);
+            if l_ignite > 0.01 {
+                self.paint_foreground_motifs(&clipped, &layer.fx, fx_clip, l_ignite, true);
+            }
+        }
         for active in &self.active {
             let ignite = ease_out_cubic(active.ignite);
-            let phase = self.phase;
-            let reduced = self.reduced_motion;
-            match active.kind {
-                EffectKind::Sun
-                | EffectKind::Heart
-                | EffectKind::World
-                | EffectKind::Moon
-                | EffectKind::Crown
-                | EffectKind::Time
-                | EffectKind::Bloom
-                | EffectKind::Galaxy
-                | EffectKind::Halo
-                | EffectKind::Arcane
-                | EffectKind::Portal
-                | EffectKind::Blackhole
-                | EffectKind::Phoenix
-                | EffectKind::Firework
-                | EffectKind::Butterfly
-                | EffectKind::Vinyl
-                | EffectKind::Compass
-                | EffectKind::Euphoria => {
-                    // Former split-gap motifs are now staged in `paint_mid_back` so sentences
-                    // remain unbroken and soft glows bleed naturally outward into `fx_clip`.
-                }
-                EffectKind::Chains => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        if !active.line_synced && self.last_song_t < w_start {
-                            continue;
-                        }
-                        let elapsed = if active.line_synced { 0.35 } else { (self.last_song_t - w_start).max(0.0) as f32 };
-                        paint_chains_baseline(&clipped, kw_rect, fx_clip, elapsed, ignite, reduced);
-                    }
-                }
-                EffectKind::Mercury => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        if !active.line_synced && self.last_song_t < w_start {
-                            continue;
-                        }
-                        paint_mercury_beads(&clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
-                    }
-                }
-                EffectKind::Bass => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        let elapsed = if active.line_synced {
-                            active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
-                        } else if self.last_song_t >= w_start {
-                            (self.last_song_t - w_start) as f32
-                        } else {
-                            continue;
-                        };
-                        if elapsed <= 0.52 || reduced {
-                            paint_bass_shockwaves(&clipped, kw_rect, fx_clip, elapsed, reduced);
-                        }
-                    }
-                }
-                EffectKind::Slash => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        let elapsed = if active.line_synced {
-                            active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
-                        } else if self.last_song_t >= w_start {
-                            (self.last_song_t - w_start) as f32
-                        } else {
-                            continue;
-                        };
-                        if elapsed <= 0.40 || reduced {
-                            paint_slash_arc(&clipped, kw_rect, elapsed, gi, reduced);
-                        }
-                    }
-                }
-                EffectKind::Wave | EffectKind::Wind | EffectKind::Speed => {}
-                EffectKind::Shatter => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        let elapsed = if active.line_synced {
-                            active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
-                        } else if self.last_song_t >= w_start {
-                            (self.last_song_t - w_start) as f32
-                        } else {
-                            continue;
-                        };
-                        if elapsed <= 0.50 || reduced {
-                            paint_shatter_fractures(&clipped, kw_rect, fx_clip, elapsed, gi, reduced);
-                        }
-                    }
-                }
-                EffectKind::Abyss => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        if !active.line_synced && self.last_song_t < w_start {
-                            continue;
-                        }
-                        paint_abyss_ripples(&clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
-                    }
-                }
-                EffectKind::Lightning => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        let elapsed = if active.line_synced {
-                            active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
-                        } else if self.last_song_t >= w_start {
-                            (self.last_song_t - w_start) as f32
-                        } else {
-                            continue;
-                        };
-                        if elapsed <= 0.44 || reduced {
-                            paint_lightning_arc(&clipped, kw_rect, fx_clip, elapsed, gi, reduced);
-                        }
-                    }
-                }
-                EffectKind::Glitch => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        if !active.line_synced && self.last_song_t < w_start {
-                            continue;
-                        }
-                        let elapsed = if active.line_synced { 0.35 } else { (self.last_song_t - w_start).max(0.0) as f32 };
-                        paint_glitch_scanlines(&clipped, kw_rect, elapsed, phase, gi, ignite, reduced);
-                    }
-                }
-                EffectKind::Crimson => {
-                    for &gi in &active.matched_groups {
-                        let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
-                        let (w_start, _) = active.group_times[gi];
-                        if !active.line_synced && self.last_song_t < w_start {
-                            continue;
-                        }
-                        paint_crimson_beads(&clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
-                    }
-                }
-                EffectKind::Stars
-                | EffectKind::Disintegrate
-                | EffectKind::Float
-                | EffectKind::Fire
-                | EffectKind::Rain
-                | EffectKind::Snow
-                | EffectKind::Aurora
-                | EffectKind::Ghost
-                | EffectKind::Smoke
-                | EffectKind::Fortune
-                | EffectKind::Sunset
-                | EffectKind::City
-                | EffectKind::Toxic
-                | EffectKind::Party
-                | EffectKind::Code
-                | EffectKind::Forest
-                | EffectKind::Ink
-                | EffectKind::Velvet
-                | EffectKind::Sandstorm
-                | EffectKind::Sleep => {}
+            if ignite > 0.01 {
+                self.paint_foreground_motifs(&clipped, active, fx_clip, ignite, false);
             }
         }
 
@@ -3710,12 +3534,8 @@ impl State {
             } else {
                 1.0
             };
-            let top_fade = ((p.pos.y - fx_clip.top()) / v_fade_band).clamp(0.0, 1.0);
-            let bot_fade = ((fx_clip.bottom() - p.pos.y) / v_fade_band).clamp(0.0, 1.0);
-            let left_fade = ((p.pos.x - fx_clip.left()) / h_fade_band).clamp(0.0, 1.0);
-            let right_fade = ((fx_clip.right() - p.pos.x) / h_fade_band).clamp(0.0, 1.0);
-            let edge_mul = top_fade * bot_fade * left_fade * right_fade;
-            let alpha = (env * twinkle * edge_mul * edge_mul.sqrt()).clamp(0.0, 1.0);
+            let edge_mul = edge_fade_4(p.pos, fx_clip, h_fade_band, v_fade_band);
+            let alpha = (env * twinkle * edge_mul).clamp(0.0, 1.0);
             if alpha <= 0.01 {
                 continue;
             }
@@ -3867,11 +3687,149 @@ impl State {
         }
     }
 
+    fn paint_foreground_motifs(&self, clipped: &egui::Painter, active: &ActiveLineFx, fx_clip: Rect, ignite: f32, is_retained: bool) {
+        let phase = self.phase;
+        let reduced = self.reduced_motion;
+        match active.kind {
+            EffectKind::Chains => {
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    if !is_retained && !active.line_synced && self.last_song_t < w_start {
+                        continue;
+                    }
+                    let elapsed = if is_retained || active.line_synced { 0.35 } else { (self.last_song_t - w_start).max(0.0) as f32 };
+                    paint_chains_baseline(clipped, kw_rect, fx_clip, elapsed, ignite, reduced);
+                }
+            }
+            EffectKind::Mercury => {
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    if !is_retained && !active.line_synced && self.last_song_t < w_start {
+                        continue;
+                    }
+                    paint_mercury_beads(clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
+                }
+            }
+            EffectKind::Bass => {
+                if is_retained { return; }
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    let elapsed = if active.line_synced {
+                        active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
+                    } else if self.last_song_t >= w_start {
+                        (self.last_song_t - w_start) as f32
+                    } else {
+                        continue;
+                    };
+                    if elapsed <= 0.52 || reduced {
+                        paint_bass_shockwaves(clipped, kw_rect, fx_clip, elapsed, reduced);
+                    }
+                }
+            }
+            EffectKind::Slash => {
+                if is_retained { return; }
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    let elapsed = if active.line_synced {
+                        active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
+                    } else if self.last_song_t >= w_start {
+                        (self.last_song_t - w_start) as f32
+                    } else {
+                        continue;
+                    };
+                    if elapsed <= 0.40 || reduced {
+                        paint_slash_arc(clipped, kw_rect, elapsed, gi, reduced);
+                    }
+                }
+            }
+            EffectKind::Shatter => {
+                if is_retained { return; }
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    let elapsed = if active.line_synced {
+                        active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
+                    } else if self.last_song_t >= w_start {
+                        (self.last_song_t - w_start) as f32
+                    } else {
+                        continue;
+                    };
+                    if elapsed <= 0.50 || reduced {
+                        paint_shatter_fractures(clipped, kw_rect, fx_clip, elapsed, gi, reduced);
+                    }
+                }
+            }
+            EffectKind::Abyss => {
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    if !is_retained && !active.line_synced && self.last_song_t < w_start {
+                        continue;
+                    }
+                    paint_abyss_ripples(clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
+                }
+            }
+            EffectKind::Lightning => {
+                if is_retained { return; }
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    let elapsed = if active.line_synced {
+                        active.ignited_at.map_or(1.0, |t0| (self.last_song_t - t0).max(0.0) as f32)
+                    } else if self.last_song_t >= w_start {
+                        (self.last_song_t - w_start) as f32
+                    } else {
+                        continue;
+                    };
+                    if elapsed <= 0.44 || reduced {
+                        paint_lightning_arc(clipped, kw_rect, fx_clip, elapsed, gi, reduced);
+                    }
+                }
+            }
+            EffectKind::Glitch => {
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    if !is_retained && !active.line_synced && self.last_song_t < w_start {
+                        continue;
+                    }
+                    let elapsed = if is_retained || active.line_synced { 0.35 } else { (self.last_song_t - w_start).max(0.0) as f32 };
+                    paint_glitch_scanlines(clipped, kw_rect, elapsed, phase, gi, ignite, reduced);
+                }
+            }
+            EffectKind::Crimson => {
+                for &gi in &active.matched_groups {
+                    let Some(kw_rect) = active.keyword_rects.get(gi).copied().flatten() else { continue };
+                    let (w_start, _) = active.group_times[gi];
+                    if !is_retained && !active.line_synced && self.last_song_t < w_start {
+                        continue;
+                    }
+                    paint_crimson_beads(clipped, kw_rect, fx_clip, phase, gi, ignite, reduced);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn spawn_burst(&mut self, gi: usize, bar: Rect) {
         let Some(active) = self.active.iter().find(|a| a.matched_groups.contains(&gi)) else { return };
         let kind = active.kind;
-        let kw_rect = active.keyword_rects.get(gi).copied().flatten().unwrap_or_else(|| Rect::from_center_size(bar.center(), vec2(48.0, 18.0)));
-        let gap_c = active.gap_screen_center.unwrap_or_else(|| kw_rect.center());
+        let kw_rect = match active.keyword_rects.get(gi).copied().flatten() {
+            Some(r) => r,
+            None if kind.staging() == MotifStaging::BackdropRight => {
+                Rect::from_center_size(backdrop_right_center(bar), vec2(48.0, 18.0))
+            }
+            None => return,
+        };
+        let gap_c = if kind.staging() == MotifStaging::BackdropRight {
+            backdrop_right_center(bar)
+        } else {
+            active.gap_screen_center.unwrap_or_else(|| kw_rect.center())
+        };
 
         match kind {
             EffectKind::Sun => {
@@ -3945,14 +3903,13 @@ impl State {
             }
             EffectKind::Heart => {
                 for i in 0..15 {
-                    let from_gap = i % 3 != 0;
-                    let origin = if from_gap { gap_c } else { kw_rect.center() };
+                    let origin = kw_rect.center();
                     let p = Particle {
-                        pos: origin + vec2(self.particles.range(-12.0, 12.0), self.particles.range(-4.0, 4.0)),
-                        vel: vec2(self.particles.range(-10.0, 10.0), self.particles.range(-24.0, -11.0)),
-                        accel: vec2(0.0, -4.0),
+                        pos: origin + vec2(self.particles.range(-12.0, 12.0), self.particles.range(-3.0, 3.0)),
+                        vel: vec2(self.particles.range(-8.0, 8.0), self.particles.range(-14.0, -7.0)),
+                        accel: vec2(0.0, -2.0),
                         age: 0.0,
-                        life: self.particles.range(0.75, 1.35),
+                        life: self.particles.range(0.75, 1.30),
                         size: self.particles.range(2.6, 4.4),
                         color: Color32::from_rgb(255, 138, 184),
                         shape: if i % 2 == 0 { ParticleShape::Heart } else { ParticleShape::Dot },
@@ -5009,12 +4966,12 @@ impl State {
         }) else {
             return;
         };
+        let is_retained = !layer_idx.0;
         match active.kind {
             EffectKind::Stars => {
-                let x = self.particles.range(fx_clip.left() + 14.0, fx_clip.right() - 14.0);
-                let y = self.particles.range(fx_clip.top() + 8.0, fx_clip.bottom() - 8.0);
+                let pos = full_bar_ambient_pos(&mut self.particles, bar, fx_clip, 14.0, 8.0);
                 let p = Particle {
-                    pos: pos2(x, y),
+                    pos,
                     vel: vec2(self.particles.range(-2.0, 2.0), self.particles.range(-2.0, 1.5)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5029,11 +4986,10 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Heart => {
-                let is_retained = !layer_idx.0;
                 if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-9.0, 9.0), self.particles.range(-2.0, 3.0)),
-                        vel: vec2(self.particles.range(-5.0, 5.0), self.particles.range(-18.0, -10.0)),
+                        vel: vec2(self.particles.range(-4.0, 4.0), self.particles.range(-12.0, -6.0)),
                         accel: Vec2::ZERO,
                         age: 0.0,
                         life: self.particles.range(0.7, 1.15),
@@ -5047,11 +5003,8 @@ impl State {
                     self.particles.spawn(p);
                 }
                 let p_wide = Particle {
-                    pos: pos2(
-                        self.particles.range(bar.left() + 16.0, bar.right() - 20.0),
-                        self.particles.range(bar.top() + 4.0, bar.bottom() - 4.0),
-                    ),
-                    vel: vec2(self.particles.range(-4.0, 4.0), self.particles.range(-12.0, -5.0)),
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, bar, 16.0, 4.0),
+                    vel: vec2(self.particles.range(-4.0, 4.0), self.particles.range(-9.0, -4.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
                     life: self.particles.range(0.75, 1.25),
@@ -5065,7 +5018,6 @@ impl State {
                 self.particles.spawn(p_wide);
             }
             EffectKind::Sun => {
-                let is_retained = !layer_idx.0;
                 if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let dist = self.particles.range(10.0, 26.0);
@@ -5085,10 +5037,7 @@ impl State {
                     self.particles.spawn(p);
                 }
                 let p_wide = Particle {
-                    pos: pos2(
-                        self.particles.range(bar.left() + 14.0, bar.right() - 18.0),
-                        self.particles.range(fx_clip.top() + 6.0, fx_clip.bottom() - 6.0),
-                    ),
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, fx_clip, 14.0, 6.0),
                     vel: vec2(self.particles.range(-5.0, 5.0), self.particles.range(-8.0, -2.0)),
                     accel: vec2(0.0, -1.5),
                     age: 0.0,
@@ -5103,7 +5052,7 @@ impl State {
                 self.particles.spawn(p_wide);
             }
             EffectKind::Wave => {
-                let x = self.particles.range(bar.left() + 12.0, bar.right() - 28.0);
+                let x = full_bar_ambient_x(&mut self.particles, bar, 12.0, 28.0);
                 let y = bar.bottom() - 3.0;
                 let p = Particle {
                     pos: pos2(x, y),
@@ -5121,7 +5070,7 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Fire => {
-                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
                     let p = Particle {
                         pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
                         vel: vec2(self.particles.range(-6.0, 6.0), self.particles.range(-25.0, -14.0)),
@@ -5146,7 +5095,7 @@ impl State {
                         2 => (self.particles.range(86.0, 102.0), self.particles.range(9.4, 12.0), 1.0),
                         _ => (self.particles.range(58.0, 76.0), self.particles.range(6.4, 8.4), 0.72),
                     };
-                    let x = self.particles.range(bar.left() + 8.0, bar.right() - 20.0);
+                    let x = full_bar_ambient_x(&mut self.particles, bar, 8.0, 20.0);
                     let p = Particle {
                         pos: pos2(x, fx_clip.top() + 3.0),
                         vel: vec2(-speed_y * 0.28, speed_y),
@@ -5165,7 +5114,7 @@ impl State {
             }
             EffectKind::Snow => {
                 let crystal = self.particles.next_f32() < 0.25;
-                let x = self.particles.range(bar.left() + 8.0, bar.right() - 24.0);
+                let x = full_bar_ambient_x(&mut self.particles, bar, 8.0, 24.0);
                 let p = Particle {
                     pos: pos2(x, fx_clip.top() + 3.0),
                     vel: vec2(self.particles.range(-2.0, 2.0), if crystal { self.particles.range(13.0, 19.0) } else { self.particles.range(9.0, 16.0) }),
@@ -5182,7 +5131,7 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Moon => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let p = Particle {
                         pos: c + vec2(ang.cos(), ang.sin()) * self.particles.range(6.0, 13.0),
@@ -5201,7 +5150,7 @@ impl State {
                 }
             }
             EffectKind::Crown => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-10.0, 10.0), self.particles.range(-7.0, 5.0)),
                         vel: vec2(self.particles.range(-3.0, 3.0), self.particles.range(-6.0, -2.0)),
@@ -5219,7 +5168,7 @@ impl State {
                 }
             }
             EffectKind::Crimson => {
-                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
                     let p = Particle {
                         pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
                         vel: vec2(0.0, self.particles.range(10.0, 16.0)),
@@ -5237,7 +5186,7 @@ impl State {
                 }
             }
             EffectKind::Aurora => {
-                let x = self.particles.range(bar.left() + 10.0, bar.right() - 24.0);
+                let x = full_bar_ambient_x(&mut self.particles, bar, 10.0, 24.0);
                 let c = aurora_palette(self.particles.next_f32());
                 let p = Particle {
                     pos: pos2(x, bar.bottom() - 2.0),
@@ -5255,7 +5204,7 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Ghost => {
-                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
                     let p = Particle {
                         pos: pos2(self.particles.range(r.left(), r.right()), r.center().y),
                         vel: vec2(self.particles.range(4.0, 11.0), self.particles.range(-9.0, -3.0)),
@@ -5274,10 +5223,7 @@ impl State {
             }
             EffectKind::Wind => {
                 let p = Particle {
-                    pos: pos2(
-                        self.particles.range(bar.left() + 6.0, bar.right() - 28.0),
-                        self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0),
-                    ),
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, bar, 6.0, -2.0),
                     vel: vec2(self.particles.range(54.0, 86.0), self.particles.range(-4.0, 4.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5292,7 +5238,6 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Time => {
-                let is_retained = !layer_idx.0;
                 if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-8.0, 8.0), -6.0),
@@ -5311,7 +5256,6 @@ impl State {
                 }
             }
             EffectKind::Bloom => {
-                let is_retained = !layer_idx.0;
                 if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-10.0, 10.0), self.particles.range(-4.0, 2.0)),
@@ -5330,7 +5274,7 @@ impl State {
                 }
             }
             EffectKind::Abyss => {
-                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
                     let p = Particle {
                         pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
                         vel: vec2(0.0, self.particles.range(6.0, 11.0)),
@@ -5348,10 +5292,9 @@ impl State {
                 }
             }
             EffectKind::Galaxy => {
-                let x = self.particles.range(bar.left() + 8.0, bar.right() - 24.0);
-                let y = self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0);
+                let pos = full_bar_ambient_pos(&mut self.particles, bar, fx_clip, 8.0, 5.0);
                 let p = Particle {
-                    pos: pos2(x, y),
+                    pos,
                     vel: vec2(self.particles.range(-2.0, 2.0), self.particles.range(-1.5, 1.5)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5382,7 +5325,7 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Smoke => {
-                let x = self.particles.range(bar.left() + 10.0, bar.right() - 24.0);
+                let x = full_bar_ambient_x(&mut self.particles, bar, 10.0, 24.0);
                 let p = Particle {
                     pos: pos2(x, bar.bottom() - 2.0),
                     vel: vec2(self.particles.range(4.0, 12.0), self.particles.range(-9.0, -3.5)),
@@ -5399,7 +5342,7 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Fortune => {
-                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
                     let is_glint = self.particles.next_f32() < 0.30;
                     let p = Particle {
                         pos: pos2(self.particles.range(r.left(), r.right()), r.top()),
@@ -5418,7 +5361,7 @@ impl State {
                 }
             }
             EffectKind::Halo => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-12.0, 12.0), 4.0),
                         vel: vec2(self.particles.range(-3.0, 3.0), self.particles.range(-14.0, -7.0)),
@@ -5436,7 +5379,7 @@ impl State {
                 }
             }
             EffectKind::Arcane => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let rad = vec2(ang.cos(), ang.sin());
                     let tang = vec2(-ang.sin(), ang.cos());
@@ -5458,7 +5401,7 @@ impl State {
             }
             EffectKind::Sunset => {
                 let p = Particle {
-                    pos: pos2(self.particles.range(bar.left() + 8.0, bar.right() - 24.0), bar.bottom() - 2.0),
+                    pos: pos2(full_bar_ambient_x(&mut self.particles, bar, 8.0, 24.0), bar.bottom() - 2.0),
                     vel: vec2(self.particles.range(5.0, 11.0), self.particles.range(-6.0, -2.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5483,10 +5426,7 @@ impl State {
                         Color32::from_rgb(255, 148, 186)
                     };
                     let p = Particle {
-                        pos: pos2(
-                            self.particles.range(bar.left() + 10.0, bar.right() - 16.0),
-                            self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0),
-                        ),
+                        pos: full_bar_ambient_pos(&mut self.particles, bar, fx_clip, 10.0, 5.0),
                         vel: vec2(self.particles.range(-6.0, 10.0), self.particles.range(-2.0, 2.0)),
                         accel: Vec2::ZERO,
                         age: 0.0,
@@ -5502,7 +5442,7 @@ impl State {
                 }
             }
             EffectKind::Portal => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let r = self.particles.range(15.0, 22.0);
                     let rad = vec2(ang.cos(), ang.sin());
@@ -5524,7 +5464,7 @@ impl State {
                 }
             }
             EffectKind::Toxic => {
-                if let Some(r) = active.keyword_rects.iter().flatten().next().copied() {
+                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
                     let p = Particle {
                         pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
                         vel: vec2(self.particles.range(-3.0, 3.0), self.particles.range(-22.0, -13.0)),
@@ -5551,7 +5491,7 @@ impl State {
                     _ => Color32::from_rgb(198, 134, 255),
                 };
                 let p = Particle {
-                    pos: pos2(self.particles.range(bar.left() + 8.0, bar.right() - 22.0), fx_clip.top() + 4.0),
+                    pos: pos2(full_bar_ambient_x(&mut self.particles, bar, 8.0, 22.0), fx_clip.top() + 4.0),
                     vel: vec2(self.particles.range(-6.0, 6.0), self.particles.range(14.0, 24.0)),
                     accel: vec2(0.0, 10.0),
                     age: 0.0,
@@ -5566,7 +5506,7 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Blackhole => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let r = self.particles.range(17.0, 25.0);
                     let rad = vec2(ang.cos(), ang.sin());
@@ -5588,7 +5528,7 @@ impl State {
                 }
             }
             EffectKind::Phoenix => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let side = if self.particles.next_f32() < 0.5 { 1.0 } else { -1.0 };
                     let p = Particle {
                         pos: c + vec2(side * self.particles.range(4.0, 14.0), 3.0),
@@ -5607,7 +5547,7 @@ impl State {
                 }
             }
             EffectKind::Butterfly => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-12.0, 12.0), self.particles.range(-4.0, 4.0)),
                         vel: vec2(self.particles.range(-6.0, 6.0), self.particles.range(-10.0, -3.0)),
@@ -5625,7 +5565,7 @@ impl State {
                 }
             }
             EffectKind::Vinyl => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let p = Particle {
                         pos: c + vec2(self.particles.range(-9.0, 9.0), -2.0),
                         vel: vec2(self.particles.range(-4.0, 6.0), self.particles.range(-15.0, -8.0)),
@@ -5643,7 +5583,7 @@ impl State {
                 }
             }
             EffectKind::Compass => {
-                if let Some(c) = active.gap_screen_center {
+                if let Some(c) = active.ambient_anchor(self.last_song_t, bar, is_retained) {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let p = Particle {
                         pos: c + vec2(ang.cos(), ang.sin()) * self.particles.range(7.0, 12.0),
@@ -5663,7 +5603,7 @@ impl State {
             }
             EffectKind::Euphoria => {
                 let p = Particle {
-                    pos: pos2(self.particles.range(bar.left() + 10.0, bar.right() - 22.0), bar.bottom() - 2.0),
+                    pos: pos2(full_bar_ambient_x(&mut self.particles, bar, 10.0, 22.0), bar.bottom() - 2.0),
                     vel: vec2(self.particles.range(-5.0, 5.0), self.particles.range(-18.0, -9.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5679,7 +5619,7 @@ impl State {
             }
             EffectKind::Forest => {
                 let p = Particle {
-                    pos: pos2(self.particles.range(bar.left() + 10.0, bar.right() - 22.0), self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0)),
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, fx_clip, 10.0, 5.0),
                     vel: vec2(self.particles.range(-5.0, 5.0), self.particles.range(-7.0, 3.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5696,7 +5636,7 @@ impl State {
             EffectKind::Velvet => {
                 let is_glint = self.particles.next_f32() < 0.65;
                 let p = Particle {
-                    pos: pos2(self.particles.range(bar.left() + 8.0, bar.right() - 22.0), self.particles.range(fx_clip.top() + 5.0, fx_clip.bottom() - 5.0)),
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, fx_clip, 8.0, 5.0),
                     vel: vec2(self.particles.range(-3.0, 3.0), self.particles.range(-5.0, 2.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5712,10 +5652,7 @@ impl State {
             }
             EffectKind::Sandstorm => {
                 let p = Particle {
-                    pos: pos2(
-                        self.particles.range(bar.left() + 4.0, bar.right() - 24.0),
-                        self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0),
-                    ),
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, bar, 4.0, -2.0),
                     vel: vec2(self.particles.range(100.0, 155.0), self.particles.range(-12.0, -3.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5732,7 +5669,7 @@ impl State {
             EffectKind::Sleep => {
                 let is_z = self.particles.next_f32() < 0.35;
                 let p = Particle {
-                    pos: pos2(self.particles.range(bar.left() + 14.0, bar.right() - 24.0), bar.bottom() - 3.0),
+                    pos: pos2(full_bar_ambient_x(&mut self.particles, bar, 14.0, 24.0), bar.bottom() - 3.0),
                     vel: vec2(self.particles.range(2.0, 6.0), self.particles.range(-11.0, -5.0)),
                     accel: Vec2::ZERO,
                     age: 0.0,
@@ -5885,6 +5822,90 @@ fn hit_flash_mix(elapsed: f32, reduced_motion: bool) -> f32 {
         return 0.0;
     }
     (1.0 - ease_out_expo(elapsed / 0.09)) * 0.72
+}
+
+/// Shared anchor center for `BackdropRight` motifs (right side of the glass bar, clear of lyrics).
+fn backdrop_right_center(bar: Rect) -> Pos2 {
+    pos2(bar.right() - bar.height() * 0.14, bar.center().y)
+}
+
+/// Samples a horizontal X coordinate uniformly across the full `bar.width()` with edge insets.
+fn full_bar_ambient_x(pool: &mut ParticlePool, bar: Rect, pad_left: f32, pad_right: f32) -> f32 {
+    let min_x = (bar.left() + pad_left).min(bar.center().x);
+    let max_x = (bar.right() - pad_right).max(min_x + 1.0);
+    pool.range(min_x, max_x)
+}
+
+/// Samples a 2D ambient particle position spanning the full `bar.width()` and `v_bounds` height.
+fn full_bar_ambient_pos(pool: &mut ParticlePool, bar: Rect, v_bounds: Rect, pad_x: f32, pad_y: f32) -> Pos2 {
+    let x = full_bar_ambient_x(pool, bar, pad_x, pad_x);
+    let lo_y = v_bounds.top() + pad_y;
+    let hi_y = v_bounds.bottom() - pad_y;
+    let y = if hi_y > lo_y + 1.0 { pool.range(lo_y, hi_y) } else { v_bounds.center().y };
+    pos2(x, y)
+}
+
+/// Smoothstep 4-edge alpha multiplier (`0.0` at `fx_clip` bounds, `1.0` inside) to eliminate hard clips.
+fn edge_fade_4(pos: Pos2, fx_clip: Rect, h_band: f32, v_band: f32) -> f32 {
+    let smooth = |u: f32| {
+        let c = u.clamp(0.0, 1.0);
+        c * c * (3.0 - 2.0 * c)
+    };
+    let top = smooth((pos.y - fx_clip.top()) / v_band.max(1.0));
+    let bot = smooth((fx_clip.bottom() - pos.y) / v_band.max(1.0));
+    let left = smooth((pos.x - fx_clip.left()) / h_band.max(1.0));
+    let right = smooth((fx_clip.right() - pos.x) / h_band.max(1.0));
+    top * bot * left * right
+}
+
+/// Builds a 4x3 full-bar feathered atmospheric band guaranteed to reach `0.0` alpha on all 4 edges.
+fn feathered_bar_band(bar: Rect, top_y: f32, peak_y: f32, bot_y: f32, h_feather: f32, peak_col: Color32) -> Shape {
+    let f = h_feather.min(bar.width() * 0.45).max(1.0);
+    let xs = [bar.left(), bar.left() + f, bar.right() - f, bar.right()];
+    let ys = [top_y, peak_y, bot_y];
+    let edge = Color32::TRANSPARENT;
+    let mut mesh = Mesh::default();
+    for (yi, &y) in ys.iter().enumerate() {
+        let vy = if yi == 1 { 1.0 } else { 0.0 };
+        for (xi, &x) in xs.iter().enumerate() {
+            let vx = if xi == 0 || xi == 3 { 0.0 } else { 1.0 };
+            mesh.colored_vertex(pos2(x, y), if vx * vy > 0.0 { peak_col } else { edge });
+        }
+    }
+    for yi in 0..2u32 {
+        for xi in 0..3u32 {
+            let i0 = yi * 4 + xi;
+            let i1 = i0 + 1;
+            let i2 = i0 + 4;
+            let i3 = i2 + 1;
+            mesh.add_triangle(i0, i1, i3);
+            mesh.add_triangle(i0, i3, i2);
+        }
+    }
+    Shape::mesh(mesh)
+}
+
+/// Paints a balanced left-third + right-third feathered atmospheric wash spanning the full `bar.width()`.
+fn full_bar_wash_dual(shapes: &mut Vec<Shape>, bar: Rect, left_col: Color32, right_col: Color32, alpha: f32) {
+    let cy = bar.center().y;
+    let rx = bar.width() * 0.42;
+    let ry = bar.height() * 0.56;
+    shapes.push(radial_glow_shape(
+        pos2(bar.left() + bar.width() * 0.28, cy),
+        rx,
+        ry,
+        theme::with_alpha(left_col, 0.11 * alpha),
+        Color32::TRANSPARENT,
+        24,
+    ));
+    shapes.push(radial_glow_shape(
+        pos2(bar.left() + bar.width() * 0.72, cy),
+        rx,
+        ry,
+        theme::with_alpha(right_col, 0.12 * alpha),
+        Color32::TRANSPARENT,
+        24,
+    ));
 }
 
 /// True premultiplied-alpha additive bloom color (`alpha = 0`).
@@ -7308,6 +7329,13 @@ pub mod debug_preview {
 
     const LINE_SECS: f64 = 4.0;
 
+    /// Custom multi-slot synthetic scenes for `/ui-shots` verification.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum CustomScene {
+        Slot2Heart,
+        MultiLightsBaby,
+    }
+
     /// Runtime state for cycling all fifty effects on synthetic showcase lines (debug builds only).
     #[derive(Default)]
     pub struct Preview {
@@ -7315,20 +7343,54 @@ pub mod debug_preview {
         pub active: bool,
         /// `None` = auto-cycle through all 50; `Some(idx)` = pinned to one showcase line.
         pub pinned: Option<usize>,
+        /// Optional custom 3-line scene (overrides showcase lyrics when `Some`).
+        pub custom: Option<CustomScene>,
+        /// Simulated song time advanced per frame for custom 3-slot scenes (avoids `TIME_JUMP`).
+        custom_t: f64,
         /// When true, renders the synthetic showcase lines without reactive FX layers.
         pub suppress_fx: bool,
         started_at: f64,
     }
 
     impl Preview {
-        /// Deterministically pins a showcase effect by lowercase name at `elapsed_offset` seconds
+        /// Deterministically pins a showcase effect by name (case-insensitive) at `elapsed_offset` seconds
         /// into its 4-second line (used by the debug UI screenshot harness).
         pub fn set_scene(&mut self, effect_name: Option<&str>, now: f64, elapsed_offset: f64, suppress_fx: bool) {
             self.env_checked = true;
             self.suppress_fx = suppress_fx;
+            self.custom = None;
+            self.custom_t = 0.0;
             self.active = true;
             self.started_at = now - elapsed_offset;
             self.pinned = effect_name.and_then(effect_index_by_name);
+        }
+
+        /// Activates a custom 3-line synthetic scene starting on slot 0 so `StagePage` organically
+        /// populates slot 0 -> slot 1 -> slot 2 via `step_frame`.
+        pub fn set_custom_scene(&mut self, scene: CustomScene, now: f64) {
+            self.env_checked = true;
+            self.suppress_fx = false;
+            self.active = true;
+            self.pinned = None;
+            self.custom = Some(scene);
+            self.custom_t = 0.15;
+            self.started_at = now;
+        }
+
+        /// Advances simulated song time for custom 3-slot scenes by a small step below `TIME_JUMP`.
+        pub fn step_frame(&mut self) {
+            if self.custom.is_some() {
+                self.custom_t = (self.custom_t + 0.22).min(3.20);
+            }
+        }
+
+        /// Distinct key so `karaoke::View` relayouts cleanly when switching showcase vs custom scenes.
+        pub fn scene_key(&self) -> u64 {
+            match self.custom {
+                None => 0,
+                Some(CustomScene::Slot2Heart) => 1,
+                Some(CustomScene::MultiLightsBaby) => 2,
+            }
         }
 
         /// Reads `YTM_LYRIC_FX_PREVIEW` once and handles hidden hotkeys (`Ctrl+Shift+F9` to
@@ -7352,8 +7414,10 @@ pub mod debug_preview {
             if toggle {
                 self.active = !self.active;
                 self.pinned = None;
+                self.custom = None;
                 self.started_at = now;
             } else if step {
+                self.custom = None;
                 if !self.active {
                     self.active = true;
                     self.pinned = Some(0);
@@ -7375,6 +7439,9 @@ pub mod debug_preview {
             if !self.active {
                 return None;
             }
+            if let Some(scene) = self.custom {
+                return Some((custom_lyrics(scene), self.custom_t));
+            }
             let lyrics = showcase_lyrics();
             let elapsed = (now - self.started_at).max(0.0);
             let t = match self.pinned {
@@ -7385,8 +7452,9 @@ pub mod debug_preview {
         }
     }
 
-    fn effect_index_by_name(name: &str) -> Option<usize> {
-        match name {
+    pub(crate) fn effect_index_by_name(name: &str) -> Option<usize> {
+        let lower = name.trim().to_ascii_lowercase();
+        match lower.as_str() {
             "sun" => Some(0),
             "wave" => Some(1),
             "stars" => Some(2),
@@ -7493,6 +7561,56 @@ pub mod debug_preview {
         &["Crossing", "the", "desert", "dunes", "in", "a", "sandstorm"],
         &["Settling", "into", "sleep", "in", "peaceful", "slumber"],
     ];
+
+    fn build_custom_lyrics(defs: &[(i32, i32, &[&str])]) -> Lyrics {
+        let mut lines = Vec::with_capacity(defs.len());
+        for &(start_ms, dur_ms, words) in defs {
+            let n = words.len();
+            let step = (dur_ms - 80).max(40) / n.max(1) as i32;
+            let mut parts = Vec::with_capacity(n * 2);
+            for (wi, &w) in words.iter().enumerate() {
+                let ws = start_ms + wi as i32 * step;
+                parts.push(Part { text: w.to_owned(), start: ws, dur: step.max(60), bg: false });
+                if wi + 1 < n {
+                    parts.push(Part { text: " ".to_owned(), start: ws + step, dur: 0, bg: false });
+                }
+            }
+            lines.push(Line { start: start_ms, dur: dur_ms, text: words.join(" "), parts, ..Line::default() });
+        }
+        Lyrics {
+            lines,
+            sync: Sync::Word,
+            provider: Provider::UnisonRich,
+            language: Some("en".to_owned()),
+            songwriters: Vec::new(),
+            unison: None,
+        }
+    }
+
+    pub(crate) fn custom_lyrics(scene: CustomScene) -> &'static Lyrics {
+        match scene {
+            CustomScene::Slot2Heart => {
+                static LYRICS: OnceLock<Lyrics> = OnceLock::new();
+                LYRICS.get_or_init(|| {
+                    build_custom_lyrics(&[
+                        (0, 450, &["Keep", "it", "going", "just", "like", "this"]),
+                        (450, 450, &["Always", "ready", "getting", "mine"]),
+                        (900, 1800, &["Getting", "mine,", "baby"]),
+                    ])
+                })
+            }
+            CustomScene::MultiLightsBaby => {
+                static LYRICS: OnceLock<Lyrics> = OnceLock::new();
+                LYRICS.get_or_init(|| {
+                    build_custom_lyrics(&[
+                        (0, 450, &["All", "of", "the", "lights"]),
+                        (450, 450, &["All", "of", "the", "lights"]),
+                        (900, 1800, &["Turn", "up", "the", "lights", "in", "here,", "baby"]),
+                    ])
+                })
+            }
+        }
+    }
 
     fn showcase_lyrics() -> &'static Lyrics {
         static LYRICS: OnceLock<Lyrics> = OnceLock::new();
@@ -7943,7 +8061,9 @@ mod tests {
         st.tick(1.2, 10.8, true, false, Some("en"), Some((0, 0, 3, &groups, 300.0)), false);
         assert_eq!(st.gap_eased, 0.0);
         assert_eq!(st.pending_bursts, vec![1]);
-        // Simulate painting spawning particles.
+        // Simulate painting spawning particles once the word rect is recorded.
+        st.begin_paint();
+        st.record_word_rect(1, Rect::from_min_size(pos2(35.0, 10.0), vec2(30.0, 16.0)));
         st.spawn_burst(1, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 38.0)));
         st.pending_bursts.clear();
         assert!(!st.particles.is_empty());
@@ -8569,5 +8689,43 @@ mod tests {
             let right_count = st.particles.items().iter().filter(|p| p.pos.x >= mid_x).count();
             assert!(left_count > 0 && right_count > 0, "{kind:?} ambient must span both halves of bar (left={left_count}, right={right_count})");
         }
+    }
+
+    #[test]
+    fn sung_keyword_rect_blocks_unsung_ambient_leakage() {
+        let mut st = State::default();
+        let line = [RowGroup { text: "fire", first_word: 0, end_word: 1, start: 2.0, dur: 0.8, line_synced: false, left: 20.0, width: 32.0 }];
+        st.tick(1.0, 1.5, true, false, Some("en"), Some((0, 0, 1, &line, 400.0)), false);
+        let r = Rect::from_min_size(pos2(20.0, 110.0), vec2(32.0, 16.0));
+        st.begin_paint();
+        st.record_word_rect(0, r);
+        assert_eq!(st.active[0].sung_keyword_rect(1.5, false), None, "unsung word must not leak ambient rect");
+        assert_eq!(st.active[0].sung_keyword_rect(2.1, false), Some(r), "sung word must return recorded rect");
+        assert_eq!(st.active[0].sung_keyword_rect(1.5, true), Some(r), "retained page layer returns recorded rect");
+    }
+
+    #[test]
+    fn all_fifty_effects_and_custom_scenes_resolve_via_debug_preview() {
+        for (i, kind) in EffectKind::ALL.iter().enumerate() {
+            let name = format!("{kind:?}");
+            assert_eq!(debug_preview::effect_index_by_name(&name), Some(i), "case-insensitive lookup failed for {name}");
+            assert_eq!(debug_preview::effect_index_by_name(&name.to_ascii_lowercase()), Some(i));
+            assert_eq!(debug_preview::effect_index_by_name(&format!("  {} ", name.to_ascii_uppercase())), Some(i));
+        }
+
+        let s2 = debug_preview::custom_lyrics(debug_preview::CustomScene::Slot2Heart);
+        assert_eq!(s2.lines.len(), 3);
+        let w0: Vec<&str> = s2.lines[0].parts.iter().filter(|p| p.text != " ").map(|p| p.text.as_str()).collect();
+        let w1: Vec<&str> = s2.lines[1].parts.iter().filter(|p| p.text != " ").map(|p| p.text.as_str()).collect();
+        let w2: Vec<&str> = s2.lines[2].parts.iter().filter(|p| p.text != " ").map(|p| p.text.as_str()).collect();
+        assert!(select_line_effects(&w0, MAX_EFFECTS_PER_LINE).is_empty());
+        assert!(select_line_effects(&w1, MAX_EFFECTS_PER_LINE).is_empty());
+        assert_eq!(select_line_effects(&w2, MAX_EFFECTS_PER_LINE).iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![EffectKind::Heart]);
+
+        let ml = debug_preview::custom_lyrics(debug_preview::CustomScene::MultiLightsBaby);
+        assert_eq!(ml.lines.len(), 3);
+        let m2: Vec<&str> = ml.lines[2].parts.iter().filter(|p| p.text != " ").map(|p| p.text.as_str()).collect();
+        let kinds: Vec<EffectKind> = select_line_effects(&m2, MAX_EFFECTS_PER_LINE).into_iter().map(|(k, _)| k).collect();
+        assert!(kinds.contains(&EffectKind::City) && kinds.contains(&EffectKind::Heart), "expected City + Heart on slot 2, got {kinds:?}");
     }
 }

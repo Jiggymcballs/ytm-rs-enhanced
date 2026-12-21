@@ -95,35 +95,48 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
         app.queue.replace(vec![track], 0, None);
     }
 
+    app.stage_lyric_view.reset();
+    app.bar_idle_opacity = 30;
     match scene {
         "stage_default" => {
-            app.bar_idle_opacity = 30;
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some("time"), now, 1.4, true);
         }
         "stage_time" => {
-            app.bar_idle_opacity = 30;
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some("time"), now, 2.4, false);
         }
         "stage_sun" => {
-            app.bar_idle_opacity = 30;
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some("sun"), now, 2.2, false);
         }
         "stage_rain" => {
-            app.bar_idle_opacity = 30;
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some("rain"), now, 2.5, false);
         }
         "bar_idle_dim" => {
-            app.bar_idle_opacity = 30;
             super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
             app.lyric_fx_preview.set_scene(Some("time"), now, 1.4, true);
         }
+        "stage_slot2_heart" => {
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            app.lyric_fx_preview.set_custom_scene(super::lyric_fx::debug_preview::CustomScene::Slot2Heart, now);
+        }
+        "stage_multi_lights_baby" => {
+            super::shell::force_bar_idle_for_shot(ctx, now, None);
+            app.lyric_fx_preview.set_custom_scene(super::lyric_fx::debug_preview::CustomScene::MultiLightsBaby, now);
+        }
         other => {
-            let eff = other.strip_prefix("stage_").unwrap_or(other);
-            app.bar_idle_opacity = 30;
+            let eff = if let Some(rest) = other.strip_prefix("stage_fx_") {
+                rest
+            } else if let Some(rest) = other.strip_prefix("stage_") {
+                rest
+            } else {
+                other
+            };
+            if super::lyric_fx::debug_preview::effect_index_by_name(eff).is_none() {
+                log::warn!("ui-shots: unknown effect scene '{other}' (parsed '{eff}')");
+            }
             super::shell::force_bar_idle_for_shot(ctx, now, None);
             app.lyric_fx_preview.set_scene(Some(eff), now, 2.2, false);
         }
@@ -141,8 +154,11 @@ pub(super) fn before_frame(app: &mut App, ctx: &Context, now: f64) {
     };
     if app.debug_shots.scene_frames == 0 {
         apply_scene(app, ctx, &scene, now);
-    } else if scene == "bar_idle_dim" {
-        super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
+    } else {
+        app.lyric_fx_preview.step_frame();
+        if scene == "bar_idle_dim" {
+            super::shell::force_bar_idle_for_shot(ctx, now, Some(0.30));
+        }
     }
 }
 
@@ -185,10 +201,12 @@ pub(super) fn after_frame(app: &mut App, ctx: &Context, _now: f64) {
     }
 
     app.debug_shots.scene_frames += 1;
+    let cur_scene = app.debug_shots.scenes.get(app.debug_shots.scene_idx).map(String::as_str);
+    let custom_min_wait = if matches!(cur_scene, Some("stage_slot2_heart" | "stage_multi_lights_baby")) { 20 } else { 0 };
     let needed = if app.debug_shots.scene_idx == 0 {
-        app.debug_shots.wait_frames.max(FIRST_SCENE_MIN_WAIT)
+        app.debug_shots.wait_frames.max(FIRST_SCENE_MIN_WAIT).max(custom_min_wait)
     } else {
-        app.debug_shots.wait_frames
+        app.debug_shots.wait_frames.max(custom_min_wait)
     };
     if app.debug_shots.scene_frames >= needed {
         let Some(dir) = app.debug_shots.dir.clone() else { return };
