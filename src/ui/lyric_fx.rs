@@ -2402,29 +2402,29 @@ impl State {
                 } else {
                     0.0
                 };
-                let tint = theme::lerp_color(Color32::from_rgb(255, 226, 152), Color32::from_rgb(255, 250, 232), env);
+                let tint = theme::lerp_color(Color32::from_rgb(246, 206, 255), Color32::WHITE, env * 0.72);
                 WordOverride {
                     gap_dx: gap_dx + jx,
                     glyph_pop: (!self.reduced_motion).then_some((elapsed, 3.6)),
                     lit_color: Some(tint),
-                    grad_bottom: Some(Color32::from_rgb(255, 168, 56)),
+                    grad_bottom: Some(Color32::from_rgb(232, 92, 204)),
                     alpha_mul: 1.0,
-                    glow: Some((Color32::from_rgb(255, 134, 24), 7.4 + 2.8 * env, (0.72 + 0.24 * env).min(1.0), tag)),
+                    glow: Some((Color32::from_rgb(196, 56, 224), 7.4 + 2.8 * env, (0.70 + 0.22 * env).min(1.0), tag)),
                     ..Default::default()
                 }
             }
             EffectKind::Speed => {
                 let burst = if self.reduced_motion { 0.0 } else { 1.0 - ease_out_expo((elapsed / 0.45).clamp(0.0, 1.0)) };
-                let skew = 0.22 + 0.08 * burst;
+                let skew = 0.20 + 0.07 * burst;
                 WordOverride {
                     gap_dx,
                     skew_tan: skew,
-                    smear_alpha: if self.reduced_motion { 0.0 } else { 1.25 },
-                    smear_color: Some(Color32::from_rgb(255, 108, 58)),
+                    smear_alpha: if self.reduced_motion { 0.0 } else { 1.15 },
+                    smear_color: Some(Color32::from_rgb(76, 218, 255)),
                     lit_color: Some(Color32::from_rgb(236, 252, 255)),
-                    grad_bottom: Some(Color32::from_rgb(255, 178, 128)),
+                    grad_bottom: Some(Color32::from_rgb(138, 232, 255)),
                     alpha_mul: 1.0,
-                    glow: Some((Color32::from_rgb(255, 84, 48), 7.2 + 1.6 * burst, 0.76, tag)),
+                    glow: Some((Color32::from_rgb(56, 198, 255), 7.2 + 1.4 * burst, 0.74, tag)),
                     ..Default::default()
                 }
             }
@@ -2936,11 +2936,15 @@ impl State {
             Some(EffectKind::Sunset) => paint_sunset_scrim(&mut shapes, bar, fx_clip, a, self.phase, self.reduced_motion),
             Some(EffectKind::Party) => paint_party_spotlights(&mut shapes, bar, a, self.phase, self.reduced_motion),
             Some(EffectKind::Speed) => {
-                let cy = bar.bottom() - 3.5;
-                let cx = bar.center().x;
-                let hw = bar.width() * 0.44;
-                shapes.push(radial_glow_shape(pos2(cx, cy), hw, 5.0, theme::with_alpha(Color32::from_rgb(255, 62, 38), 0.24 * a), Color32::TRANSPARENT, 24));
-                shapes.push(radial_glow_shape(pos2(cx + hw * 0.15, cy), hw * 0.55, 2.5, glow_color(Color32::from_rgb(255, 168, 72), 0.24 * a), Color32::TRANSPARENT, 20));
+                let f_w = (bar.width() * 0.16).clamp(24.0, 56.0);
+                shapes.push(feathered_bar_band(
+                    bar,
+                    bar.bottom() - bar.height() * 0.34,
+                    bar.bottom() - 5.0,
+                    bar.bottom(),
+                    f_w,
+                    theme::with_alpha(Color32::from_rgb(48, 206, 255), 0.10 * a),
+                ));
             }
             Some(EffectKind::Code) => paint_code_rain_mid_back(&mut shapes, bar, a, self.phase, self.reduced_motion),
             Some(EffectKind::Velvet) => paint_velvet_ribbon_mid_back(&mut shapes, bar, a, self.phase, self.reduced_motion),
@@ -3049,6 +3053,12 @@ impl State {
         let phase = self.phase;
         let reduced = self.reduced_motion;
         if ignite > 0.01 {
+                let retain_mul = if is_retained { 0.62 } else { 1.0 };
+                let elapsed_fx = if is_retained || active.line_synced {
+                    0.30
+                } else {
+                    active.ignited_at.map_or(0.30, |t0| (self.last_song_t - t0).max(0.0) as f32)
+                };
                 match active.kind {
                     EffectKind::Wave => {
                         let base_y = active.row_bounds.map_or(bar.bottom() - 4.0, |(_, _, b, _, _)| b + 2.5);
@@ -3064,7 +3074,31 @@ impl State {
                         paint_stars_mid_back(shapes, bar, fx_clip, ignite, phase, reduced);
                     }
                     EffectKind::Speed => {
-                        paint_speed_mid_back(shapes, bar, ignite, phase, reduced);
+                        paint_speed_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, reduced);
+                    }
+                    EffectKind::Fire => {
+                        paint_fire_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, reduced);
+                    }
+                    EffectKind::Lightning => {
+                        paint_lightning_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, elapsed_fx, reduced);
+                    }
+                    EffectKind::Bass => {
+                        paint_bass_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, elapsed_fx, reduced);
+                    }
+                    EffectKind::Slash => {
+                        paint_slash_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, elapsed_fx, reduced);
+                    }
+                    EffectKind::Shatter => {
+                        paint_shatter_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, elapsed_fx, reduced);
+                    }
+                    EffectKind::Glitch => {
+                        paint_glitch_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, reduced);
+                    }
+                    EffectKind::Crimson => {
+                        paint_crimson_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, reduced);
+                    }
+                    EffectKind::Chains => {
+                        paint_chains_mid_back(shapes, bar, fx_clip, ignite * retain_mul, phase, reduced);
                     }
                     _ => {}
                 }
@@ -3262,32 +3296,52 @@ impl State {
                         }
                         EffectKind::Bass => {
                             let hit = if reduced { 0.45 } else { envelope_3phase(elapsed, 0.08, 0.08, 0.45) };
-                            let base_y = (kw_rect.bottom() + 2.0).min(bar.bottom() - 1.5);
-                            let c = pos2(kw_rect.center().x, base_y - 3.0);
-                            shapes.push(radial_glow_shape(c, (kw_rect.width() * 0.78).max(26.0) * (1.0 + 0.35 * hit), 11.0 + 4.5 * hit, glow_color(Color32::from_rgb(255, 138, 28), (0.18 + 0.26 * hit) * ignite), Color32::TRANSPARENT, 24));
-                            // Flanking symmetric mini equalizer bars along the scrim baseline.
-                            let bars_n = 5usize;
-                            for side in [-1.0f32, 1.0] {
-                                for bi in 0..bars_n {
-                                    let x = if side < 0.0 {
-                                        kw_rect.left() - 6.0 - bi as f32 * 4.5
-                                    } else {
-                                        kw_rect.right() + 6.0 + bi as f32 * 4.5
-                                    };
-                                    if x < bar.left() + 6.0 || x > bar.right() - 18.0 {
-                                        continue;
-                                    }
-                                    let falloff = 1.0 - bi as f32 / (bars_n as f32 + 0.8);
-                                    let osc = if reduced {
-                                        0.65
-                                    } else {
-                                        0.35 + 0.65 * (phase * 11.0 + bi as f32 * 1.15).sin().abs()
-                                    };
-                                    let h = (2.5 + 11.5 * falloff * (0.28 + 0.72 * hit) * osc).min(bar.height() * 0.48);
-                                    let rect = Rect::from_min_max(pos2(x - 1.2, base_y - h), pos2(x + 1.2, base_y));
-                                    let col = theme::lerp_color(Color32::from_rgb(255, 136, 28), Color32::from_rgb(255, 232, 136), falloff);
-                                    shapes.push(Shape::rect_filled(rect, 1.0, theme::with_alpha(col, (0.38 + 0.36 * hit) * ignite)));
+                            let c = kw_rect.center();
+                            let rx = (kw_rect.width() * 0.72).max(24.0) * (1.0 + 0.25 * hit);
+                            let ry = 10.5 + 3.5 * hit;
+                            shapes.push(radial_glow_shape(c, rx * 1.35, ry * 1.25, theme::with_alpha(Color32::from_rgb(138, 42, 224), (0.18 + 0.22 * hit) * ignite), Color32::TRANSPARENT, 24));
+                            shapes.push(radial_glow_shape(c, rx * 0.78, ry * 0.76, glow_color(Color32::from_rgb(232, 68, 196), (0.16 + 0.20 * hit) * ignite), Color32::TRANSPARENT, 20));
+                        }
+                        EffectKind::Speed => {
+                            // Slot-locked horizontal motion-echo trails extending left behind the active keyword.
+                            let base_l = kw_rect.left() - 2.0;
+                            for ei in 0..3usize {
+                                let y = kw_rect.top() + kw_rect.height() * (0.28 + ei as f32 * 0.24);
+                                let len = (24.0 + ei as f32 * 12.0).min((base_l - bar.left() - 8.0).max(8.0));
+                                if len < 10.0 {
+                                    continue;
                                 }
+                                let pts = [pos2(base_l - len, y), pos2(base_l - len * 0.42, y), pos2(base_l, y)];
+                                let col = if ei == 1 {
+                                    glow_color(Color32::from_rgb(220, 250, 255), 0.34 * ignite)
+                                } else {
+                                    glow_color(Color32::from_rgb(76, 218, 255), 0.24 * ignite)
+                                };
+                                shapes.push(feathered_ribbon_shape(&pts, |t| 1.5 * t.max(0.0).powf(0.8), col, Color32::TRANSPARENT));
+                            }
+                        }
+                        EffectKind::Shatter => {
+                            let c = kw_rect.center();
+                            let rx = (kw_rect.width() * 0.72).max(24.0);
+                            shapes.push(radial_glow_shape(c, rx * 1.15, 11.5, glow_color(Color32::from_rgb(168, 234, 255), 0.22 * ignite), Color32::TRANSPARENT, 20));
+                        }
+                        EffectKind::Glitch => {
+                            // Subtle slot-locked RGB echo micro-strips beside the keyword.
+                            let st = if reduced { 0.0 } else { stepped_time(phase, 14.0) };
+                            let shift = (noise_1d(st * 11.0 + gi as f32 * 2.3, 0x61C9) - 0.5) * 8.0;
+                            let y_top = kw_rect.top() + kw_rect.height() * 0.30;
+                            let y_bot = kw_rect.top() + kw_rect.height() * 0.72;
+                            let l_end = (kw_rect.left() - 4.0 + shift).max(bar.left() + 8.0);
+                            let l_start = (l_end - 22.0).max(bar.left() + 4.0);
+                            let r_start = (kw_rect.right() + 4.0 - shift).min(bar.right() - 28.0);
+                            let r_end = (r_start + 24.0).min(bar.right() - 24.0);
+                            if l_end > l_start + 4.0 {
+                                let pts = [pos2(l_start, y_top), pos2((l_start + l_end) * 0.5, y_top), pos2(l_end, y_top)];
+                                shapes.push(feathered_ribbon_shape(&pts, |t| 1.2 * (t * std::f32::consts::PI).sin(), glow_color(Color32::from_rgb(255, 68, 204), 0.34 * ignite), Color32::TRANSPARENT));
+                            }
+                            if r_end > r_start + 4.0 {
+                                let pts = [pos2(r_start, y_bot), pos2((r_start + r_end) * 0.5, y_bot), pos2(r_end, y_bot)];
+                                shapes.push(feathered_ribbon_shape(&pts, |t| 1.2 * (t * std::f32::consts::PI).sin(), glow_color(Color32::from_rgb(64, 240, 255), 0.34 * ignite), Color32::TRANSPARENT));
                             }
                         }
                         EffectKind::Slash if !reduced && elapsed < 0.18 => {
@@ -3531,8 +3585,8 @@ impl State {
                     clipped.circle_filled(p.pos, 1.5, Color32::WHITE.gamma_multiply(alpha));
                 }
                 ParticleShape::BassDash => {
-                    let cool = theme::lerp_color(Color32::from_rgb(255, 246, 198), Color32::from_rgb(228, 108, 22), life_t);
-                    draw_velocity_streak(&clipped, p.pos, p.vel, 0.12, 1.5, cool.gamma_multiply(alpha), Color32::TRANSPARENT);
+                    let cool = theme::lerp_color(Color32::from_rgb(255, 224, 255), Color32::from_rgb(186, 56, 232), life_t);
+                    draw_velocity_streak(&clipped, p.pos, p.vel, 0.12, 1.45, cool.gamma_multiply(alpha), Color32::TRANSPARENT);
                 }
                 ParticleShape::SpeedNeedle => {
                     draw_velocity_streak(&clipped, p.pos, p.vel, 0.11, 1.25, col, Color32::TRANSPARENT);
@@ -3936,15 +3990,24 @@ impl State {
                 }
             }
             EffectKind::Fire => {
-                for _ in 0..20 {
-                    let x = self.particles.range(kw_rect.left() - 3.0, kw_rect.right() + 3.0);
-                    let y = self.particles.range(kw_rect.center().y, kw_rect.bottom() + 2.0);
+                for i in 0..24 {
+                    let wide = i >= 12;
+                    let x = if wide {
+                        full_bar_ambient_x(&mut self.particles, bar, 14.0, 26.0)
+                    } else {
+                        self.particles.range(kw_rect.left() - 6.0, kw_rect.right() + 6.0)
+                    };
+                    let y = if wide {
+                        bar.bottom() - self.particles.range(5.0, 14.0)
+                    } else {
+                        self.particles.range(kw_rect.center().y, kw_rect.bottom() + 2.0)
+                    };
                     let p = Particle {
-                        pos: pos2(x, y),
-                        vel: vec2(self.particles.range(-9.0, 9.0), self.particles.range(-30.0, -14.0)),
-                        accel: vec2(0.0, -7.0),
+                        pos: pos2(x, y.max(bar.top() + 18.0)),
+                        vel: vec2(self.particles.range(-9.0, 9.0), self.particles.range(-28.0, -12.0)),
+                        accel: vec2(0.0, -6.0),
                         age: 0.0,
-                        life: self.particles.range(0.68, 1.3),
+                        life: self.particles.range(0.68, 1.32),
                         size: self.particles.range(1.1, 2.3),
                         color: Color32::from_rgb(255, 224, 112),
                         shape: ParticleShape::Ember,
@@ -3956,18 +4019,23 @@ impl State {
                 }
             }
             EffectKind::Lightning => {
-                for _ in 0..14 {
+                for i in 0..16 {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
-                    let spd = self.particles.range(22.0, 48.0);
+                    let spd = self.particles.range(20.0, 44.0);
+                    let pos = if i < 10 {
+                        kw_rect.center() + vec2(self.particles.range(-14.0, 14.0), self.particles.range(-4.0, 4.0))
+                    } else {
+                        full_bar_ambient_pos(&mut self.particles, bar, Rect::from_min_max(pos2(bar.left(), bar.top() + 16.0), pos2(bar.right() - 14.0, bar.bottom() - 4.0)), 14.0, 4.0)
+                    };
                     let p = Particle {
-                        pos: kw_rect.center() + vec2(self.particles.range(-12.0, 12.0), self.particles.range(-4.0, 4.0)),
-                        vel: vec2(ang.cos() * spd, ang.sin() * spd * 0.55),
+                        pos,
+                        vel: vec2(ang.cos() * spd, ang.sin() * spd * 0.45),
                         accel: Vec2::ZERO,
                         age: 0.0,
                         life: self.particles.range(0.28, 0.58),
                         size: self.particles.range(1.4, 2.8),
-                        color: if self.particles.next_f32() < 0.5 { Color32::from_rgb(232, 250, 255) } else { Color32::from_rgb(108, 224, 255) },
-                        shape: if self.particles.next_f32() < 0.45 { ParticleShape::Sparkle4 } else { ParticleShape::Dot },
+                        color: if self.particles.next_f32() < 0.5 { Color32::from_rgb(236, 252, 255) } else { Color32::from_rgb(108, 220, 255) },
+                        shape: if self.particles.next_f32() < 0.5 { ParticleShape::Sparkle4 } else { ParticleShape::Dot },
                         phase: self.particles.range(0.0, std::f32::consts::TAU),
                         twinkle: 14.0,
                         sway: 0.0,
@@ -4324,17 +4392,17 @@ impl State {
             }
             EffectKind::Bass => {
                 let origin = kw_rect.center();
-                for _ in 0..20 {
+                for i in 0..20 {
                     let ang = self.particles.range(0.0, std::f32::consts::TAU);
                     let spd = self.particles.range(52.0, 118.0);
                     let p = Particle {
                         pos: origin + vec2(ang.cos(), ang.sin()) * self.particles.range(2.0, 7.0),
-                        vel: vec2(ang.cos() * spd, ang.sin() * spd * 0.52),
-                        accel: vec2(-ang.cos() * spd * 1.1, -ang.sin() * spd * 0.55),
+                        vel: vec2(ang.cos() * spd, ang.sin() * spd * 0.45),
+                        accel: vec2(-ang.cos() * spd * 1.1, -ang.sin() * spd * 0.50),
                         age: 0.0,
                         life: self.particles.range(0.32, 0.58),
                         size: self.particles.range(6.0, 11.5),
-                        color: Color32::from_rgb(255, 214, 112),
+                        color: if i % 2 == 0 { Color32::from_rgb(236, 92, 208) } else { Color32::from_rgb(168, 92, 255) },
                         shape: ParticleShape::BassDash,
                         phase: 0.0,
                         twinkle: 0.0,
@@ -4344,18 +4412,19 @@ impl State {
                 }
             }
             EffectKind::Speed => {
-                for i in 0usize..20 {
-                    let x = self.particles.range(kw_rect.left() - 10.0, bar.right() - 16.0);
-                    let y = self.particles.range(bar.top() - 4.0, bar.bottom() + 4.0);
-                    let warm = i.is_multiple_of(3);
+                let safe_v = Rect::from_min_max(pos2(bar.left(), bar.top() + 16.0), pos2(bar.right() - 14.0, bar.bottom() - 4.0));
+                for i in 0usize..22 {
+                    let x = full_bar_ambient_x(&mut self.particles, bar, 10.0, 40.0);
+                    let y = self.particles.range(safe_v.top(), safe_v.bottom());
+                    let bright = i.is_multiple_of(3);
                     let p = Particle {
                         pos: pos2(x, y),
-                        vel: vec2(self.particles.range(-230.0, -130.0), self.particles.range(-3.0, 3.0)),
+                        vel: vec2(self.particles.range(150.0, 240.0), self.particles.range(-2.0, 2.0)),
                         accel: Vec2::ZERO,
                         age: 0.0,
-                        life: self.particles.range(0.32, 0.62),
-                        size: self.particles.range(10.0, 19.0),
-                        color: if warm { Color32::from_rgb(255, 118, 68) } else { Color32::from_rgb(174, 244, 255) },
+                        life: self.particles.range(0.30, 0.58),
+                        size: self.particles.range(11.0, 20.0),
+                        color: if bright { Color32::from_rgb(238, 252, 255) } else { Color32::from_rgb(88, 224, 255) },
                         shape: ParticleShape::SpeedNeedle,
                         phase: 0.0,
                         twinkle: 0.0,
@@ -4365,24 +4434,29 @@ impl State {
                 }
             }
             EffectKind::Slash => {
-                // Burst sharp directional needle sparks perpendicular to the diagonal slash.
-                let slash_dir = vec2(1.0, -0.34).normalized();
+                // Scatter sharp white-gold / steel / crimson sparks along the diagonal cut angle.
+                let slash_dir = vec2(1.0, -0.32).normalized();
                 let perp = vec2(-slash_dir.y, slash_dir.x);
-                for i in 0usize..18 {
-                    let t = self.particles.range(-0.55, 0.55);
+                for i in 0usize..20 {
+                    let t = self.particles.range(-0.65, 0.65);
                     let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
-                    let origin = kw_rect.center() + slash_dir * (kw_rect.width().max(26.0) * t);
+                    let origin = kw_rect.center() + slash_dir * (kw_rect.width().max(28.0) * t);
                     let spd = self.particles.range(48.0, 108.0);
-                    let spread = self.particles.range(-0.45, 0.45);
-                    let vdir = (perp * side + slash_dir * spread).normalized();
+                    let spread = self.particles.range(-0.55, 0.55);
+                    let vdir = (perp * side * 0.65 + slash_dir * spread).normalized();
+                    let color = match i % 3 {
+                        0 => Color32::from_rgb(255, 232, 168),
+                        1 => Color32::from_rgb(218, 238, 252),
+                        _ => Color32::from_rgb(242, 88, 118),
+                    };
                     let p = Particle {
-                        pos: origin,
+                        pos: pos2(origin.x, origin.y.clamp(bar.top() + 16.0, bar.bottom() - 4.0)),
                         vel: vdir * spd,
-                        accel: vec2(0.0, 62.0),
+                        accel: vec2(0.0, 52.0),
                         age: 0.0,
                         life: self.particles.range(0.28, 0.54),
                         size: self.particles.range(5.0, 9.5),
-                        color: if i % 3 == 0 { Color32::from_rgb(248, 178, 255) } else { Color32::from_rgb(186, 244, 255) },
+                        color,
                         shape: ParticleShape::SlashSpark,
                         phase: 0.0,
                         twinkle: 0.0,
@@ -5138,22 +5212,31 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Fire => {
-                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
-                    let p = Particle {
-                        pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
-                        vel: vec2(self.particles.range(-6.0, 6.0), self.particles.range(-25.0, -14.0)),
-                        accel: vec2(0.0, -5.0),
-                        age: 0.0,
-                        life: self.particles.range(0.65, 1.15),
-                        size: self.particles.range(1.0, 2.0),
-                        color: Color32::from_rgb(255, 224, 112),
-                        shape: ParticleShape::Ember,
-                        phase: self.particles.range(0.0, std::f32::consts::TAU),
-                        twinkle: 12.0,
-                        sway: 18.0,
-                    };
-                    self.particles.spawn(p);
-                }
+                let wide = self.particles.next_f32() < 0.60;
+                let pos = if wide {
+                    pos2(
+                        full_bar_ambient_x(&mut self.particles, bar, 14.0, 26.0),
+                        bar.bottom() - self.particles.range(5.0, 12.0),
+                    )
+                } else if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
+                    pos2(self.particles.range(r.left(), r.right()), r.bottom().min(bar.bottom() - 4.0))
+                } else {
+                    return;
+                };
+                let p = Particle {
+                    pos: pos2(pos.x, pos.y.max(bar.top() + 18.0)),
+                    vel: vec2(self.particles.range(-6.0, 6.0), self.particles.range(-25.0, -13.0)),
+                    accel: vec2(0.0, -5.0),
+                    age: 0.0,
+                    life: self.particles.range(0.65, 1.15),
+                    size: self.particles.range(1.0, 2.0),
+                    color: Color32::from_rgb(255, 224, 112),
+                    shape: ParticleShape::Ember,
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 12.0,
+                    sway: 18.0,
+                };
+                self.particles.spawn(p);
             }
             EffectKind::Rain => {
                 for layer in 0..4 {
@@ -5249,22 +5332,31 @@ impl State {
                 self.particles.spawn(p);
             }
             EffectKind::Crimson => {
-                if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
-                    let p = Particle {
-                        pos: pos2(self.particles.range(r.left(), r.right()), r.bottom()),
-                        vel: vec2(0.0, self.particles.range(10.0, 16.0)),
-                        accel: vec2(0.0, 12.0),
-                        age: 0.0,
-                        life: self.particles.range(0.75, 1.25),
-                        size: self.particles.range(2.0, 3.0),
-                        color: Color32::from_rgb(210, 28, 52),
-                        shape: ParticleShape::Droplet,
-                        phase: 0.0,
-                        twinkle: 0.0,
-                        sway: 0.0,
-                    };
-                    self.particles.spawn(p);
-                }
+                let wide = self.particles.next_f32() < 0.48;
+                let pos = if wide {
+                    pos2(
+                        full_bar_ambient_x(&mut self.particles, bar, 14.0, 26.0),
+                        self.particles.range(bar.top() + 18.0, bar.center().y + 6.0),
+                    )
+                } else if let Some(r) = active.sung_keyword_rect(self.last_song_t, is_retained) {
+                    pos2(self.particles.range(r.left(), r.right()), r.bottom().clamp(bar.top() + 18.0, bar.bottom() - 6.0))
+                } else {
+                    return;
+                };
+                let p = Particle {
+                    pos,
+                    vel: vec2(0.0, self.particles.range(9.0, 16.0)),
+                    accel: vec2(0.0, 11.0),
+                    age: 0.0,
+                    life: self.particles.range(0.75, 1.25),
+                    size: self.particles.range(1.9, 2.9),
+                    color: Color32::from_rgb(214, 28, 54),
+                    shape: ParticleShape::Droplet,
+                    phase: 0.0,
+                    twinkle: 0.0,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p);
             }
             EffectKind::Aurora => {
                 let x = full_bar_ambient_x(&mut self.particles, bar, 12.0, 24.0);
@@ -5398,13 +5490,13 @@ impl State {
             }
             EffectKind::Speed => {
                 let p = Particle {
-                    pos: pos2(bar.right() - 16.0, self.particles.range(bar.top() - 2.0, bar.bottom() + 2.0)),
-                    vel: vec2(self.particles.range(-220.0, -140.0), 0.0),
+                    pos: pos2(bar.left() + 12.0, self.particles.range(bar.top() + 16.0, bar.bottom() - 6.0)),
+                    vel: vec2(self.particles.range(155.0, 235.0), 0.0),
                     accel: Vec2::ZERO,
                     age: 0.0,
                     life: self.particles.range(0.32, 0.58),
-                    size: self.particles.range(10.0, 17.0),
-                    color: if self.particles.next_f32() < 0.35 { Color32::from_rgb(255, 118, 68) } else { Color32::from_rgb(174, 244, 255) },
+                    size: self.particles.range(11.0, 18.0),
+                    color: if self.particles.next_f32() < 0.35 { Color32::from_rgb(238, 252, 255) } else { Color32::from_rgb(88, 224, 255) },
                     shape: ParticleShape::SpeedNeedle,
                     phase: 0.0,
                     twinkle: 0.0,
@@ -5880,11 +5972,41 @@ impl State {
                 };
                 self.particles.spawn(p);
             }
+            EffectKind::Lightning => {
+                let p = Particle {
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, Rect::from_min_max(pos2(bar.left(), bar.top() + 16.0), pos2(bar.right() - 14.0, bar.bottom() - 4.0)), 14.0, 4.0),
+                    vel: vec2(self.particles.range(-12.0, 12.0), self.particles.range(-8.0, 8.0)),
+                    accel: Vec2::ZERO,
+                    age: 0.0,
+                    life: self.particles.range(0.24, 0.46),
+                    size: self.particles.range(1.6, 2.8),
+                    color: if self.particles.next_f32() < 0.5 { Color32::from_rgb(236, 252, 255) } else { Color32::from_rgb(108, 224, 255) },
+                    shape: ParticleShape::Sparkle4,
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 14.0,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p);
+            }
+            EffectKind::Shatter => {
+                let p = Particle {
+                    pos: full_bar_ambient_pos(&mut self.particles, bar, Rect::from_min_max(pos2(bar.left(), bar.top() + 16.0), pos2(bar.right() - 14.0, bar.bottom() - 4.0)), 14.0, 4.0),
+                    vel: vec2(self.particles.range(-10.0, 16.0), self.particles.range(4.0, 14.0)),
+                    accel: vec2(0.0, 10.0),
+                    age: 0.0,
+                    life: self.particles.range(0.65, 1.15),
+                    size: self.particles.range(2.0, 3.4),
+                    color: if self.particles.next_f32() < 0.55 { Color32::from_rgb(236, 250, 255) } else { Color32::from_rgb(164, 230, 255) },
+                    shape: if self.particles.next_f32() < 0.65 { ParticleShape::Shard } else { ParticleShape::Sparkle4 },
+                    phase: self.particles.range(0.0, std::f32::consts::TAU),
+                    twinkle: 10.0,
+                    sway: 0.0,
+                };
+                self.particles.spawn(p);
+            }
             EffectKind::Disintegrate
             | EffectKind::Float
-            | EffectKind::Lightning
             | EffectKind::Glitch
-            | EffectKind::Shatter
             | EffectKind::Bass
             | EffectKind::Slash
             | EffectKind::Firework
@@ -6436,60 +6558,6 @@ fn draw_two_pass_polyline(
     painter.add(Shape::line(pts.to_vec(), Stroke::new(core_w, core_col)));
 }
 
-/// Closed double-pass elliptical shockwave or orbital ring.
-fn draw_shock_ring(painter: &egui::Painter, c: Pos2, rx: f32, ry: f32, halo: Stroke, core: Stroke) {
-    if rx <= 0.5 || ry <= 0.5 {
-        return;
-    }
-    const SEGS: usize = 28;
-    let mut pts = Vec::with_capacity(SEGS + 1);
-    for i in 0..=SEGS {
-        let ang = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
-        pts.push(pos2(c.x + ang.cos() * rx, c.y + ang.sin() * ry));
-    }
-    draw_two_pass_polyline(painter, &pts, halo.width, halo.color, core.width, core.color);
-}
-
-/// Tapered ribbon mesh along `pts` fading from `tail_col` at index 0 to `head_col` at the tip.
-fn draw_tapered_ribbon(
-    painter: &egui::Painter,
-    pts: &[Pos2],
-    max_half_w: f32,
-    head_col: Color32,
-    tail_col: Color32,
-) {
-    if pts.len() < 2 || max_half_w <= 0.05 {
-        return;
-    }
-    let last = (pts.len() - 1) as f32;
-    let mut mesh = Mesh::default();
-    for (i, &p) in pts.iter().enumerate() {
-        let t = i as f32 / last;
-        let dir = if i == 0 {
-            (pts[1] - pts[0]).normalized()
-        } else if i + 1 == pts.len() {
-            (pts[i] - pts[i - 1]).normalized()
-        } else {
-            (pts[i + 1] - pts[i - 1]).normalized()
-        };
-        let norm = vec2(-dir.y, dir.x);
-        // Swells smoothly from tail to ~80%, then pinches crisply at the head tip.
-        let profile = (t.powf(0.75) * (1.0 - (t - 0.82).max(0.0) / 0.18).clamp(0.15, 1.0)).clamp(0.0, 1.0);
-        let hw = max_half_w * profile;
-        let col = theme::lerp_color(tail_col, head_col, t);
-        let a = ((tail_col.a() as f32) * (1.0 - t) + (head_col.a() as f32) * t).round().clamp(0.0, 255.0) as u8;
-        let vc = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
-        mesh.colored_vertex(p + norm * hw, vc);
-        mesh.colored_vertex(p - norm * hw, vc);
-    }
-    for i in 0..(pts.len() - 1) as u32 {
-        let a = i * 2;
-        mesh.add_triangle(a, a + 1, a + 3);
-        mesh.add_triangle(a, a + 3, a + 2);
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
 fn morph_bubble_to_pop(p: &mut Particle) {
     p.shape = ParticleShape::AcidPop;
     p.vel = Vec2::ZERO;
@@ -6812,21 +6880,279 @@ fn paint_droplet(painter: &egui::Painter, c: Pos2, size: f32, color: Color32) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// Fire `mid_back`: feathered warm ember base + asymmetric layered licking flame tongues + drifting embers.
+fn paint_fire_mid_back(shapes: &mut Vec<Shape>, bar: Rect, fx_clip: Rect, ignite: f32, phase: f32, reduced: bool) {
+    if ignite <= 0.01 {
+        return;
+    }
+    // Pass 1: Atmospheric dual wash + deeply feathered warm ember bed (zero alpha at bottom edge).
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(228, 56, 18),
+        Color32::from_rgb(255, 134, 28),
+        0.42 * ignite,
+    );
+    let f_w = (bar.width() * 0.16).clamp(24.0, 56.0);
+    shapes.push(feathered_bar_band(
+        bar,
+        bar.bottom() - bar.height() * 0.56,
+        bar.bottom() - 10.0,
+        bar.bottom() - 1.0,
+        f_w,
+        theme::with_alpha(Color32::from_rgb(242, 78, 18), 0.24 * ignite),
+    ));
+
+    // Pass 2: Asymmetric clustered licking flame tongues with feathered roots (no hard bottom clip).
+    let usable_r = (bar.right() - 32.0).max(bar.left() + 60.0);
+    let usable_w = usable_r - (bar.left() + 18.0);
+    // (x_frac, height_frac, half_width, static_lean) — grouped organically into 3 hearth clusters.
+    let specs: [(f32, f32, f32, f32); 11] = [
+        (0.08, 0.44, 22.0, -5.0),
+        (0.14, 0.68, 28.0, 6.0),
+        (0.20, 0.52, 20.0, 10.0),
+        (0.36, 0.38, 18.0, -6.0),
+        (0.49, 0.62, 26.0, 4.0),
+        (0.55, 0.48, 21.0, -8.0),
+        (0.68, 0.72, 32.0, 9.0),
+        (0.75, 0.58, 24.0, -7.0),
+        (0.81, 0.80, 30.0, 5.0),
+        (0.87, 0.54, 22.0, 11.0),
+        (0.93, 0.42, 18.0, -4.0),
+    ];
+    let root_y = bar.bottom() - 5.0;
+    for (ti, &(xf, h_frac, half_w, lean)) in specs.iter().enumerate() {
+        let sway = if reduced {
+            lean
+        } else {
+            lean + (fbm_1d(phase * 2.8 + ti as f32 * 1.9, 0xF14E + ti as u32, 3) - 0.5) * 18.0
+        };
+        let pulse = if reduced {
+            0.92
+        } else {
+            0.78 + 0.22 * (phase * 3.6 + ti as f32 * 1.37).sin().abs()
+        };
+        let cx = bar.left() + 18.0 + usable_w * xf;
+        let ef = edge_fade_4(pos2(cx, root_y - 14.0), fx_clip, 18.0, 6.0);
+        if ef <= 0.02 {
+            continue;
+        }
+        let h = (bar.height() * h_frac * pulse).clamp(18.0, bar.height() * 0.78);
+        let layers: [(f32, f32, Color32, f32); 3] = [
+            (1.00, 1.00, Color32::from_rgb(228, 52, 16), 0.34),
+            (0.68, 0.78, Color32::from_rgb(255, 142, 28), 0.38),
+            (0.38, 0.52, Color32::from_rgb(255, 236, 134), 0.44),
+        ];
+        for &(w_scale, h_scale, rgb, a_mul) in &layers {
+            let lh = h * h_scale;
+            let lw = half_w * w_scale;
+            let top_y = (root_y - lh).max(bar.top() + 10.0);
+            let top_fade = ((top_y - bar.top()) / 14.0).clamp(0.0, 1.0);
+            let mut mesh = Mesh::default();
+            let rows = 6usize;
+            for r in 0..rows {
+                let u = r as f32 / (rows - 1) as f32;
+                let y = root_y - lh * u;
+                // S-curve lick so flames bend organically rather than straight spikes.
+                let bend = sway * (u * u * 0.9 + 0.25 * (u * std::f32::consts::PI * 1.5).sin());
+                // Wide billowing lower belly tapering sharply into a curling tip.
+                let belly = (u * std::f32::consts::PI * 0.85).sin().max(0.0).powf(0.55);
+                let width = lw * (1.0 - u).max(0.0).powf(0.58) * (0.45 + 0.85 * belly);
+                // Feather row 0 smoothly to 0 alpha so no flat bottom clip seam ever shows.
+                let row_a = if r == 0 {
+                    0.0
+                } else if r == 1 {
+                    a_mul * 0.95
+                } else if u < 0.76 {
+                    a_mul * (0.95 - (u - 0.2) * 0.45).max(0.35)
+                } else {
+                    a_mul * 0.16 * top_fade
+                };
+                let c = theme::with_alpha(rgb, row_a * ignite * ef);
+                if r == rows - 1 {
+                    mesh.colored_vertex(pos2(cx + bend, y.max(bar.top() + 10.0)), c);
+                } else {
+                    mesh.colored_vertex(pos2(cx + bend - width, y), Color32::TRANSPARENT);
+                    mesh.colored_vertex(pos2(cx + bend, y), c);
+                    mesh.colored_vertex(pos2(cx + bend + width, y), Color32::TRANSPARENT);
+                }
+            }
+            for r in 0..(rows - 2) as u32 {
+                let a = r * 3;
+                let b = (r + 1) * 3;
+                mesh.add_triangle(a, a + 1, b + 1);
+                mesh.add_triangle(a, b + 1, b);
+                mesh.add_triangle(a + 1, a + 2, b + 2);
+                mesh.add_triangle(a + 1, b + 2, b + 1);
+            }
+            let last_row = ((rows - 2) * 3) as u32;
+            let tip_idx = ((rows - 1) * 3) as u32;
+            mesh.add_triangle(last_row, last_row + 1, tip_idx);
+            mesh.add_triangle(last_row + 1, last_row + 2, tip_idx);
+            shapes.push(Shape::mesh(mesh));
+        }
+    }
+
+    // Pass 3: Visible buoyant ember sparks drifting across open bar space + soft ember root glints.
+    for ei in 0..14usize {
+        let cyc = if reduced { 0.3 + (ei as f32 * 0.13).fract() * 0.55 } else { (phase * (0.45 + (ei % 4) as f32 * 0.14) + ei as f32 * 0.21).fract() };
+        let xf = ((ei as f32 * 0.083) + 0.06 + (ei % 3) as f32 * 0.03).clamp(0.05, 0.96);
+        let sway_x = if reduced { 0.0 } else { (phase * 2.4 + ei as f32 * 1.7).sin() * 7.0 };
+        let x = bar.left() + 18.0 + usable_w * xf + sway_x;
+        let y = (bar.bottom() - 10.0) - cyc * (bar.height() * 0.72);
+        let p = pos2(x, y);
+        let ef = edge_fade_4(p, fx_clip, 14.0, 12.0);
+        let a = ignite * ef * (1.0 - cyc).max(0.0).powf(0.75) * 0.85;
+        if a <= 0.04 {
+            continue;
+        }
+        let col = if ei % 3 == 0 {
+            Color32::from_rgb(255, 242, 168)
+        } else {
+            Color32::from_rgb(255, 164, 52)
+        };
+        let r = if ei % 3 == 0 { 1.8 } else { 1.25 };
+        shapes.push(radial_glow_shape(p, r * 2.4, r * 2.4, glow_color(col, 0.45 * a), Color32::TRANSPARENT, 10));
+        shapes.push(Shape::circle_filled(p, r, theme::with_alpha(col, a)));
+    }
+}
+
+/// Lightning `mid_back`: electric-indigo/cyan sky flash + crisp jagged multi-fork bolt across open bar space.
+fn paint_lightning_mid_back(
+    shapes: &mut Vec<Shape>,
+    bar: Rect,
+    fx_clip: Rect,
+    ignite: f32,
+    phase: f32,
+    elapsed: f32,
+    reduced: bool,
+) {
+    if ignite <= 0.01 {
+        return;
+    }
+    let strike_env = if reduced {
+        0.72
+    } else {
+        (1.0 - (elapsed / 0.42).clamp(0.0, 1.0)) * 0.55 + 0.45
+    };
+    let a = ignite * strike_env;
+    // Pass 1: Soft feathered sky flash (charged haze remains softly visible between strikes).
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(76, 118, 255),
+        Color32::from_rgb(94, 224, 255),
+        0.52 * a,
+    );
+
+    // Pass 2 & 3: Hero jagged multi-fork bolt sweeping cleanly across the open right lane (no bottom clip).
+    let usable_r = (bar.right() - 34.0).max(bar.left() + 80.0);
+    let x0 = bar.left() + (usable_r - bar.left()) * 0.63;
+    let x1 = usable_r - 10.0;
+    let st = if reduced { 0.0 } else { stepped_time(phase, 10.0) };
+    let jitter = |seed: u32, amp: f32| (noise_1d(st * 13.0 + seed as f32 * 2.7, 0x9100 + seed) - 0.5) * amp;
+
+    let y_mid = bar.center().y;
+    let clamp_y = |y: f32| y.clamp(bar.top() + 14.0, bar.bottom() - 18.0);
+    let trunk = [
+        pos2(x0, clamp_y(bar.top() + 16.0)),
+        pos2(x0 + (x1 - x0) * 0.19 + jitter(1, 10.0), clamp_y(y_mid - 12.0 + jitter(2, 7.0))),
+        pos2(x0 + (x1 - x0) * 0.38 + jitter(3, 12.0), clamp_y(y_mid - 1.0 + jitter(4, 8.0))),
+        pos2(x0 + (x1 - x0) * 0.58 + jitter(5, 10.0), clamp_y(y_mid - 15.0 + jitter(6, 7.0))),
+        pos2(x0 + (x1 - x0) * 0.78 + jitter(7, 10.0), clamp_y(y_mid + 3.0 + jitter(8, 7.0))),
+        pos2(x1, clamp_y(bar.bottom() - 20.0)),
+    ];
+    let branch_a = [
+        trunk[1],
+        pos2(trunk[1].x + 20.0 + jitter(10, 6.0), clamp_y(trunk[1].y + 16.0)),
+        pos2(trunk[1].x + 36.0 + jitter(11, 5.0), clamp_y(trunk[1].y + 22.0)),
+    ];
+    let branch_b = [
+        trunk[3],
+        pos2(trunk[3].x - 18.0 + jitter(12, 6.0), clamp_y(trunk[3].y + 14.0)),
+        pos2(trunk[3].x - 32.0 + jitter(13, 5.0), clamp_y(trunk[3].y + 22.0)),
+    ];
+    let branch_c = [
+        trunk[4],
+        pos2(trunk[4].x + 16.0 + jitter(14, 5.0), clamp_y(trunk[4].y - 14.0)),
+    ];
+
+    let push_bolt = |shapes: &mut Vec<Shape>, pts: &[Pos2], w_mul: f32| {
+        if pts.len() < 2 {
+            return;
+        }
+        let n = (pts.len() - 1).max(1) as f32;
+        // Wide electric-blue/violet outer bloom.
+        shapes.push(feathered_ribbon_shape(
+            pts,
+            |t| (7.0 * w_mul) * (0.28 + 0.72 * (t * std::f32::consts::PI).sin().max(0.0).powf(0.5)),
+            glow_color(Color32::from_rgb(104, 128, 255), 0.34 * a),
+            Color32::TRANSPARENT,
+        ));
+        // Tapered cyan mid stroke + white-hot core fading cleanly at ends.
+        for (si, pair) in pts.windows(2).enumerate() {
+            let t = (si as f32 + 0.5) / n;
+            let end_fade = (t.min(1.0 - t) * 4.5).clamp(0.18, 1.0);
+            let mid = pos2((pair[0].x + pair[1].x) * 0.5, (pair[0].y + pair[1].y) * 0.5);
+            let ef = edge_fade_4(mid, fx_clip, 16.0, 14.0) * end_fade;
+            if ef <= 0.02 {
+                continue;
+            }
+            shapes.push(Shape::line_segment(
+                [pair[0], pair[1]],
+                Stroke::new(2.5 * w_mul * end_fade.max(0.45), theme::with_alpha(Color32::from_rgb(88, 224, 255), 0.72 * a * ef)),
+            ));
+            shapes.push(Shape::line_segment(
+                [pair[0], pair[1]],
+                Stroke::new(1.1 * w_mul * end_fade.max(0.45), theme::with_alpha(Color32::from_rgb(248, 254, 255), 0.96 * a * ef)),
+            ));
+        }
+    };
+
+    push_bolt(shapes, &trunk, 1.0);
+    push_bolt(shapes, &branch_a, 0.58);
+    push_bolt(shapes, &branch_b, 0.54);
+    push_bolt(shapes, &branch_c, 0.45);
+
+    // Subtle secondary distant fork on the upper-left open lane for full-bar balance.
+    let lx0 = bar.left() + 26.0;
+    let left_fork = [
+        pos2(lx0, clamp_y(bar.top() + 14.0)),
+        pos2(lx0 + 18.0 + jitter(15, 6.0), clamp_y(bar.top() + 26.0)),
+        pos2(lx0 + 36.0 + jitter(16, 6.0), clamp_y(bar.top() + 34.0)),
+    ];
+    push_bolt(shapes, &left_fork, 0.42);
+
+    // Crackling pinpoint glints at major inner fork junctions (keeping start clear of fading word).
+    for &p in &[trunk[1], trunk[3], trunk[4]] {
+        let ef = edge_fade_4(p, fx_clip, 16.0, 12.0);
+        if ef > 0.05 {
+            push_diamond_glint(
+                shapes,
+                p,
+                4.8 * strike_env.max(0.55),
+                theme::with_alpha(Color32::from_rgb(232, 252, 255), 0.84 * a * ef),
+                0.42 * a * ef,
+            );
+        }
+    }
+}
+
 fn paint_lightning_arc(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, elapsed: f32, gi: usize, reduced: bool) {
     let alpha = if reduced {
         0.55
     } else {
-        envelope_3phase(elapsed, 0.05, 0.14, 0.24)
+        envelope_3phase(elapsed, 0.05, 0.14, 0.25)
     };
     if alpha <= 0.02 {
         return;
     }
     let st = if reduced { 0.0 } else { stepped_time(elapsed, 22.0) };
     let (jx, jy) = lightning_jolt(elapsed, gi + 3, reduced);
-    let y_top = (kw_rect.top() - 5.0 + jy).clamp(fx_clip.top() + 2.5, fx_clip.bottom() - 8.0);
-    let y_bot = (kw_rect.bottom() + 3.0 + jy).clamp(y_top + 6.0, fx_clip.bottom() - 2.5);
+    let y_top = (kw_rect.top() - 5.0 + jy).clamp(fx_clip.top() + 8.0, fx_clip.bottom() - 10.0);
+    let y_bot = (kw_rect.bottom() + 4.0 + jy).clamp(y_top + 8.0, fx_clip.bottom() - 4.0);
     let h = y_bot - y_top;
-    let x_base = kw_rect.right() + 3.0 + jx;
+    let x_base = kw_rect.right() + 6.0 + jx;
     let flip = if gi.is_multiple_of(2) { 1.0 } else { -1.0 };
     let n1 = (noise_1d(st * 19.0 + gi as f32 * 2.1, 0x1101) - 0.5) * 4.5;
     let n2 = (noise_1d(st * 23.0 + gi as f32 * 3.3, 0x1102) - 0.5) * 4.5;
@@ -6834,46 +7160,44 @@ fn paint_lightning_arc(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, el
     let j1 = pos2(x_base + (4.5 + n1) * flip, y_top + h * 0.28);
     let j2 = pos2(x_base + (-2.4 + n2) * flip, y_top + h * 0.50);
     let j3 = pos2(x_base + (5.0 - n1 * 0.7) * flip, y_top + h * 0.76);
-    let trunk = [
-        pos2(x_base - 3.0 * flip, y_top),
-        j1,
-        j2,
-        j3,
-        pos2(x_base + 0.4 * flip, y_bot),
-    ];
+    let trunk = [pos2(x_base - 3.0 * flip, y_top), j1, j2, j3, pos2(x_base + 0.4 * flip, y_bot)];
     let branch_a = [
         j1,
-        pos2(j1.x + (4.8 + n2 * 0.5) * flip, (j1.y + h * 0.18).min(fx_clip.bottom() - 2.5)),
-        pos2(j1.x + 2.2 * flip, (j1.y + h * 0.32).min(fx_clip.bottom() - 2.5)),
+        pos2(j1.x + (5.2 + n2 * 0.5) * flip, (j1.y + h * 0.18).min(fx_clip.bottom() - 4.0)),
     ];
-    let branch_b = [j2, pos2(j2.x - (4.6 - n1 * 0.4) * flip, (j2.y + h * 0.19).min(fx_clip.bottom() - 2.5))];
+    let branch_b = [
+        j2,
+        pos2(j2.x - (4.8 - n1 * 0.4) * flip, (j2.y + h * 0.20).min(fx_clip.bottom() - 4.0)),
+    ];
 
-    // Feathered cyan halo ribbon + sharp white electric core.
-    draw_feathered_ribbon(painter, &trunk, |_| 3.8, glow_color(Color32::from_rgb(64, 212, 255), 0.52 * alpha), Color32::TRANSPARENT);
+    draw_feathered_ribbon(painter, &trunk, |_| 4.2, glow_color(Color32::from_rgb(84, 178, 255), 0.48 * alpha), Color32::TRANSPARENT);
     draw_two_pass_polyline(
         painter,
         &trunk,
-        3.2,
-        theme::with_alpha(Color32::from_rgb(84, 224, 255), 0.36 * alpha),
+        2.8,
+        theme::with_alpha(Color32::from_rgb(88, 224, 255), 0.45 * alpha),
         1.15,
         theme::with_alpha(Color32::from_rgb(248, 254, 255), 0.96 * alpha),
     );
     draw_two_pass_polyline(
         painter,
         &branch_a,
-        2.4,
-        theme::with_alpha(Color32::from_rgb(64, 212, 255), 0.30 * alpha),
+        2.0,
+        theme::with_alpha(Color32::from_rgb(76, 214, 255), 0.34 * alpha),
         0.75,
         theme::with_alpha(Color32::from_rgb(244, 252, 255), 0.88 * alpha),
     );
     draw_two_pass_polyline(
         painter,
         &branch_b,
-        2.2,
-        theme::with_alpha(Color32::from_rgb(64, 212, 255), 0.28 * alpha),
+        1.9,
+        theme::with_alpha(Color32::from_rgb(76, 214, 255), 0.32 * alpha),
         0.75,
         theme::with_alpha(Color32::from_rgb(244, 252, 255), 0.82 * alpha),
     );
+    let mut glint_shapes = Vec::new();
+    push_diamond_glint(&mut glint_shapes, j1, 4.4 * alpha, theme::with_alpha(Color32::WHITE, 0.9 * alpha), 0.45 * alpha);
+    painter.add(Shape::Vec(glint_shapes));
 }
 
 fn paint_ripple_arc(painter: &egui::Painter, c: Pos2, life_t: f32, size: f32, color: Color32) {
@@ -7206,55 +7530,234 @@ fn paint_stars_mid_back(shapes: &mut Vec<Shape>, bar: Rect, _fx_clip: Rect, igni
     }
 }
 
+/// Glitch `mid_back`: layered RGB chromatic scanline bands + translucent slice blocks + pixel dashes.
+fn paint_glitch_mid_back(shapes: &mut Vec<Shape>, bar: Rect, fx_clip: Rect, ignite: f32, phase: f32, reduced: bool) {
+    if ignite <= 0.01 {
+        return;
+    }
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(42, 224, 255),
+        Color32::from_rgb(232, 58, 198),
+        0.38 * ignite,
+    );
+    let st = if reduced { 0.0 } else { stepped_time(phase, 12.0) };
+    let max_r = (bar.right() - 28.0).max(bar.left() + 60.0);
+    let w = max_r - bar.left() - 12.0;
+
+    // Translucent wide chromatic tear bands in the open right/center half for clear depth.
+    let bands: [(f32, f32, f32, f32, bool); 4] = [
+        (0.24, 0.48, 0.44, 6.5, true),
+        (0.46, 0.56, 0.38, 8.0, false),
+        (0.66, 0.42, 0.50, 6.0, true),
+        (0.80, 0.60, 0.34, 5.5, false),
+    ];
+    for (bi, &(yf, xf, len_f, h, is_cyan)) in bands.iter().enumerate() {
+        let jx = (noise_1d(st * 13.0 + bi as f32 * 4.3, 0x61A0 + bi as u32) - 0.5) * 18.0;
+        let x0 = (bar.left() + 12.0 + w * xf + jx).clamp(bar.left() + 10.0, max_r - 24.0);
+        let x1 = (x0 + w * len_f).min(max_r);
+        let y = bar.top() + bar.height() * yf;
+        let ef = edge_fade_4(pos2((x0 + x1) * 0.5, y), fx_clip, 18.0, 9.0);
+        if ef <= 0.03 || x1 <= x0 + 18.0 {
+            continue;
+        }
+        let col = if is_cyan { Color32::from_rgb(48, 236, 255) } else { Color32::from_rgb(248, 56, 198) };
+        let mid_c = theme::with_alpha(col, 0.16 * ignite * ef);
+        let pts = [pos2(x0, y), pos2((x0 + x1) * 0.5, y), pos2(x1, y)];
+        shapes.push(feathered_ribbon_shape(
+            &pts,
+            |t| h * (t * std::f32::consts::PI).sin().max(0.0).powf(0.6),
+            mid_c,
+            Color32::TRANSPARENT,
+        ));
+    }
+
+    // 9 thin feathered RGB chromatic-split scanline bars across full bar width.
+    let specs: [(f32, f32, f32, usize); 9] = [
+        (0.18, 0.08, 0.34, 0),
+        (0.28, 0.52, 0.38, 1),
+        (0.38, 0.22, 0.28, 2),
+        (0.48, 0.58, 0.34, 0),
+        (0.58, 0.44, 0.42, 1),
+        (0.68, 0.14, 0.36, 0),
+        (0.76, 0.50, 0.38, 2),
+        (0.84, 0.62, 0.28, 1),
+        (0.34, 0.66, 0.28, 0),
+    ];
+    for (si, &(yf, xf, len_f, kind)) in specs.iter().enumerate() {
+        let jx = (noise_1d(st * 17.0 + si as f32 * 3.1, 0x61C1 + si as u32) - 0.5) * 24.0;
+        let x0 = (bar.left() + 12.0 + w * xf + jx).clamp(bar.left() + 10.0, max_r - 24.0);
+        let x1 = (x0 + w * len_f).min(max_r);
+        if x1 <= x0 + 12.0 {
+            continue;
+        }
+        let y = bar.top() + bar.height() * yf;
+        let ef = edge_fade_4(pos2((x0 + x1) * 0.5, y), fx_clip, 16.0, 9.0);
+        if ef <= 0.03 {
+            continue;
+        }
+        let (main_col, split_col) = match kind {
+            0 => (Color32::from_rgb(56, 238, 255), Color32::from_rgb(255, 62, 198)),
+            1 => (Color32::from_rgb(255, 62, 198), Color32::from_rgb(56, 238, 255)),
+            _ => (Color32::from_rgb(236, 252, 255), Color32::from_rgb(164, 88, 255)),
+        };
+        let pts = [pos2(x0, y), pos2((x0 + x1) * 0.5, y), pos2(x1, y)];
+        shapes.push(feathered_ribbon_shape(
+            &pts,
+            |t| 2.0 * (t * std::f32::consts::PI).sin(),
+            glow_color(main_col, 0.42 * ignite * ef),
+            Color32::TRANSPARENT,
+        ));
+        let pts_s = [pos2(x0 + 4.0, y + 1.8), pos2((x0 + x1) * 0.5 + 4.0, y + 1.8), pos2(x1 + 4.0, y + 1.8)];
+        shapes.push(feathered_ribbon_shape(
+            &pts_s,
+            |t| 1.1 * (t * std::f32::consts::PI).sin(),
+            glow_color(split_col, 0.30 * ignite * ef),
+            Color32::TRANSPARENT,
+        ));
+    }
+
+    // Crisp stepped pixel-dash & micro-block fragments in open right lane.
+    for pi in 0..12usize {
+        let fx = noise_1d(st * 23.0 + pi as f32 * 5.7, 0x6200 + pi as u32);
+        let fy = noise_1d(st * 19.0 + pi as f32 * 4.3, 0x6300 + pi as u32);
+        let x = bar.left() + 18.0 + w * (0.48 + 0.48 * fx).min(0.95);
+        let y = bar.top() + 14.0 + (bar.height() - 26.0).max(8.0) * fy;
+        let ef = edge_fade_4(pos2(x, y), fx_clip, 14.0, 9.0);
+        if ef <= 0.05 {
+            continue;
+        }
+        let col = match pi % 3 {
+            0 => Color32::from_rgb(56, 240, 255),
+            1 => Color32::from_rgb(255, 62, 198),
+            _ => Color32::from_rgb(238, 252, 255),
+        };
+        let dw = 8.0 + (pi % 4) as f32 * 6.5;
+        let dh = if pi % 4 == 0 { 3.2 } else { 1.8 };
+        shapes.push(Shape::rect_filled(
+            Rect::from_min_size(pos2(x, y), vec2(dw, dh)),
+            0.4,
+            theme::with_alpha(col, (if pi % 4 == 0 { 0.34 } else { 0.56 }) * ignite * ef),
+        ));
+    }
+}
+
 fn paint_glitch_scanlines(painter: &egui::Painter, kw_rect: Rect, elapsed: f32, phase: f32, gi: usize, ignite: f32, reduced: bool) {
     let trig = if !reduced && elapsed < 0.30 { 1.0 - elapsed / 0.30 } else { 0.0 };
-    let base_a = ignite * (0.34 + 0.56 * trig);
+    let base_a = ignite * (0.38 + 0.54 * trig);
     if base_a <= 0.02 {
         return;
     }
-    let jitter = if trig > 0.0 { ((elapsed * 45.0 + gi as f32).sin() * 2.4) * trig } else { 0.0 };
+    let jitter = if trig > 0.0 { ((elapsed * 45.0 + gi as f32).sin() * 2.6) * trig } else { 0.0 };
     let mag = theme::with_alpha(Color32::from_rgb(255, 62, 198), base_a);
     let cyn = theme::with_alpha(Color32::from_rgb(52, 240, 255), base_a);
-    let wht = theme::with_alpha(Color32::from_rgb(238, 252, 255), base_a * 0.8);
-    let y0 = kw_rect.top() + kw_rect.height() * 0.25;
-    let y1 = kw_rect.top() + kw_rect.height() * 0.55;
+    let wht = theme::with_alpha(Color32::from_rgb(238, 252, 255), base_a * 0.85);
+    let y0 = kw_rect.top() + kw_rect.height() * 0.24;
+    let y1 = kw_rect.top() + kw_rect.height() * 0.54;
     let y2 = kw_rect.top() + kw_rect.height() * 0.80;
-    let pulse = if reduced { 0.0 } else { (phase * 8.0 + gi as f32).sin() * 1.2 };
-    // Left flanking ticks.
-    painter.line_segment([pos2(kw_rect.left() - 10.0 + jitter, y0), pos2(kw_rect.left() - 3.0 + jitter, y0)], Stroke::new(1.0, mag));
-    painter.line_segment([pos2(kw_rect.left() - 7.0 - jitter, y2), pos2(kw_rect.left() - 2.0 - jitter, y2)], Stroke::new(1.0, cyn));
-    // Right flanking ticks.
-    painter.line_segment([pos2(kw_rect.right() + 3.0 - jitter, y1), pos2(kw_rect.right() + 10.5 - jitter + pulse, y1)], Stroke::new(1.0, cyn));
-    painter.line_segment([pos2(kw_rect.right() + 2.5 + jitter, y0), pos2(kw_rect.right() + 7.5 + jitter, y0)], Stroke::new(1.0, wht));
+    let pulse = if reduced { 0.0 } else { (phase * 8.0 + gi as f32).sin() * 1.4 };
+    // Slot-locked flanking RGB micro-slices right outside keyword bounds.
+    painter.line_segment([pos2(kw_rect.left() - 12.0 + jitter, y0), pos2(kw_rect.left() - 3.0 + jitter, y0)], Stroke::new(1.3, mag));
+    painter.line_segment([pos2(kw_rect.left() - 9.0 - jitter, y2), pos2(kw_rect.left() - 2.0 - jitter, y2)], Stroke::new(1.1, cyn));
+    painter.line_segment([pos2(kw_rect.right() + 3.0 - jitter, y1), pos2(kw_rect.right() + 13.0 - jitter + pulse, y1)], Stroke::new(1.3, cyn));
+    painter.line_segment([pos2(kw_rect.right() + 2.5 + jitter, y0), pos2(kw_rect.right() + 9.0 + jitter, y0)], Stroke::new(1.1, wht));
+    painter.line_segment([pos2(kw_rect.right() + 4.0 + jitter, y2), pos2(kw_rect.right() + 11.0 + jitter, y2)], Stroke::new(1.0, mag));
+}
+
+/// Crimson `mid_back`: deep velvety blood-red atmospheric wash + sculpted dark-ruby silk/mist tendrils.
+fn paint_crimson_mid_back(shapes: &mut Vec<Shape>, bar: Rect, fx_clip: Rect, ignite: f32, phase: f32, reduced: bool) {
+    if ignite <= 0.01 {
+        return;
+    }
+    let beat = if reduced { 0.35 } else { heartbeat_pulse(phase) };
+    // Pass 1: Deep velvety full-bar wash + 4-edge feathered lower ruby band.
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(148, 14, 34),
+        Color32::from_rgb(186, 22, 46),
+        (0.46 + 0.16 * beat) * ignite,
+    );
+    let f_w = (bar.width() * 0.18).clamp(28.0, 62.0);
+    shapes.push(feathered_bar_band(
+        bar,
+        bar.bottom() - bar.height() * 0.44,
+        bar.bottom() - 6.0,
+        bar.bottom(),
+        f_w,
+        theme::with_alpha(Color32::from_rgb(138, 12, 30), (0.14 + 0.06 * beat) * ignite),
+    ));
+
+    // Pass 2 & 3: 5 sculpted dark-ruby silk/mist tendrils curving gracefully across open bar space.
+    let max_r = (bar.right() - 28.0).max(bar.left() + 80.0);
+    let usable_w = max_r - bar.left() - 16.0;
+    let lanes = [0.24f32, 0.42, 0.62, 0.78, 0.50];
+    for (ti, &yf) in lanes.iter().enumerate() {
+        let drift = if reduced { 0.0 } else { (phase * 0.55 + ti as f32 * 1.4).sin() * 4.5 };
+        let start_x = bar.left() + 12.0 + usable_w * (if ti >= 3 { 0.44 } else { ti as f32 * 0.22 });
+        let span = usable_w * (if ti % 2 == 0 { 0.46 } else { 0.36 });
+        let end_x = (start_x + span).min(max_r);
+        if end_x <= start_x + 28.0 {
+            continue;
+        }
+        let base_y = bar.top() + bar.height() * yf + drift;
+        const SEGS: usize = 16;
+        let mut pts = Vec::with_capacity(SEGS + 1);
+        for s in 0..=SEGS {
+            let t = s as f32 / SEGS as f32;
+            let x = start_x + (end_x - start_x) * t;
+            let wave = (t * std::f32::consts::TAU * 1.2 + phase * 0.8 + ti as f32 * 1.7).sin() * 5.2;
+            pts.push(pos2(x, (base_y + wave).clamp(bar.top() + 12.0, bar.bottom() - 8.0)));
+        }
+        let ef = edge_fade_4(pos2((start_x + end_x) * 0.5, base_y), fx_clip, 18.0, 9.0);
+        if ef <= 0.03 {
+            continue;
+        }
+        shapes.push(feathered_ribbon_shape(
+            &pts,
+            |t| 6.8 * (t * std::f32::consts::PI).sin(),
+            theme::with_alpha(Color32::from_rgb(138, 12, 32), 0.26 * ignite * ef),
+            Color32::TRANSPARENT,
+        ));
+        shapes.push(feathered_ribbon_shape(
+            &pts,
+            |t| 2.0 * (t * std::f32::consts::PI).sin(),
+            glow_color(Color32::from_rgb(232, 48, 76), (0.22 + 0.14 * beat) * ignite * ef),
+            Color32::TRANSPARENT,
+        ));
+    }
 }
 
 fn paint_crimson_beads(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, phase: f32, gi: usize, ignite: f32, reduced: bool) {
     if ignite <= 0.05 {
         return;
     }
-    let y_base = kw_rect.bottom() - 1.0;
-    let offsets = [0.22f32, 0.54, 0.82];
+    let y_base = kw_rect.bottom() - 0.5;
+    let max_drop_y = (kw_rect.bottom() + 14.0).min(fx_clip.bottom() - 4.0);
+    let offsets = [0.20f32, 0.52, 0.82];
     for (bi, &frac) in offsets.iter().enumerate() {
         let x = kw_rect.left() + kw_rect.width() * frac;
         let cycle = if reduced { 0.45 } else { (phase * 0.68 + gi as f32 * 0.37 + bi as f32 * 0.31).fract() };
         if cycle < 0.64 {
-            // Viscous hanging stage: swells and stretches downward before detaching.
             let p = cycle / 0.64;
             let stretch = 2.0 + 4.8 * ease_out_cubic(p);
-            let r = 1.1 + 1.15 * p;
-            let bead_y = (y_base + stretch).min(fx_clip.bottom() - 3.0);
-            let neck_col = theme::with_alpha(Color32::from_rgb(164, 16, 36), 0.72 * ignite);
-            let bead_col = theme::with_alpha(Color32::from_rgb(218, 30, 56), 0.90 * ignite);
-            painter.line_segment([pos2(x, y_base), pos2(x, bead_y - r * 0.4)], Stroke::new((1.4 - 0.6 * p).max(0.6), neck_col));
+            let r = 1.2 + 1.25 * p;
+            let bead_y = (y_base + stretch).min(max_drop_y);
+            let neck_col = theme::with_alpha(Color32::from_rgb(164, 16, 36), 0.78 * ignite);
+            let bead_col = theme::with_alpha(Color32::from_rgb(222, 30, 56), 0.94 * ignite);
+            painter.line_segment([pos2(x, y_base), pos2(x, bead_y - r * 0.4)], Stroke::new((1.5 - 0.6 * p).max(0.6), neck_col));
             paint_droplet(painter, pos2(x, bead_y), r, bead_col);
+            // Tiny white-pink specular highlight on the bead.
+            painter.circle_filled(pos2(x - r * 0.25, bead_y - r * 0.22), (r * 0.28).max(0.5), theme::with_alpha(Color32::from_rgb(255, 206, 214), 0.82 * ignite));
         } else {
-            // Detached falling bead dissolving before reaching fx_clip bottom.
             let p = (cycle - 0.64) / 0.36;
-            let fall_y = y_base + 6.8 + p * p * 12.0;
-            let bot_fade = ((fx_clip.bottom() - fall_y) / 6.0).clamp(0.0, 1.0);
+            let fall_y = (y_base + 6.4 + p * p * 8.0).min(max_drop_y);
+            let bot_fade = ((max_drop_y - fall_y) / 5.0).clamp(0.0, 1.0);
             let a = (1.0 - p) * bot_fade * ignite;
             if a > 0.02 {
-                paint_droplet(painter, pos2(x, fall_y), 2.1, theme::with_alpha(Color32::from_rgb(212, 26, 50), a));
+                paint_droplet(painter, pos2(x, fall_y), 2.1, theme::with_alpha(Color32::from_rgb(218, 28, 52), a));
+                painter.circle_filled(pos2(x - 0.5, fall_y - 0.4), 0.55, theme::with_alpha(Color32::from_rgb(255, 210, 218), a * 0.78));
             }
         }
     }
@@ -7536,6 +8039,107 @@ fn paint_wind_mid_back(shapes: &mut Vec<Shape>, bar: Rect, _fx_clip: Rect, ignit
     }
 }
 
+/// Shatter `mid_back`: cool crystalline wash + spiderweb fracture web + faceted angular glass shards.
+fn paint_shatter_mid_back(
+    shapes: &mut Vec<Shape>,
+    bar: Rect,
+    fx_clip: Rect,
+    ignite: f32,
+    phase: f32,
+    elapsed: f32,
+    reduced: bool,
+) {
+    if ignite <= 0.01 {
+        return;
+    }
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(136, 214, 248),
+        Color32::from_rgb(196, 236, 255),
+        0.34 * ignite,
+    );
+    let max_r = (bar.right() - 30.0).max(bar.left() + 80.0);
+    let center = pos2(bar.left() + (max_r - bar.left()) * 0.68, bar.center().y + 2.0);
+    let grow = if reduced { 1.0 } else { ease_out_cubic((elapsed / 0.16).clamp(0.0, 1.0)) };
+
+    // Spiderweb fracture hairlines radiating into the right open lane.
+    let rays = 7usize;
+    let mut ring_a = Vec::with_capacity(rays + 1);
+    let mut ring_b = Vec::with_capacity(rays + 1);
+    for i in 0..rays {
+        let ang = (i as f32 / rays as f32) * std::f32::consts::TAU + 0.25;
+        let dir = vec2(ang.cos(), ang.sin() * 0.65);
+        let len = (24.0 + (i % 3) as f32 * 10.0) * grow;
+        let p0 = center + dir * 3.0;
+        let p1 = center + dir * (len * 0.52);
+        let p2 = center + dir * len;
+        let ef = edge_fade_4(p1, fx_clip, 14.0, 9.0);
+        if ef > 0.03 {
+            shapes.push(Shape::line_segment([p0, p2], Stroke::new(2.2, theme::with_alpha(Color32::from_rgb(132, 224, 255), 0.18 * ignite * ef))));
+            shapes.push(Shape::line_segment([p0, p2], Stroke::new(0.85, theme::with_alpha(Color32::from_rgb(242, 252, 255), 0.52 * ignite * ef))));
+        }
+        ring_a.push(p1);
+        ring_b.push(p2);
+    }
+    for ring in [&ring_a, &ring_b] {
+        for i in 0..ring.len() {
+            let a = ring[i];
+            let b = ring[(i + 1) % ring.len()];
+            let mid = pos2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+            let ef = edge_fade_4(mid, fx_clip, 14.0, 9.0);
+            if ef > 0.04 {
+                shapes.push(Shape::line_segment([a, b], Stroke::new(0.65, theme::with_alpha(Color32::from_rgb(218, 246, 255), 0.30 * ignite * ef))));
+            }
+        }
+    }
+
+    // 10 distinct angular crystalline glass shard polygons drifting gently across open bar space.
+    let shards: [(f32, f32, f32, f32); 10] = [
+        (0.10, 0.32, 8.0, 0.4),
+        (0.24, 0.72, 6.5, 1.3),
+        (0.42, 0.28, 7.5, -0.5),
+        (0.56, 0.74, 9.0, 0.9),
+        (0.62, 0.34, 11.0, 0.2),
+        (0.71, 0.68, 12.5, -0.7),
+        (0.79, 0.30, 10.0, 1.1),
+        (0.84, 0.58, 13.0, -0.3),
+        (0.91, 0.38, 9.5, 0.6),
+        (0.94, 0.72, 7.5, 1.8),
+    ];
+    for (si, &(xf, yf, rad, base_ang)) in shards.iter().enumerate() {
+        let drift = if reduced { 0.0 } else { (phase * 0.65 + si as f32 * 1.1).sin() * 2.4 };
+        let sc = pos2(bar.left() + 14.0 + (max_r - bar.left() - 14.0) * xf, bar.top() + bar.height() * yf + drift);
+        let ef = edge_fade_4(sc, fx_clip, 14.0, 9.0);
+        if ef <= 0.04 {
+            continue;
+        }
+        let ang = base_ang + if reduced { 0.0 } else { (phase * 0.45 + si as f32).sin() * 0.14 };
+        let (sa, ca) = ang.sin_cos();
+        let rot = |dx: f32, dy: f32| pos2(sc.x + dx * ca - dy * sa, sc.y + dx * sa + dy * ca);
+        let p0 = rot(rad, 0.0);
+        let p1 = rot(-rad * 0.35, -rad * 0.55);
+        let p2 = rot(-rad * 0.85, rad * 0.18);
+        let p3 = rot(rad * 0.12, rad * 0.52);
+        let mut mesh = Mesh::default();
+        let c_hi = theme::with_alpha(Color32::from_rgb(240, 252, 255), 0.36 * ignite * ef);
+        let c_lo = theme::with_alpha(Color32::from_rgb(138, 222, 252), 0.16 * ignite * ef);
+        mesh.colored_vertex(p0, c_hi);
+        mesh.colored_vertex(p1, c_hi);
+        mesh.colored_vertex(p2, c_lo);
+        mesh.colored_vertex(p3, c_lo);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        shapes.push(Shape::mesh(mesh));
+        // Lit specular bevel edges.
+        shapes.push(Shape::line_segment([p0, p1], Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.72 * ignite * ef))));
+        shapes.push(Shape::line_segment([p0, p3], Stroke::new(0.75, theme::with_alpha(Color32::from_rgb(186, 238, 255), 0.48 * ignite * ef))));
+        if si % 3 == 1 {
+            push_diamond_glint(shapes, p0, 3.2, theme::with_alpha(Color32::WHITE, 0.74 * ignite * ef), 0.30 * ignite * ef);
+        }
+    }
+}
+
 fn paint_shatter_fractures(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, elapsed: f32, gi: usize, reduced: bool) {
     let alpha = if reduced {
         0.55
@@ -7548,22 +8152,22 @@ fn paint_shatter_fractures(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect
         return;
     }
     let c = kw_rect.center();
-    let rays = 5usize;
-    let halo_col = theme::with_alpha(Color32::from_rgb(138, 226, 255), 0.30 * alpha);
+    let rays = 6usize;
+    let halo_col = theme::with_alpha(Color32::from_rgb(138, 226, 255), 0.32 * alpha);
     let core_col = theme::with_alpha(Color32::from_rgb(248, 253, 255), 0.92 * alpha);
     let grow = if reduced { 1.0 } else { ease_out_cubic((elapsed / 0.10).clamp(0.0, 1.0)) };
     for i in 0..rays {
         let ang = (i as f32 / rays as f32) * std::f32::consts::TAU + (gi as f32 * 0.7) + 0.35;
         let dir = vec2(ang.cos(), ang.sin());
         let perp = vec2(-dir.y, dir.x);
-        let len = (11.0 + (i % 3) as f32 * 4.0) * grow;
-        let clamp_p = |p: Pos2| pos2(p.x.clamp(fx_clip.left() + 2.0, fx_clip.right() - 2.0), p.y.clamp(fx_clip.top() + 2.0, fx_clip.bottom() - 2.0));
-        let p0 = clamp_p(c + dir * 2.0);
-        let p1 = clamp_p(c + dir * (len * 0.48) + perp * if i.is_multiple_of(2) { 2.0 } else { -2.0 });
+        let len = (14.0 + (i % 3) as f32 * 5.0) * grow;
+        let clamp_p = |p: Pos2| pos2(p.x.clamp(fx_clip.left() + 2.0, fx_clip.right() - 2.0), p.y.clamp(fx_clip.top() + 8.0, fx_clip.bottom() - 4.0));
+        let p0 = clamp_p(c + dir * (kw_rect.width() * 0.25).min(10.0));
+        let p1 = clamp_p(c + dir * (len * 0.52) + perp * if i.is_multiple_of(2) { 2.4 } else { -2.4 });
         let p2 = clamp_p(c + dir * len);
         let seg = vec![p0, p1, p2];
-        painter.add(Shape::line(seg.clone(), Stroke::new(2.6, halo_col)));
-        painter.add(Shape::line(seg, Stroke::new(0.85, core_col)));
+        painter.add(Shape::line(seg.clone(), Stroke::new(2.4, halo_col)));
+        painter.add(Shape::line(seg, Stroke::new(0.95, core_col)));
     }
 }
 
@@ -7864,10 +8468,78 @@ fn paint_halo_mid_back(
     }
 }
 
+/// Bass `mid_back`: deep-magenta/indigo pressure wash + concentric feathered shockwave rings + vibrating air ripples.
+fn paint_bass_mid_back(
+    shapes: &mut Vec<Shape>,
+    bar: Rect,
+    fx_clip: Rect,
+    ignite: f32,
+    phase: f32,
+    elapsed: f32,
+    reduced: bool,
+) {
+    if ignite <= 0.01 {
+        return;
+    }
+    let beat = if reduced { 0.55 } else { (1.0 - (elapsed / 0.45).clamp(0.0, 1.0)) * 0.5 + 0.5 * (phase * 3.8).sin().abs() };
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(132, 42, 232),
+        Color32::from_rgb(232, 62, 188),
+        (0.42 + 0.16 * beat) * ignite,
+    );
+
+    // 3 concentric feathered elliptical shockwave rings radiating across the bar.
+    let origin = pos2(bar.left() + (bar.right() - 28.0 - bar.left()) * 0.56, bar.center().y + 1.0);
+    let max_ry = (fx_clip.height() * 0.40).max(12.0);
+    for ri in 0..3usize {
+        let cyc = if reduced { 0.22 + ri as f32 * 0.28 } else { (phase * 0.92 + ri as f32 * 0.33).fract() };
+        let exp = ease_out_cubic(cyc);
+        let rx = 26.0 + (bar.width() * 0.46) * exp;
+        let ry = (7.0 + (max_ry - 7.0) * exp).min(max_ry);
+        let fade = (1.0 - cyc).max(0.0).powf(1.15) * ignite;
+        if fade <= 0.03 {
+            continue;
+        }
+        let col = if ri % 2 == 0 {
+            Color32::from_rgb(232, 72, 198)
+        } else {
+            Color32::from_rgb(142, 68, 248)
+        };
+        push_ellipse_arc_feathered(shapes, origin, rx, ry, 0.0, 0.0, std::f32::consts::TAU, 36, 3.8 * (1.0 - cyc * 0.45), theme::with_alpha(col, 0.26 * fade), fx_clip);
+        push_ellipse_arc_feathered(shapes, origin, rx, ry, 0.0, 0.0, std::f32::consts::TAU, 36, 1.35 * (1.0 - cyc * 0.35), theme::with_alpha(Color32::from_rgb(255, 224, 250), 0.58 * fade), fx_clip);
+    }
+
+    // 5 faint horizontal vibrating air-ripple streaks spanning left/right open space.
+    let max_r = (bar.right() - 28.0).max(bar.left() + 80.0);
+    let lanes = [0.24f32, 0.38, 0.52, 0.68, 0.80];
+    for (li, &yf) in lanes.iter().enumerate() {
+        let y0 = bar.top() + bar.height() * yf;
+        const SEGS: usize = 18;
+        let mut pts = Vec::with_capacity(SEGS + 1);
+        let amp = (2.0 + 1.8 * beat) * if li % 2 == 0 { 1.0 } else { -0.8 };
+        for s in 0..=SEGS {
+            let t = s as f32 / SEGS as f32;
+            let x = bar.left() + 12.0 + (max_r - bar.left() - 12.0) * t;
+            let osc = (t * std::f32::consts::TAU * 3.5 + phase * 9.0 + li as f32 * 1.3).sin() * amp;
+            pts.push(pos2(x, (y0 + osc).clamp(bar.top() + 10.0, bar.bottom() - 6.0)));
+        }
+        let col = if li % 2 == 0 { Color32::from_rgb(232, 86, 206) } else { Color32::from_rgb(138, 92, 255) };
+        shapes.push(feathered_ribbon_shape(
+            &pts,
+            |t| 1.45 * (t * std::f32::consts::PI).sin(),
+            glow_color(col, 0.24 * ignite),
+            Color32::TRANSPARENT,
+        ));
+    }
+}
+
 /// Bass foreground: expanding elliptical double-pass shockwave rings radiating from the hit center.
 fn paint_bass_shockwaves(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, elapsed: f32, reduced: bool) {
     let c = kw_rect.center();
-    let max_ry = (fx_clip.height() * 0.44).max(12.0);
+    let max_ry = (fx_clip.height() * 0.40).max(12.0);
+    let mut shapes = Vec::new();
     for (idx, delay) in [0.0f32, 0.09].iter().enumerate() {
         let local = if reduced { 0.16 + *delay } else { elapsed - *delay };
         if local <= 0.0 || local >= 0.42 {
@@ -7875,52 +8547,199 @@ fn paint_bass_shockwaves(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, 
         }
         let u = (local / 0.42).clamp(0.0, 1.0);
         let expand = ease_out_expo(u);
-        let fade = (1.0 - u).powf(1.4) * if idx == 0 { 0.92 } else { 0.65 };
+        let fade = (1.0 - u).max(0.0).powf(1.35) * if idx == 0 { 0.92 } else { 0.65 };
         let rx = (kw_rect.width() * 0.45).max(18.0) + 46.0 * expand;
         let ry = (5.0 + (max_ry - 5.0) * expand).min(max_ry);
-        draw_shock_ring(
-            painter,
-            c,
-            rx,
-            ry,
-            Stroke::new(3.2, theme::with_alpha(Color32::from_rgb(255, 134, 24), 0.34 * fade)),
-            Stroke::new(1.15, theme::with_alpha(Color32::from_rgb(255, 244, 198), 0.88 * fade)),
-        );
+        push_ellipse_arc_feathered(&mut shapes, c, rx, ry, 0.0, 0.0, std::f32::consts::TAU, 32, 3.2, theme::with_alpha(Color32::from_rgb(228, 66, 198), 0.36 * fade), fx_clip);
+        push_ellipse_arc_feathered(&mut shapes, c, rx, ry, 0.0, 0.0, std::f32::consts::TAU, 32, 1.15, theme::with_alpha(Color32::from_rgb(255, 228, 252), 0.86 * fade), fx_clip);
+    }
+    if !shapes.is_empty() {
+        painter.add(Shape::Vec(shapes));
     }
 }
 
-/// Speed `mid_back`: 4 full-bar horizontal feathered motion-blur speed ribbons shooting leftward.
-fn paint_speed_mid_back(shapes: &mut Vec<Shape>, bar: Rect, ignite: f32, phase: f32, reduced: bool) {
-    let lanes = [0.18f32, 0.40, 0.68, 0.88];
-    let w = bar.width().max(40.0);
-    for (li, &yf) in lanes.iter().enumerate() {
-        let speed = 1.65 + li as f32 * 0.42;
-        let frac = if reduced { 0.35 + li as f32 * 0.15 } else { 1.0 - (phase * speed + li as f32 * 0.31).fract() };
-        let head_x = bar.left() - 24.0 + (w + 68.0) * frac;
-        let len = 46.0 + li as f32 * 14.0;
-        let y = bar.top() + bar.height() * yf;
-        let edge_a = ((head_x - bar.left()) / 28.0).min((bar.right() - head_x) / 28.0).clamp(0.15, 1.0);
-        let a = ignite * edge_a * 0.62;
-        let head_col = if li.is_multiple_of(2) {
-            glow_color(Color32::from_rgb(198, 248, 255), a)
-        } else {
-            glow_color(Color32::from_rgb(255, 134, 72), a)
-        };
-        let pts = [pos2(head_x + len, y), pos2(head_x + len * 0.45, y), pos2(head_x, y)];
-        shapes.push(feathered_ribbon_shape(&pts, |t| 2.0 * t.powf(0.65), head_col, Color32::TRANSPARENT));
+/// Speed `mid_back`: multi-layer parallax cyan/white slipstream ribbons sweeping left-to-right.
+fn paint_speed_mid_back(shapes: &mut Vec<Shape>, bar: Rect, fx_clip: Rect, ignite: f32, phase: f32, reduced: bool) {
+    if ignite <= 0.01 {
+        return;
     }
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(42, 206, 255),
+        Color32::from_rgb(112, 232, 255),
+        0.38 * ignite,
+    );
+    // (y_frac, speed, len, width, layer: 0=far wide bloom, 1=mid cyan ribbon, 2=near white-hot needle)
+    let lanes: [(f32, f32, f32, f32, u8); 14] = [
+        (0.24, 0.90, 175.0, 6.2, 0),
+        (0.48, 1.10, 205.0, 7.0, 0),
+        (0.70, 0.95, 165.0, 5.8, 0),
+        (0.36, 1.25, 145.0, 5.2, 0),
+        (0.18, 1.45, 118.0, 2.8, 1),
+        (0.32, 1.95, 138.0, 3.0, 1),
+        (0.44, 1.65, 110.0, 2.4, 1),
+        (0.58, 2.20, 146.0, 3.2, 1),
+        (0.68, 1.80, 122.0, 2.6, 1),
+        (0.80, 2.05, 132.0, 2.8, 1),
+        (0.26, 2.65, 92.0, 1.7, 2),
+        (0.42, 2.85, 106.0, 1.8, 2),
+        (0.62, 2.45, 98.0, 1.6, 2),
+        (0.76, 2.75, 88.0, 1.5, 2),
+    ];
+    let max_r = (bar.right() - 26.0).max(bar.left() + 60.0);
+    let span = (max_r - bar.left()).max(40.0);
+    for (li, &(yf, speed, len, width, layer)) in lanes.iter().enumerate() {
+        let frac = if reduced {
+            0.22 + ((li as f32 * 0.27).fract()) * 0.72
+        } else {
+            (phase * speed + li as f32 * 0.23).fract()
+        };
+        let head_x = bar.left() - 24.0 + (span + len * 0.8 + 28.0) * frac;
+        let tail_x = head_x - len;
+        let y = (bar.top() + bar.height() * yf).clamp(bar.top() + 14.0, bar.bottom() - 8.0);
+        let mid_x = (head_x + tail_x) * 0.5;
+        let ef = edge_fade_4(pos2(mid_x.clamp(bar.left(), max_r), y), fx_clip, 18.0, 9.0);
+        if ef <= 0.02 {
+            continue;
+        }
+        let pts = [pos2(tail_x, y), pos2(tail_x + len * 0.62, y), pos2(head_x, y)];
+        let a = ignite * ef;
+        match layer {
+            0 => {
+                shapes.push(feathered_ribbon_shape(
+                    &pts,
+                    |t| width * (t * std::f32::consts::PI).sin().max(0.0).powf(0.7),
+                    glow_color(Color32::from_rgb(48, 178, 255), 0.16 * a),
+                    Color32::TRANSPARENT,
+                ));
+            }
+            1 => {
+                shapes.push(feathered_ribbon_shape(
+                    &pts,
+                    |t| (width * 1.45) * (t * std::f32::consts::PI).sin().max(0.0).powf(0.7),
+                    glow_color(Color32::from_rgb(64, 218, 255), 0.34 * a),
+                    Color32::TRANSPARENT,
+                ));
+                shapes.push(feathered_ribbon_shape(
+                    &pts,
+                    |t| (width * 0.55) * (t * std::f32::consts::PI).sin().max(0.0).powf(0.85),
+                    glow_color(Color32::from_rgb(218, 250, 255), 0.52 * a),
+                    Color32::TRANSPARENT,
+                ));
+            }
+            _ => {
+                shapes.push(feathered_ribbon_shape(
+                    &pts,
+                    |t| width * (t * std::f32::consts::PI).sin().max(0.0).powf(0.8),
+                    glow_color(Color32::WHITE, 0.72 * a),
+                    Color32::TRANSPARENT,
+                ));
+            }
+        }
+    }
+}
+
+/// Slash `mid_back`: restrained steel-blue/crimson wash + sweeping diagonal crescent blade arc + apex glint.
+fn paint_slash_mid_back(
+    shapes: &mut Vec<Shape>,
+    bar: Rect,
+    fx_clip: Rect,
+    ignite: f32,
+    phase: f32,
+    elapsed: f32,
+    reduced: bool,
+) {
+    if ignite <= 0.01 {
+        return;
+    }
+    let hit = if reduced { 0.72 } else { (1.0 - (elapsed / 0.50).clamp(0.0, 1.0)) * 0.55 + 0.45 };
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(108, 178, 224),
+        Color32::from_rgb(212, 54, 86),
+        0.38 * ignite * hit,
+    );
+
+    let max_r = (bar.right() - 32.0).max(bar.left() + 80.0);
+    let c = pos2(bar.left() + (max_r - bar.left()) * 0.64, bar.center().y + 1.0);
+    let hw = ((max_r - bar.left()) * 0.34).clamp(62.0, 165.0);
+    let hh = (bar.height() * 0.32).clamp(16.0, 28.0);
+    let p0 = c + vec2(-hw, hh * 0.75);
+    let ctrl = c + vec2(-hw * 0.08, -hh * 1.15);
+    let p2 = c + vec2(hw, -hh * 0.55);
+
+    const SEGS: usize = 20;
+    let mut pts = Vec::with_capacity(SEGS + 1);
+    for s in 0..=SEGS {
+        let t = s as f32 / SEGS as f32;
+        let omt = 1.0 - t;
+        pts.push(pos2(
+            omt * omt * p0.x + 2.0 * omt * t * ctrl.x + t * t * p2.x,
+            omt * omt * p0.y + 2.0 * omt * t * ctrl.y + t * t * p2.y,
+        ));
+    }
+    let ef = edge_fade_4(c, fx_clip, 18.0, 9.0);
+    let a = ignite * hit * ef;
+    if a <= 0.02 {
+        return;
+    }
+    // Wide cool-steel/crimson motion trail ribbon.
+    shapes.push(feathered_ribbon_shape(
+        &pts,
+        |t| 8.8 * (t * std::f32::consts::PI).sin().max(0.0).powf(0.85),
+        glow_color(Color32::from_rgb(218, 64, 96), 0.28 * a),
+        Color32::TRANSPARENT,
+    ));
+    // Razor-thin tapered steel crescent blade mesh.
+    let mut mesh = Mesh::default();
+    for (i, &p) in pts.iter().enumerate() {
+        let t = i as f32 / SEGS as f32;
+        let dir = if i == 0 {
+            (pts[1] - pts[0]).normalized()
+        } else if i == SEGS {
+            (pts[i] - pts[i - 1]).normalized()
+        } else {
+            (pts[i + 1] - pts[i - 1]).normalized()
+        };
+        let norm = vec2(-dir.y, dir.x);
+        let w = 4.6 * (t * std::f32::consts::PI).sin().max(0.0).powf(1.25);
+        mesh.colored_vertex(p + norm * w, Color32::TRANSPARENT);
+        mesh.colored_vertex(p, theme::with_alpha(Color32::from_rgb(228, 244, 255), 0.88 * a));
+        mesh.colored_vertex(p - norm * w * 0.65, theme::with_alpha(Color32::from_rgb(224, 72, 102), 0.28 * a));
+    }
+    for i in 0..SEGS as u32 {
+        let b = i * 3;
+        mesh.add_triangle(b, b + 1, b + 4);
+        mesh.add_triangle(b, b + 4, b + 3);
+        mesh.add_triangle(b + 1, b + 2, b + 5);
+        mesh.add_triangle(b + 1, b + 5, b + 4);
+    }
+    shapes.push(Shape::mesh(mesh));
+
+    // White-gold impact glint at arc apex.
+    let apex = pts[SEGS / 2];
+    let shimmer = if reduced { 1.0 } else { 0.82 + 0.18 * (phase * 6.0).sin().abs() };
+    push_diamond_glint(
+        shapes,
+        apex,
+        7.4 * shimmer,
+        theme::with_alpha(Color32::from_rgb(255, 240, 198), 0.92 * a),
+        0.52 * a,
+    );
 }
 
 /// Slash foreground: fast tapered diagonal crescent slash arc whipping across `kw_rect`.
 fn paint_slash_arc(painter: &egui::Painter, kw_rect: Rect, elapsed: f32, gi: usize, reduced: bool) {
     let dir_y = if gi.is_multiple_of(2) { -1.0f32 } else { 1.0 };
     let prog = if reduced { 1.0 } else { ease_out_expo((elapsed / 0.14).clamp(0.0, 1.0)) };
-    let fade = if reduced { 0.82 } else { envelope_3phase(elapsed, 0.04, 0.08, 0.26) };
+    let fade = if reduced { 0.82 } else { envelope_3phase(elapsed, 0.04, 0.08, 0.28) };
     if fade <= 0.01 {
         return;
     }
-    let half_w = (kw_rect.width() * 0.62).max(26.0);
-    let half_h = (kw_rect.height() * 0.62).max(11.0);
+    let half_w = (kw_rect.width() * 0.64).max(26.0);
+    let half_h = (kw_rect.height() * 0.60).max(11.0);
     let c = kw_rect.center();
     let p0 = c + vec2(-half_w, -dir_y * half_h * 0.55);
     let p2 = c + vec2(half_w, dir_y * half_h * 0.55);
@@ -7932,32 +8751,30 @@ fn paint_slash_arc(painter: &egui::Painter, kw_rect: Rect, elapsed: f32, gi: usi
     for s in 0..=max_step.min(SEGS) {
         let t = (s as f32 / SEGS as f32) * prog;
         let omt = 1.0 - t;
-        let pt = pos2(
+        pts.push(pos2(
             omt * omt * p0.x + 2.0 * omt * t * ctrl.x + t * t * p2.x,
             omt * omt * p0.y + 2.0 * omt * t * ctrl.y + t * t * p2.y,
-        );
-        pts.push(pt);
+        ));
     }
-    // Outer cyan-magenta stacked bloom ribbon + blinding white inner core.
-    draw_tapered_ribbon(
+    draw_feathered_ribbon(
         painter,
         &pts,
-        3.6,
-        theme::with_alpha(Color32::from_rgb(168, 240, 255), 0.42 * fade),
-        theme::with_alpha(Color32::from_rgb(232, 112, 255), 0.0),
+        |t| 4.0 * (t * std::f32::consts::PI).sin().max(0.0),
+        glow_color(Color32::from_rgb(228, 76, 108), 0.38 * fade),
+        Color32::TRANSPARENT,
     );
     draw_two_pass_polyline(
         painter,
         &pts,
-        3.4,
-        theme::with_alpha(Color32::from_rgb(128, 224, 255), 0.40 * fade),
-        1.45,
+        3.0,
+        theme::with_alpha(Color32::from_rgb(168, 232, 255), 0.42 * fade),
+        1.35,
         theme::with_alpha(Color32::WHITE, 0.96 * fade),
     );
-    if let Some(&tip) = pts.last()
-        && elapsed < 0.20
-    {
-        draw_diamond_glint_bloom(painter, tip, 5.2 * fade, Color32::WHITE.gamma_multiply(fade));
+    if let Some(&tip) = pts.last() {
+        let mut glint_shapes = Vec::new();
+        push_diamond_glint(&mut glint_shapes, tip, 5.4 * fade, theme::with_alpha(Color32::from_rgb(255, 240, 198), 0.95 * fade), 0.45 * fade);
+        painter.add(Shape::Vec(glint_shapes));
     }
 }
 
@@ -9626,34 +10443,118 @@ fn paint_euphoria_mid_back(
     }
 }
 
-/// Chains foreground: interlocking metallic forged links snapping taut along the keyword baseline.
+/// Helper: renders a single 3-pass forged metallic oval chain link (gunmetal body + rim bevel + silver glint).
+#[allow(clippy::too_many_arguments)]
+fn push_chain_link(
+    shapes: &mut Vec<Shape>,
+    center: Pos2,
+    tilt: f32,
+    rx: f32,
+    ry: f32,
+    is_front_oval: bool,
+    alpha: f32,
+    fx_clip: Rect,
+) {
+    let ef = edge_fade_4(center, fx_clip, 16.0, 10.0);
+    let a = alpha * ef;
+    if a <= 0.02 {
+        return;
+    }
+    let shadow = theme::with_alpha(Color32::from_rgb(20, 26, 36), 0.72 * a);
+    let body = theme::with_alpha(Color32::from_rgb(62, 74, 94), 0.92 * a);
+    let rim = theme::with_alpha(Color32::from_rgb(168, 188, 216), 0.90 * a);
+    let spec = theme::with_alpha(Color32::from_rgb(242, 248, 255), 0.94 * a);
+    if is_front_oval {
+        push_ellipse_arc_feathered(shapes, center + vec2(0.5, 0.8), rx, ry, tilt, 0.0, std::f32::consts::TAU, 18, 3.6, shadow, fx_clip);
+        push_ellipse_arc_feathered(shapes, center, rx, ry, tilt, 0.0, std::f32::consts::TAU, 18, 2.7, body, fx_clip);
+        push_ellipse_arc_feathered(shapes, center + vec2(-0.35, -0.45), rx * 0.95, ry * 0.95, tilt, 0.0, std::f32::consts::TAU, 18, 1.35, rim, fx_clip);
+        push_ellipse_arc_feathered(shapes, center + vec2(-0.45, -0.65), rx * 0.92, ry * 0.92, tilt, std::f32::consts::PI * 1.05, std::f32::consts::PI * 1.82, 8, 0.9, spec, fx_clip);
+    } else {
+        let (st, ct) = tilt.sin_cos();
+        let d = vec2(ct * rx * 1.05, st * rx * 1.05);
+        shapes.push(Shape::line_segment([center - d + vec2(0.4, 0.8), center + d + vec2(0.4, 0.8)], Stroke::new(4.0, shadow)));
+        shapes.push(Shape::line_segment([center - d, center + d], Stroke::new(3.1, body)));
+        shapes.push(Shape::line_segment([center - d * 0.94 + vec2(-0.2, -0.5), center + d * 0.94 + vec2(-0.2, -0.5)], Stroke::new(1.5, rim)));
+        shapes.push(Shape::line_segment([center - d * 0.50 + vec2(-0.2, -0.8), center + d * 0.45 + vec2(-0.2, -0.8)], Stroke::new(0.85, spec)));
+    }
+}
+
+/// Chains `mid_back`: cool forged-steel wash + 2 interlocked draped catenary chain arcs with feathered ends.
+fn paint_chains_mid_back(shapes: &mut Vec<Shape>, bar: Rect, fx_clip: Rect, ignite: f32, phase: f32, reduced: bool) {
+    if ignite <= 0.01 {
+        return;
+    }
+    full_bar_wash_dual(
+        shapes,
+        bar,
+        Color32::from_rgb(74, 92, 122),
+        Color32::from_rgb(112, 134, 168),
+        0.36 * ignite,
+    );
+    let max_r = (bar.right() - 28.0).max(bar.left() + 80.0);
+    let usable_w = max_r - bar.left() - 12.0;
+    let rx = 6.2f32;
+    let ry = 3.2f32;
+    let step = rx * 1.46;
+
+    // Two interlocked catenary chain arcs anchored cleanly across open upper-right & lower-left lanes.
+    let arcs: [(f32, f32, f32, f32); 2] = [
+        (0.56, 0.98, bar.top() + 14.0, 24.0),
+        (0.02, 0.40, bar.bottom() - 20.0, 11.0),
+    ];
+    for (ai, &(xf0, xf1, y_end, sag)) in arcs.iter().enumerate() {
+        let sway = if reduced { 0.0 } else { (phase * 1.15 + ai as f32 * 1.8).sin() * 2.0 };
+        let x0 = bar.left() + 8.0 + usable_w * xf0;
+        let x1 = bar.left() + 8.0 + usable_w * xf1;
+        let span = (x1 - x0).max(40.0);
+        let links = ((span / step).floor() as usize).max(6) + 1;
+        for li in 0..links {
+            let t = li as f32 / (links - 1).max(1) as f32;
+            let x = x0 + span * t;
+            let curve = 4.0 * t * (1.0 - t);
+            let y = (y_end + (sag + sway) * curve).clamp(bar.top() + 12.0, bar.bottom() - 8.0);
+            let dy_dt = (sag + sway) * 4.0 * (1.0 - 2.0 * t);
+            let tilt = dy_dt.atan2(span);
+            // Smoothly fade end links so chains anchor invisibly into the glass instead of floating abruptly.
+            let end_fade = (t.min(1.0 - t) * 5.0).clamp(0.0, 1.0);
+            let a = 0.88 * ignite * end_fade;
+            if a <= 0.03 {
+                continue;
+            }
+            let is_oval = li.is_multiple_of(2);
+            push_chain_link(shapes, pos2(x, y), tilt, rx, ry, is_oval, a, fx_clip);
+            if ai == 0 && li == links / 2 {
+                push_diamond_glint(shapes, pos2(x - 1.0, y - 2.0), 3.8, theme::with_alpha(Color32::from_rgb(232, 244, 255), 0.82 * ignite), 0.36 * ignite);
+            }
+        }
+    }
+}
+
+/// Chains foreground: interlocking metallic forged links snapping taut cleanly below the keyword baseline.
 fn paint_chains_baseline(painter: &egui::Painter, kw_rect: Rect, fx_clip: Rect, elapsed: f32, ignite: f32, reduced: bool) {
-    let a = ignite * if reduced { 0.85 } else { ease_out_expo((elapsed / 0.10).clamp(0.0, 1.0)) };
+    let a = ignite * 0.72 * if reduced { 0.85 } else { ease_out_expo((elapsed / 0.10).clamp(0.0, 1.0)) };
     if a <= 0.02 {
         return;
     }
     let recoil = if !reduced && elapsed < 0.22 {
-        2.0 * envelope_3phase(elapsed, 0.03, 0.03, 0.16) * (elapsed * 34.0).cos()
+        1.6 * envelope_3phase(elapsed, 0.03, 0.03, 0.16) * (elapsed * 34.0).cos()
     } else {
         0.0
     };
-    let y = (kw_rect.bottom() + 2.5 + recoil).min(fx_clip.bottom() - 3.0);
-    let x0 = kw_rect.left() - 4.0;
-    let x1 = kw_rect.right() + 4.0;
-    let step = 8.5f32;
-    let mut x = x0 + 4.0;
+    let y = (kw_rect.bottom() + 4.5 + recoil).min(fx_clip.bottom() - 3.5);
+    let x0 = kw_rect.left() - 1.0;
+    let x1 = kw_rect.right() + 1.0;
+    let step = 6.6f32;
+    let mut x = x0 + 3.5;
     let mut idx = 0usize;
-    let dark = theme::with_alpha(Color32::from_rgb(94, 110, 134), 0.88 * a);
-    let bright = theme::with_alpha(Color32::from_rgb(232, 240, 252), 0.92 * a);
+    let mut shapes = Vec::new();
     while x < x1 {
-        if idx.is_multiple_of(2) {
-            draw_shock_ring(painter, pos2(x, y), 4.6, 2.2, Stroke::new(2.2, dark), Stroke::new(0.95, bright));
-        } else {
-            painter.line_segment([pos2(x - 3.6, y), pos2(x + 3.6, y)], Stroke::new(2.0, dark));
-            painter.line_segment([pos2(x - 3.2, y - 0.5), pos2(x + 3.2, y - 0.5)], Stroke::new(0.85, bright));
-        }
+        push_chain_link(&mut shapes, pos2(x, y), 0.0, 4.6, 2.2, idx.is_multiple_of(2), a, fx_clip);
         x += step;
         idx += 1;
+    }
+    if !shapes.is_empty() {
+        painter.add(Shape::Vec(shapes));
     }
 }
 

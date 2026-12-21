@@ -142,6 +142,12 @@ fn apply_scene(app: &mut App, ctx: &Context, scene: &str, now: f64) {
                 3.55
             } else if eff.eq_ignore_ascii_case("wind") {
                 3.25
+            } else if eff.eq_ignore_ascii_case("lightning") || eff.eq_ignore_ascii_case("shatter") {
+                2.58
+            } else if eff.eq_ignore_ascii_case("slash") {
+                2.72
+            } else if eff.eq_ignore_ascii_case("glitch") {
+                2.48
             } else {
                 2.2
             };
