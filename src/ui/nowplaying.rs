@@ -2322,6 +2322,12 @@ impl CoverClip {
         }
     }
 
+    /// Whether this prefetched lookup can stand for `id`'s own. Not one still under way:
+    /// the prefetch for the songs after `id` cancels it, and it'd never be answered.
+    fn ready_for(&self, id: &str, source: crate::canvas::Source, spotify_signed_in: bool) -> bool {
+        self.resolved && self.id == id && self.source == source && (!source.uses_spotify() || self.spotify_signed_in == spotify_signed_in)
+    }
+
     /// Releases any pre-warmed decoder/textures while keeping the cached disk clip metadata.
     pub fn release_decoder(&mut self) {
         self.player = None;
@@ -2425,11 +2431,7 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
         let promoted = app
             .next_cover_clip
             .as_ref()
-            .is_some_and(|n| {
-                n.id == track.id
-                    && n.source == source
-                    && (!source.uses_spotify() || n.spotify_signed_in == spotify_signed_in)
-            })
+            .is_some_and(|n| n.ready_for(&track.id, source, spotify_signed_in))
             .then(|| app.next_cover_clip.take())
             .flatten();
 
@@ -4253,6 +4255,20 @@ mod tests {
         assert!(lyrics_panel_wanted(None, true, true));
         assert!(lyrics_panel_wanted(Some(false), false, true));
         assert!(!lyrics_panel_wanted(Some(false), true, true));
+    }
+
+    #[test]
+    fn a_prefetched_cover_stands_in_only_once_its_lookup_is_back() {
+        use crate::canvas::Source;
+        let mut c = super::CoverClip::pending("a".into(), Source::SpotifyFirst, true, 720);
+        // Skipped to before the lookup came back (quick skips): it's asked for again.
+        assert!(!c.ready_for("a", Source::SpotifyFirst, true));
+        // Back, with a clip or without one.
+        c.resolved = true;
+        assert!(c.ready_for("a", Source::SpotifyFirst, true));
+        assert!(!c.ready_for("b", Source::SpotifyFirst, true));
+        assert!(!c.ready_for("a", Source::AppleOnly, true));
+        assert!(!c.ready_for("a", Source::SpotifyFirst, false));
     }
 
     #[test]
