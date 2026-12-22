@@ -1017,189 +1017,26 @@ impl App {
     }
 
     pub(crate) fn set_crossfade(&mut self) {
-        if self.automix {
+        // Nothing is staged while AutoMix is on, so clearing first is safe either way.
+        if self.automix || self.crossfade {
             self.clear_staged();
-            self.automix_analyzed = None;
-            crate::audio::automix_models::start_download();
-            self.audio.set_automix_perf(self.automix_perf);
-            self.audio.set_automix(true);
-            self.audio.set_crossfade(0);
-            self.audio.set_crossfade_style(crate::audio::CrossfadeStyle::AutoMix);
-        } else {
-            self.automix_analyzed = None;
-            self.audio.set_automix(false);
-            if self.crossfade {
-                self.clear_staged();
-            }
-            self.audio.set_crossfade(if self.crossfade { self.crossfade_secs } else { 0 });
-            self.audio.set_crossfade_style(self.crossfade_style);
         }
+        let crossfade_secs = if self.crossfade { self.crossfade_secs } else { 0 };
+        self.automix_trigger.set_crossfade(&self.audio, self.automix, self.automix_perf, crossfade_secs, self.crossfade_style);
     }
 
-    /// Runs on-demand background AI analysis (`Beat This!` + `UMX-HQ Vocals` + Camelot key)
-    /// for `(current, upcoming)` when AutoMix is enabled. Opens ONNX sessions only for the
-    /// active analysis pass and drops them immediately afterward so idle RAM stays near baseline.
+    /// Every frame: have the current song and the next analyzed for AutoMix once they're ready.
     pub(super) fn tick_automix_ai(&mut self) {
-        use std::sync::atomic::Ordering;
-        if !self.automix {
-            return;
-        }
-        if self.automix_busy.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(cur_track) = self.current().cloned() else { return };
         let playing_id = self.playing_id().map(str::to_owned);
-        // On Repeat one the song blends into itself, so it's its own next song.
-        let repeat_one = self.repeats_one();
-        let next_track = if repeat_one { Some(cur_track.clone()) } else { self.queue.upcoming().cloned() };
-        let [cur_slot, next_slot] = self.backend.automix_streams();
-        let Some((_, cur_shared)) = cur_slot.filter(|(id, s)| {
-            (*id == cur_track.id || playing_id.as_deref() == Some(id.as_str())) && s.is_complete() && !s.feed
-        }) else {
-            return;
+        let now = crate::player::automix::Now {
+            on: self.automix,
+            perf: self.automix_perf,
+            generation: self.generation,
+            queue: &self.queue,
+            hidden: &self.hidden_tracks,
+            playing_id: playing_id.as_deref(),
         };
-        let next_slot = if repeat_one { Some((cur_track.id.clone(), cur_shared.clone())) } else { next_slot };
-        // Prefetched streams start in `head_only` mode (~10s buffered until a reader opens
-        // them). Opening a non-seekable decoder for the incoming intro wakes the stream
-        // download automatically, so we do NOT wait for `is_complete()` on `next_slot`!
-        let next_song_of = next_track.as_ref().and_then(|nt| self.song_of(nt));
-        let next_ready = next_track.as_ref().and_then(|nt| {
-            next_slot
-                .as_ref()
-                .filter(|(id, s)| {
-                    (*id == nt.id || next_song_of.as_ref().is_some_and(|t| t.id == *id))
-                        && s.error().is_none()
-                        && !s.feed
-                        && (s.is_complete() || s.head_in_memory() >= Duration::from_secs(2))
-                })
-                .map(|(_, s)| (nt.id.clone(), nt.duration.map_or(0.0, |d| d as f32), s.clone()))
-        });
-        let cur_dur = if cur_shared.duration_ms > 0 {
-            cur_shared.duration_ms as f32 / 1000.0
-        } else {
-            self.audio
-                .status
-                .duration()
-                .map(|d| d.as_secs_f32())
-                .or_else(|| cur_track.duration.map(|d| d as f32))
-                .unwrap_or(0.0)
-        };
-        // Wait until duration is known before analyzing so we never cache a poisoned 0s plan.
-        if cur_dur < 1.0 {
-            return;
-        }
-        let models = crate::audio::automix_models::paths();
-        let want_neural = models.is_some();
-        let next_cached_id = if next_ready.is_none() {
-            next_track
-                .as_ref()
-                .and_then(|nt| crate::audio::automix_ai::load_cached(&nt.id, want_neural).and_then(|a| a.intro.map(|_| nt.id.clone())))
-        } else {
-            None
-        };
-        let next_key_id = next_ready
-            .as_ref()
-            .map(|(id, _, _)| id.clone())
-            .or(next_cached_id.clone());
-        let key = (self.generation, cur_track.id.clone(), next_key_id, want_neural);
-        if self.automix_analyzed.as_ref() == Some(&key) {
-            return;
-        }
-        self.automix_analyzed = Some(key);
-        self.automix_busy.store(true, Ordering::Release);
-
-        let skip_mix = crate::audio::automix_plan::should_skip_automix(
-            &cur_track.title,
-            cur_track.album.as_ref().map(|a| a.name.as_str()),
-        ) || next_track.as_ref().is_some_and(|nt| {
-            crate::audio::automix_plan::should_skip_automix(&nt.title, nt.album.as_ref().map(|a| a.name.as_str()))
-        });
-        let cur_id = cur_track.id;
-        let generation = self.generation;
-        let perf = self.automix_perf;
-        let status = self.audio.status.clone();
-        let busy = self.automix_busy.clone();
-
-        std::thread::Builder::new()
-            .name("automix-ai".into())
-            .spawn(move || {
-                struct BusyReset(std::sync::Arc<std::sync::atomic::AtomicBool>);
-                impl Drop for BusyReset {
-                    fn drop(&mut self) {
-                        self.0.store(false, Ordering::Release);
-                    }
-                }
-                let _guard = BusyReset(busy);
-
-                // Check disk cache first so already-analyzed tracks skip loading ONNX entirely.
-                let need_out_neural = crate::audio::automix_ai::load_cached(&cur_id, want_neural)
-                    .and_then(|a| a.outro)
-                    .is_none();
-                let need_in_neural = next_ready.as_ref().is_some_and(|(nid, _, _)| {
-                    crate::audio::automix_ai::load_cached(nid, want_neural)
-                        .and_then(|a| a.intro)
-                        .is_none()
-                });
-
-                let mut sessions = if need_out_neural || need_in_neural {
-                    models.as_ref().and_then(|p| crate::audio::automix_ai::NeuralSessions::open(p, perf))
-                } else {
-                    None
-                };
-
-                let out_a = crate::audio::automix_ai::analyze_section(
-                    &cur_id,
-                    cur_dur,
-                    cur_shared,
-                    true,
-                    sessions.as_mut(),
-                );
-                let inc_a = next_ready
-                    .and_then(|(nid, ndur, nshared)| {
-                        let eff_dur = if nshared.duration_ms > 0 { nshared.duration_ms as f32 / 1000.0 } else { ndur };
-                        crate::audio::automix_ai::analyze_section(&nid, eff_dur, nshared, false, sessions.as_mut())
-                    })
-                    .or_else(|| next_cached_id.and_then(|nid| crate::audio::automix_ai::load_cached(&nid, want_neural)));
-
-                // Immediately drop ONNX sessions so native inference RAM returns to baseline.
-                drop(sessions);
-
-                if let Some(outgoing) = out_a
-                    && status.wanted_gen.load(Ordering::Relaxed) == generation
-                {
-                    let mut plan = crate::audio::automix_plan::plan_transition(&outgoing, inc_a.as_ref());
-                    if skip_mix {
-                        plan.fade_secs = 0.0;
-                        plan.transition_beats = 0;
-                        plan.transition_start = outgoing.duration_secs;
-                        plan.style = crate::audio::automix_plan::PlanStyle::EqualPower;
-                        plan.initial_tempo_ratio = 1.0;
-                        plan.tempo_hold_secs = 0.0;
-                        plan.tempo_ramp_secs = 0.0;
-                    }
-                    log::info!(
-                        "automix: planned {:?} {:.1}s ({} beats) at {:.1}s -> cue {:.1}s tempo={:.3}x [out {}bpm/{} in {}bpm/{}] neural={}",
-                        plan.style,
-                        plan.fade_secs,
-                        plan.transition_beats,
-                        plan.transition_start,
-                        plan.incoming_cue_secs,
-                        plan.initial_tempo_ratio,
-                        outgoing.bpm.round(),
-                        if outgoing.camelot.is_empty() { "-" } else { &outgoing.camelot },
-                        inc_a.as_ref().map_or(0.0, |i| i.bpm.round()),
-                        inc_a.as_ref().and_then(|i| (!i.camelot.is_empty()).then_some(i.camelot.as_str())).unwrap_or("-"),
-                        plan.neural,
-                    );
-                    status.set_mix_snapshot(Some(crate::audio::automix_plan::MixSnapshot {
-                        generation,
-                        outgoing,
-                        incoming: inc_a,
-                        plan,
-                    }));
-                }
-            })
-            .ok();
+        self.automix_trigger.tick(&now, &self.audio.status, || self.backend.automix_streams());
     }
 
     pub(crate) fn set_gapless(&mut self) {

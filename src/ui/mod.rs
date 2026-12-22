@@ -972,9 +972,7 @@ pub struct App {
     /// Also blend with AutoMix when skipping ahead manually (off by default).
     automix_skips: bool,
     automix_perf: crate::audio::automix_models::AutomixPerf,
-    /// `(generation, cur_id, analyzed_next_id, used_neural)` last analyzed by background AutoMix AI.
-    automix_analyzed: Option<(u64, String, Option<String>, bool)>,
-    automix_busy: Arc<std::sync::atomic::AtomicBool>,
+    automix_trigger: crate::player::automix::AutomixTrigger,
     /// Whether the most recent track switch was an AutoMix blend (gates cover/Canvas bleed
     /// so manual skips and non-AutoMix playback switch cleanly without bleeding covers).
     last_change_automix: bool,
@@ -1713,8 +1711,7 @@ impl App {
             automix: get("automix").is_some_and(|v| v == "1"),
             automix_skips: get("automix_skips").is_some_and(|v| v == "1"),
             automix_perf: get("automix_perf").as_deref().map(crate::audio::automix_models::AutomixPerf::from_key).unwrap_or_default(),
-            automix_analyzed: None,
-            automix_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            automix_trigger: Default::default(),
             last_change_automix: false,
             art_transition: get("art_transition").is_none_or(|v| v == "1"),
             mini_art_transition: get("mini_art_transition").is_none_or(|v| v == "1"),

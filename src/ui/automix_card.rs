@@ -126,7 +126,7 @@ fn card_body(app: &mut App, ui: &mut Ui) {
                 crate::tr!("player-automix-blending-style", style = style_str, secs = secs_str)
             }
         }
-    } else if app.automix_busy.load(std::sync::atomic::Ordering::Relaxed) {
+    } else if app.automix_trigger.busy() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         crate::tr!("player-automix-analyzing").to_owned()
     } else if blend_secs > 0.0 {
