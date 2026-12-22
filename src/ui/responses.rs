@@ -9,6 +9,7 @@ use crate::audio::{AudioCmd, AudioEvent};
 use crate::backend::{LinkTo, LinkUse, PlaylistChange, Req, Resp, SearchSection};
 use crate::link::Link;
 use crate::model::{ShelfKind, Target, Track};
+use crate::player::ending::{self, Then};
 use crate::ytm::{HomePage, Scope};
 
 use crate::remote::{Cmd, RepeatMode};
@@ -17,6 +18,16 @@ use super::dialogs::DownloadConfirmation;
 use super::{Action, App, Dialog, HomeState, LibTab, Page, PlayingAs, Repeat, Sleep, SongCredits, dev_var};
 
 impl App {
+    fn song_ending(&self) -> ending::Now {
+        ending::Now {
+            generation: self.plays.generation(),
+            jam_guest: self.jam.guest(),
+            sleep_at_end: self.sleep == Some(Sleep::SongEnd),
+            loop_start: self.ab_stretch().map(|(start, _)| start),
+            repeats_one: self.repeats_one(),
+        }
+    }
+
     pub(super) fn pump(&mut self, ctx: &egui::Context, now: f64) {
         let cover = self.media_cover.lock().unwrap().take();
         // The listed track's art.
@@ -32,24 +43,22 @@ impl App {
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
                 AudioEvent::Started { generation } => self.queue.confirm_playback(generation),
-                AudioEvent::Finished { generation } if generation == self.plays.generation() && self.jam.guest() => {}
-                AudioEvent::Finished { generation } if generation == self.plays.generation() && self.sleep == Some(Sleep::SongEnd) => {
-                    self.left_at_end();
-                    self.sleep_at_song_end();
-                }
-                // A-B repeat comes before the next song: a song that ran out (or began
-                // fading out) inside its loop goes back to the loop's start.
-                AudioEvent::Finished { generation } if generation == self.plays.generation() && self.ab_stretch().is_some() => {
-                    if let Some((start, _)) = self.ab_stretch() {
+                AudioEvent::Finished { generation } => match self.song_ending().finished(generation) {
+                    Then::Nothing => {}
+                    Then::Sleep => {
+                        self.left_at_end();
+                        self.sleep_at_song_end();
+                    }
+                    Then::LoopBack(start) => {
                         self.loop_sought = Some(std::time::Instant::now());
                         self.play_current_at(Duration::from_secs_f64(start), false);
                     }
-                }
-                AudioEvent::Finished { generation } if generation == self.plays.generation() => {
-                    self.left_at_end();
-                    if self.repeats_one() {
+                    Then::Again => {
+                        self.left_at_end();
                         self.play_current();
-                    } else {
+                    }
+                    Then::Next => {
+                        self.left_at_end();
                         let before = self.plays.generation();
                         self.next();
                         // Nothing started (the last song, or only hidden ones after it).
@@ -62,28 +71,18 @@ impl App {
                             self.top_up();
                         }
                     }
-                }
-                AudioEvent::Finished { .. } => {}
-                // Crossfade into the next song, or into the song again on Repeat one; the
-                // end of the queue waits for the end.
-                // With the sleep timer set to the song's end, it plays out instead (`Finished`).
-                // Looping a stretch, `keep_looping` goes back at its end: a song whose music
-                // ends before its length asks for the next one before that end (and asks
-                // again after the seek back). Missed, `Finished` goes back.
-                AudioEvent::Ending { generation, .. } if generation == self.plays.generation() && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
-                AudioEvent::Ending { generation, sought } if generation == self.plays.generation() && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
+                },
+                // At the end of the queue `next` has nothing to go on to: that waits for the end.
+                AudioEvent::Ending { generation, sought } => {
+                    let then = self.song_ending().ending(generation, sought);
                     self.handoff = true;
-                    if self.repeats_one() {
-                        // Sought into the blend: the end plays out, and `Finished` starts it again.
-                        if !sought {
-                            self.play_current();
-                        }
-                    } else {
-                        self.next();
+                    match then {
+                        Then::Again => self.play_current(),
+                        Then::Next => self.next(),
+                        _ => {}
                     }
                     self.handoff = false;
                 }
-                AudioEvent::Ending { .. } => {}
                 AudioEvent::PrepareNext { generation } => self.stage_next(generation),
                 AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.plays.generation() => self.recover(at, failure),
