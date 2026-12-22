@@ -41,7 +41,6 @@ mod pages;
 mod palette;
 mod playback;
 mod pointer_hide;
-mod queue;
 mod ratings;
 mod responses;
 mod resume;
@@ -50,7 +49,6 @@ mod saved;
 mod settings_file;
 mod seek_wheel;
 mod shell;
-mod shuffle;
 mod sing;
 mod spring;
 mod titlebar;
@@ -81,15 +79,15 @@ use crate::link::Link;
 use crate::lyrics::LyricsSet;
 use crate::media::Media;
 use crate::model::{Card, Chip, Shelf, Target, Track};
+use crate::player::{Repeat, queue, shuffle};
 use crate::shader::Background;
 use crate::theme;
 use crate::ytm::Scope;
 use lists::{LIBRARY_SONGS, LIKED_MUSIC, Lists};
 use queue::Queue;
-use shuffle::{shuffle, shuffle_to_play};
+use shuffle::shuffle;
 use dev::{dev_screenshot, dev_var};
 use dialogs::text_field;
-pub use queue::Repeat;
 
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum Page {

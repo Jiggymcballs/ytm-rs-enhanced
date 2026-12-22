@@ -2280,16 +2280,7 @@ fn keyed(resp: &Response) -> bool {
     resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary)
 }
 
-/// How a click picks a song row in a list that can pick songs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RowPick {
-    /// The row joins the picks, or leaves them (Ctrl-click, or any click while picking).
-    Toggle,
-    /// The rows from the last one picked to this one (Shift-click).
-    Range,
-    /// The row alone, as in a file list: Double-click to play's single click.
-    Only,
-}
+pub use crate::player::queue::RowPick;
 
 /// What a click on a song row in a list that can pick songs does: a pick, play, or both
 /// (a double click picks the row, then plays it).

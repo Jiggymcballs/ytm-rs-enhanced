@@ -91,6 +91,17 @@ impl From<Track> for Entry {
     }
 }
 
+/// How a click picks a song row in a list that can pick songs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowPick {
+    /// The row joins the picks, or leaves them (Ctrl-click, or any click while picking).
+    Toggle,
+    /// The rows from the last one picked to this one (Shift-click).
+    Range,
+    /// The row alone, as in a file list: Double-click to play's single click.
+    Only,
+}
+
 /// The rows picked while selecting songs out of the queue: checkboxes lead them and clicks
 /// pick, until Done. Rows are indices, and the queue keeps them on the songs they name as
 /// songs join, go and move around them (see `Queue`), so a pick never lands on another song.
@@ -120,10 +131,10 @@ impl Picked {
     }
 
     /// Do what a click on row `i` picked (`widgets::row_click`).
-    pub fn click(&mut self, i: usize, pick: super::widgets::RowPick) {
+    pub fn click(&mut self, i: usize, pick: RowPick) {
         match pick {
-            super::widgets::RowPick::Only => self.only(i),
-            p => self.pick(i, p == super::widgets::RowPick::Range),
+            RowPick::Only => self.only(i),
+            p => self.pick(i, p == RowPick::Range),
         }
     }
 
@@ -396,7 +407,7 @@ impl Queue {
     pub fn replace_shuffled(&mut self, tracks: Vec<impl Into<Entry>>, fill: Option<QueueFill>) -> bool {
         let mut entries: Vec<Entry> = tracks.into_iter().map(Into::into).collect();
         let order = entries.iter().map(|e| e.track.id.clone()).collect();
-        super::shuffle_to_play(&mut entries, self);
+        super::shuffle::shuffle_to_play(&mut entries, self);
         let played = self.replace(entries, 0, fill);
         if played {
             self.unshuffled = Some(order);
@@ -647,7 +658,7 @@ impl Queue {
             self.entries = history;
         }
         let (done, rest) = self.entries.split_at_mut(next);
-        super::shuffle(rest, done, |e| &e.track);
+        super::shuffle::shuffle(rest, done, |e| &e.track);
     }
 
     /// Put the songs in `order` (ids, of the songs shuffle started with and those that came
@@ -968,7 +979,7 @@ impl Queue {
             // Mixed into what's still to come, past the next song (it may be loading already).
             let from = self.index.map_or(0, |i| i + if was_at_end { 1 } else { 2 }).min(self.entries.len());
             let (done, rest) = self.entries.split_at_mut(from);
-            super::shuffle(rest, done, |e| &e.track);
+            super::shuffle::shuffle(rest, done, |e| &e.track);
         }
         Some(Filled { ran_out, was_at_end })
     }

@@ -207,7 +207,7 @@ impl Rng {
 mod tests {
     use super::{Rng, dither, merge, shuffle_to_play, spread};
     use crate::model::{Link, Track};
-    use crate::ui::queue::{Entry, Queue, Repeat};
+    use crate::player::queue::{Entry, Queue, Repeat};
 
     fn entries(songs: &[&str]) -> Vec<Entry> {
         tracks(songs).into_iter().map(Entry::from).collect()
