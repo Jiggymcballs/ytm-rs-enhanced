@@ -16,7 +16,7 @@ impl App {
         static STATE: Mutex<(Option<f64>, usize)> = Mutex::new((None, 0));
         ctx.request_repaint_after(Duration::from_millis(500));
         let mut state = STATE.lock().unwrap();
-        if !self.playing() || self.buffering {
+        if !self.playing() || self.plays.buffering {
             return;
         }
         let since = *state.0.get_or_insert(now);

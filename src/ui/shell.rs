@@ -3453,8 +3453,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             }
         }
     };
-    let morph = theme::anim_bool(ui.ctx(), "play-morph", playing || app.buffering, 0.18);
-    if app.buffering {
+    let morph = theme::anim_bool(ui.ctx(), "play-morph", playing || app.plays.buffering, 0.18);
+    if app.plays.buffering {
         let a = now as f32 * 6.0;
         ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(
             (0..20).map(|i| {

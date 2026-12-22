@@ -558,10 +558,6 @@ pub struct App {
     /// The play generation Last.fm and ListenBrainz last heard about, and whether it was
     /// scrobbled.
     scrobble: Option<(u64, bool)>,
-    /// Last session's song, restored paused: Play starts it from here.
-    resume_at: Option<Duration>,
-    /// That song came from another device's queue, so playing it here is a new play.
-    resume_counts: bool,
     /// Song picked on a music video's switch while it was paused: Play starts its song
     /// version, as the switch does while it plays.
     resume_as_song: bool,
@@ -765,7 +761,6 @@ pub struct App {
     picked: bool,
     queue: Queue,
     plays: crate::player::plays::Plays,
-    buffering: bool,
     /// Unplayable songs skipped in a row; a run of them stops playback instead of
     /// racing through the queue.
     skip_streak: u32,
@@ -892,8 +887,6 @@ pub struct App {
     smart_shuffle: bool,
     shuffle_unplayed_albums: bool,
     smart_seed: Option<String>,
-    /// The last song ended with nothing after it: radio carries on from there.
-    ended: bool,
     seek_drag: Option<f32>,
     /// The mouse wheel over a seek bar: where it's seeking to until it rests.
     seek_wheel: seek_wheel::SeekWheel,
@@ -969,9 +962,6 @@ pub struct App {
     automix_skips: bool,
     automix_perf: crate::audio::automix_models::AutomixPerf,
     automix_trigger: crate::player::automix::AutomixTrigger,
-    /// Whether the most recent track switch was an AutoMix blend (gates cover/Canvas bleed
-    /// so manual skips and non-AutoMix playback switch cleanly without bleeding covers).
-    last_change_automix: bool,
     art_transition: bool,
     mini_art_transition: bool,
     crossfade: bool,
@@ -1298,7 +1288,7 @@ impl App {
             _ => None,
         };
         // A song loading: its stalls and retries are timed by frames.
-        let buffering = self.buffering.then_some(Duration::from_secs(1));
+        let buffering = self.plays.buffering.then_some(Duration::from_secs(1));
         // A jam keeps in step with the others' positions.
         let jam = self.jam.active().then_some(Duration::from_secs(1));
         // MPRIS widgets count the position on themselves: now and then, it's checked for
@@ -1418,8 +1408,6 @@ impl App {
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
             scrobble: None,
-            resume_at: None,
-            resume_counts: false,
             resume_as_song: false,
             listened_at: 0,
             listenbrainz_user: crate::listenbrainz::user(),
@@ -1533,7 +1521,6 @@ impl App {
                 _ => Repeat::Off,
             }),
             plays: Default::default(),
-            buffering: false,
             skip_streak: 0,
             recoveries: 0,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
@@ -1661,7 +1648,6 @@ impl App {
             smart_shuffle: get("smart_shuffle").is_some_and(|v| v == "1"),
             shuffle_unplayed_albums: get("shuffle_unplayed_albums").is_some_and(|v| v == "1"),
             smart_seed: None,
-            ended: false,
             seek_drag: None,
             seek_wheel: seek_wheel::SeekWheel::default(),
             volume_wheel: volume_wheel::VolumeWheel::default(),
@@ -1706,7 +1692,6 @@ impl App {
             automix_skips: get("automix_skips").is_some_and(|v| v == "1"),
             automix_perf: get("automix_perf").as_deref().map(crate::audio::automix_models::AutomixPerf::from_key).unwrap_or_default(),
             automix_trigger: Default::default(),
-            last_change_automix: false,
             art_transition: get("art_transition").is_none_or(|v| v == "1"),
             mini_art_transition: get("mini_art_transition").is_none_or(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
@@ -1841,7 +1826,7 @@ impl App {
         // only searches; YTM_PAGE opens a page; YTM_NOWPLAYING opens the overlay.
         if let Some(s) = get(SESSION_KEY).filter(|_| std::env::var_os("YTM_SMOKE").is_none()) {
             app.restore_session(&s);
-            app.resume_on_open_pending = app.resume_on_open && app.resume_at.is_some();
+            app.resume_on_open_pending = app.resume_on_open && app.plays.resume_at.is_some();
         }
         let smoke = std::env::var("YTM_SMOKE").ok().filter(|q| !q.is_empty());
         if let Some(ids) = smoke.as_deref().and_then(|q| q.strip_prefix("id:")) {
@@ -2593,16 +2578,16 @@ impl eframe::App for App {
         self.keep_looping(ctx);
         hotkeys::poll(self, ctx, frame);
         // System media controls and taskbar buttons follow the player however it changed.
-        let playing = self.playing() || self.buffering;
+        let playing = self.playing() || self.plays.buffering;
         if let Some(m) = &mut self.media {
             // Play and pause from the OS skip the frame while they'd do what `toggle` does.
-            m.set_direct(self.queue.index.is_some() && self.resume_at.is_none() && !self.jam.guest());
+            m.set_direct(self.queue.index.is_some() && self.plays.resume_at.is_none() && !self.jam.guest());
             // Not for a song shown without loading, while the last one may still be stopping.
-            if self.resume_at.is_none() {
+            if self.plays.resume_at.is_none() {
                 m.sync_length(self.audio.status.stream_duration(self.plays.generation()));
             }
             // A song not loaded yet is at its start point; the player may still be stopping.
-            m.sync(playing, self.buffering, self.resume_at.unwrap_or_else(|| self.audio.status.position()));
+            m.sync(playing, self.plays.buffering, self.plays.resume_at.unwrap_or_else(|| self.audio.status.position()));
             if let Some(wait) = m.sync_volume(self.audio.volume()) {
                 ctx.request_repaint_after(wait);
             }
@@ -2749,7 +2734,7 @@ impl eframe::App for App {
             song: self.playing_song(),
             // Autoplay moved on from it, say: its play button starts it again.
             source: self.queue_source.clone().filter(|_| !self.queue.plays_elsewhere()),
-            playing: self.playing() || self.buffering,
+            playing: self.playing() || self.plays.buffering,
         };
         ctx.data_mut(|d| d.insert_temp(widgets::NowPlaying::id(), np));
         // Toasts go by `clock`: an Undo's time runs out with the window hidden too.
@@ -2812,7 +2797,7 @@ impl eframe::App for App {
             // (`position_smooth`), which needs a frame to show each step: at 4 fps it stepped.
             // A line a few pixels a second needs no more than the now-playing view's 30.
             pace::repaint_after(ctx, Duration::from_millis(33));
-        } else if self.buffering {
+        } else if self.plays.buffering {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }

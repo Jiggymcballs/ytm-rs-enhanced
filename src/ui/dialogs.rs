@@ -636,7 +636,7 @@ impl App {
             self.backup_stream = true;
             self.backend.set_backup_stream(true);
             // The song waits where it stopped: reopen it there, now on the backup stream.
-            if let Some(at) = self.resume_at {
+            if let Some(at) = self.plays.resume_at {
                 self.play_current_at(at, false);
             }
         }

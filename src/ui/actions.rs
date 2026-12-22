@@ -87,7 +87,7 @@ impl App {
         match a {
             // Clicking the song that's already playing pauses/resumes it, not restart it —
             // unless it's clicked in another list than the queue's, which plays it again from there.
-            Action::Play(tracks, i) | Action::PlayFound(tracks, i) if tracks.get(i).is_some_and(|t| self.playing_song().is(&t.id)) && self.resume_at.is_none() && !self.click_replays() => {
+            Action::Play(tracks, i) | Action::PlayFound(tracks, i) if tracks.get(i).is_some_and(|t| self.playing_song().is(&t.id)) && self.plays.resume_at.is_none() && !self.click_replays() => {
                 self.toggle()
             }
             Action::PlayFound(tracks, i) => {
@@ -653,7 +653,7 @@ impl App {
             self.link_start = Some((id.clone(), Duration::from_secs((*s).into())));
             // Last session's song, not loaded yet: it starts there, not where it was left
             // (a seek once it starts would come before there's anything to seek).
-            if self.resume_at.is_some() {
+            if self.plays.resume_at.is_some() {
                 self.seek_to_link_start();
             }
         }

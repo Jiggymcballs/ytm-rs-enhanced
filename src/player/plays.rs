@@ -1,7 +1,9 @@
-//! The number each play goes by, and the next song staged to follow without a gap.
+//! The number each play goes by, how the current one stands, and the next song staged to
+//! follow without a gap.
 
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use crate::audio::AudioStatus;
 use crate::model::Track;
@@ -41,6 +43,17 @@ pub struct Plays {
     /// Numbers plays and staged songs alike, so none is given twice.
     counter: u64,
     staged: Option<Staged>,
+    /// The current song waits, paused and not loaded: Play starts it from here.
+    pub resume_at: Option<Duration>,
+    /// Playing that song is a new play, not last session's going on.
+    pub resume_counts: bool,
+    /// The last song ended with nothing after it: radio carries on from there.
+    pub ended: bool,
+    /// The current song is still loading.
+    pub buffering: bool,
+    /// Whether the most recent track switch was an AutoMix blend (gates cover/Canvas bleed
+    /// so manual skips and non-AutoMix playback switch cleanly without bleeding covers).
+    pub last_change_automix: bool,
 }
 
 impl Plays {
@@ -64,9 +77,28 @@ impl Plays {
         status.wanted_gen.store(self.generation, Ordering::Relaxed);
     }
 
+    /// `queue`'s current song starts loading, and is the current play. `automix_blend`:
+    /// AutoMix blends it with the one before.
+    pub fn start(&mut self, queue: &mut Queue, automix_blend: bool, status: &AudioStatus) {
+        self.begin(status);
+        queue.started();
+        queue.expect_playback(self.generation);
+        self.under_way(true, automix_blend);
+    }
+
     /// The audio went on to the staged song by itself: it's the current play.
     pub fn went_on_to(&mut self, generation: u64) {
         self.generation = generation;
+        self.under_way(false, false);
+    }
+
+    /// Another song is the current play: nothing of how the last one stood holds for it.
+    fn under_way(&mut self, buffering: bool, automix_blend: bool) {
+        self.resume_at = None;
+        self.resume_counts = false;
+        self.ended = false;
+        self.buffering = buffering;
+        self.last_change_automix = automix_blend;
     }
 
     /// Picks the song to follow play `after`, if one is to, for its decoder to be made
@@ -213,6 +245,22 @@ mod tests {
         assert!(p.generation() == 2 && p.staged().is_none());
         p.begin(&status);
         assert_eq!(p.generation(), 3);
+    }
+
+    #[test]
+    fn a_song_starting_or_going_on_leaves_nothing_of_how_the_last_one_stood() {
+        let status = AudioStatus::default();
+        let waiting = || Plays { resume_at: Some(Duration::from_secs(9)), resume_counts: true, ended: true, ..staged(&status) };
+        let stands = |p: &Plays| (p.resume_at, p.resume_counts, p.ended, p.buffering, p.last_change_automix);
+        for automix_blend in [false, true] {
+            let mut p = waiting();
+            p.start(&mut queue(), automix_blend, &status);
+            assert_eq!((p.generation(), stands(&p)), (3, (None, false, false, true, automix_blend)));
+        }
+        // Gapless: it plays already, and nothing blended.
+        let mut p = Plays { buffering: true, last_change_automix: true, ..waiting() };
+        p.went_on_to(2);
+        assert_eq!((p.generation(), stands(&p)), (2, (None, false, false, false, false)));
     }
 
     #[test]

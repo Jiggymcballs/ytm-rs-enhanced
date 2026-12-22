@@ -38,6 +38,17 @@ likely causes, from reading the code. Reproduce them before fixing:
 2. While a seek back is being prepared, the old position keeps running. If it
    reaches the blend point first, the next song starts and the seek is dropped.
 
+## Later fixes
+
+Both predate the refactor and change behavior, so each gets its own commit after step 5:
+
+- **Skipping during a blend is abrupt.** With "when skipping" off, Next stops the blend and
+  both songs at once, then starts the next song. Use the short fade that skipping mid-blend
+  already gets with it on (`QUICK_FADE_MS` in `src/audio.rs`).
+- **Repeat one doesn't blend after seeking close to the end.** Seeking past the point where the
+  blend would begin (the last 4 seconds of an 8-second crossfade, say) plays the song out and
+  restarts it. Blend over what's left instead.
+
 ## Done when
 
 - Tests pass.

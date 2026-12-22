@@ -394,7 +394,7 @@ fn host_tick(app: &App) -> (std::ops::Range<usize>, Tick, u64) {
     let from = index.saturating_sub(BEFORE);
     let to = (index + AFTER).min(app.queue.entries.len()).max(from);
     let vid = app.current().map(|t| t.id.clone()).unwrap_or_default();
-    let (pos, playing) = match app.resume_at {
+    let (pos, playing) = match app.plays.resume_at {
         Some(at) => (at, false),
         None => (app.audio.status.position(), app.playing()),
     };
@@ -452,7 +452,7 @@ fn host_send(app: &mut App) {
         return;
     }
     // A song still loading has no real position yet: send once it plays.
-    if app.buffering {
+    if app.plays.buffering {
         return;
     }
     let Some((sent, at)) = &s.sent else { return };
@@ -838,13 +838,13 @@ fn sync(app: &mut App) {
         }
     }
     let target = tick.position_at(at);
-    if app.jam.loaded.as_deref() != Some(tick.vid.as_str()) || app.resume_at.is_some() {
+    if app.jam.loaded.as_deref() != Some(tick.vid.as_str()) || app.plays.resume_at.is_some() {
         // The room moved on while our song was still playing: crossfade into the next
         // one, as the host's app did. Joining or resuming cuts over.
         let fade = app.crossfade
             && app.jam.loaded.is_some()
-            && app.resume_at.is_none()
-            && !app.buffering
+            && app.plays.resume_at.is_none()
+            && !app.plays.buffering
             && app.playing()
             && fades_in(app.audio.status.duration().map(|d| d.saturating_sub(app.audio.status.position())), app.crossfade_skips);
         if tick.playing {
@@ -863,13 +863,13 @@ fn sync(app: &mut App) {
         } else if fade && app.jam.fade_wait.get_or_insert_with(Instant::now).elapsed() < FADE_WAIT {
             // The host's next song is still loading: ours plays on until it starts, as
             // the host's does, to be faded out of then.
-        } else if app.jam.loaded.as_deref() != Some(tick.vid.as_str()) || app.resume_at != Some(target) {
+        } else if app.jam.loaded.as_deref() != Some(tick.vid.as_str()) || app.plays.resume_at != Some(target) {
             app.jam.fade_wait = None;
             app.jam.fading = None;
             // Paused: show the song at the host's position without loading it.
             app.audio.send(AudioCmd::Stop);
             app.jam.loaded = None;
-            app.resume_at = Some(target);
+            app.plays.resume_at = Some(target);
             app.audio.status.position_ms.store(target.as_millis() as u64, Ordering::Relaxed);
             app.audio.status.duration_ms.store(app.current().and_then(|t| t.duration).map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
             app.request_art();
@@ -880,7 +880,7 @@ fn sync(app: &mut App) {
         return;
     }
     app.jam.fade_wait = None;
-    if app.buffering {
+    if app.plays.buffering {
         return;
     }
     if tick.playing != app.playing() {
@@ -912,7 +912,7 @@ fn guest_follow(app: &mut App) {
     // A song we started for the room just began: learn how long that took, and
     // line up with the host.
     if let Some(t) = app.jam.load_started
-        && !app.buffering
+        && !app.plays.buffering
         && app.playing()
     {
         app.jam.load_started = None;

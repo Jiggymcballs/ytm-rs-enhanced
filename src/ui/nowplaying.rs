@@ -1345,7 +1345,7 @@ fn cover_player(app: &mut App, ui: &mut Ui, track: &crate::model::Track, art: Re
     cui.multiply_opacity(shown);
     let ui = &mut cui;
 
-    let playing = app.playing() || app.buffering;
+    let playing = app.playing() || app.plays.buffering;
     let (rep_glyph, rep_on) = match app.queue.repeat {
         super::Repeat::Off => (icon::REPEAT, false),
         super::Repeat::All => (icon::REPEAT, true),
@@ -1533,7 +1533,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let drawn = (side * ui.ctx().pixels_per_point()) as u32;
         let clip = cover_clip(app, ui.ctx(), track, drawn, now, false);
         let live_tex = clip.as_ref().map(|(t, _, _)| t);
-        let allow_bleed = app.art_transition && app.automix && app.last_change_automix;
+        let allow_bleed = app.art_transition && app.automix && app.plays.last_change_automix;
         let active_bleed = super::bleed::step(
             ui.ctx(),
             "np-cover-bleed",
@@ -1608,7 +1608,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             ui.painter().circle_filled(art.center(), np.cover_play_px / 2.0, theme::shade(0.58 * hover));
         }
         let grown = if np.cover_play_hover != 1.0 && ui.rect_contains_pointer(Rect::from_center_size(art.center(), Vec2::splat(np.cover_play_px))) { np.cover_play_hover } else { 1.0 };
-        widgets::icon_at(ui, art.center(), if app.playing() || app.buffering { icon::PAUSE } else { icon::PLAY }, np.cover_play_px * 0.49 * grown, theme::with_alpha(Color32::WHITE, hover));
+        widgets::icon_at(ui, art.center(), if app.playing() || app.plays.buffering { icon::PAUSE } else { icon::PLAY }, np.cover_play_px * 0.49 * grown, theme::with_alpha(Color32::WHITE, hover));
     }
     if cover.clicked() && on_art { app.actions.push(Action::TogglePlay); }
     // The wheel over the cover sets the volume. Full screen's controls on it keep the pointer.
@@ -1844,7 +1844,7 @@ fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::
     let hover = theme::anim_bool(ui.ctx(), ("video-playback-hover", &track.id), cover.hovered(), 0.16);
     if hover > 0.0 {
         ui.painter().circle_filled(picture.center(), 38.0, theme::shade(0.58 * hover));
-        widgets::icon_at(ui, picture.center(), if app.playing() || app.buffering { icon::PAUSE } else { icon::PLAY }, 37.0, theme::with_alpha(Color32::WHITE, hover));
+        widgets::icon_at(ui, picture.center(), if app.playing() || app.plays.buffering { icon::PAUSE } else { icon::PLAY }, 37.0, theme::with_alpha(Color32::WHITE, hover));
     }
     if cover.double_clicked() {
         // The first of the two clicks paused it, or played it: back as it was.
@@ -2056,7 +2056,7 @@ fn video_fullscreen(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model
     if icon_button(&mut left, icon::SKIP_BACK, 20.0, crate::tr!("ui-previous"), false).clicked() {
         app.prev();
     }
-    let playing = app.playing() || app.buffering;
+    let playing = app.playing() || app.plays.buffering;
     if icon_button(&mut left, if playing { icon::PAUSE } else { icon::PLAY }, 24.0, if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, false).clicked() {
         app.actions.push(Action::TogglePlay);
     }
@@ -2638,7 +2638,7 @@ fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, no
     let clip_frame = cover_clip(app, ui.ctx(), &track, drawn, now, true);
     let live_tex = clip_frame.as_ref().map(|(t, _, _)| t);
     let live_blur = clip_frame.as_ref().and_then(|(_, b, _)| b.as_ref());
-    let allow_bleed = app.art_transition && app.automix && app.last_change_automix;
+    let allow_bleed = app.art_transition && app.automix && app.plays.last_change_automix;
     let active_bleed = super::bleed::step(
         ui.ctx(),
         "np-stage-bleed",
@@ -3109,7 +3109,7 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
         let upper = Rect::from_min_max(pos2(stage_left, content.top()), pos2(stage_right, stack_top));
         let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.showing());
         let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.warming());
-        let active_bleed = (app.art_transition && app.automix && app.last_change_automix)
+        let active_bleed = (app.art_transition && app.automix && app.plays.last_change_automix)
             .then(|| super::bleed::peek(sui.ctx(), "np-stage-bleed"))
             .flatten();
         let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
@@ -3377,7 +3377,7 @@ fn stage_fullscreen_controls(app: &mut App, ui: &mut Ui, area: Rect, no_lyrics: 
     let cx = area.center().x;
     for (dx, glyph, sz, label, act) in [
         (-84.0f32, icon::SKIP_BACK, 28.0f32, crate::tr!("ui-previous"), 0u8),
-        (0.0, if app.playing() || app.buffering { icon::PAUSE } else { icon::PLAY }, 40.0, if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, 1),
+        (0.0, if app.playing() || app.plays.buffering { icon::PAUSE } else { icon::PLAY }, 40.0, if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, 1),
         (84.0, icon::SKIP_FORWARD, 28.0, crate::tr!("ui-next"), 2),
     ] {
         let r = Rect::from_center_size(pos2(cx + dx, ctl_y), Vec2::splat(52.0));

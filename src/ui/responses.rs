@@ -66,8 +66,8 @@ impl App {
                             self.park_at_start();
                         }
                         // The last song ran out: radio's next songs carry on when they come.
-                        self.ended = self.queue.at_end() && !self.buffering;
-                        if self.ended {
+                        self.plays.ended = self.queue.at_end() && !self.plays.buffering;
+                        if self.plays.ended {
                             self.top_up();
                         }
                     }
@@ -93,7 +93,7 @@ impl App {
         while let Ok(ev) = self.ch.media_rx.try_recv() {
             match ev {
                 MediaControlEvent::Play | MediaControlEvent::Pause if self.jam.guest() => self.toggle(),
-                MediaControlEvent::Play if self.resume_at.is_some() => self.toggle(),
+                MediaControlEvent::Play if self.plays.resume_at.is_some() => self.toggle(),
                 MediaControlEvent::Play => self.audio.send(AudioCmd::Resume),
                 MediaControlEvent::Pause | MediaControlEvent::Stop => self.audio.send(AudioCmd::Pause),
                 MediaControlEvent::Toggle => self.toggle(),
@@ -142,8 +142,8 @@ impl App {
         if self.left_from.is_none() && !self.jam.guest() && self.audio.status.started(self.plays.generation()) {
             self.left_from = self.current().map(|t| t.id.clone());
         }
-        if self.buffering && self.audio.status.started(self.plays.generation()) {
-            self.buffering = false;
+        if self.plays.buffering && self.audio.status.started(self.plays.generation()) {
+            self.plays.buffering = false;
             self.skip_streak = 0;
             self.prefetch_next();
             // Dev hook: YTM_SEEK=<secs> jumps into the first track once it starts.
@@ -672,10 +672,10 @@ impl App {
                 let had = self.queue.entries.len();
                 self.queue.add_radio(&seed, tracks);
                 let grew = self.queue.entries.len() > had;
-                if std::mem::take(&mut self.ended) && grew {
+                if std::mem::take(&mut self.plays.ended) && grew {
                     // The track ended while radio was loading: continue now.
                     self.next();
-                } else if !self.buffering {
+                } else if !self.plays.buffering {
                     self.prefetch_next();
                 }
             }
@@ -1296,7 +1296,7 @@ impl App {
             if offer_backup_at.is_some_and(|at| self.offer_backup_stream(at)) {
                 return;
             }
-            self.buffering = false;
+            self.plays.buffering = false;
             let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
             let has_next = !self.queue.at_end() && self.queue.index.is_some();
             // Skipping can't help when the account is the problem: the rest of
@@ -1319,9 +1319,9 @@ impl App {
             } else {
                 self.skip_streak = 0;
                 // The last song: radio's next songs, when they come, go on from it.
-                self.ended = !has_next;
+                self.plays.ended = !has_next;
                 // A guest's song is the room's to start again (`jam::sync`).
-                if self.ended && !self.jam.guest() {
+                if self.plays.ended && !self.jam.guest() {
                     self.park_at_start();
                 }
                 self.toast(crate::tr!("status-track-failed", title = title.as_str(), reason = reason));

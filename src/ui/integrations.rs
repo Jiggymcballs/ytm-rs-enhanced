@@ -43,7 +43,7 @@ impl App {
             app_icon: self.app_icon,
             start_ms,
             end_ms: (dur > 0).then_some(start_ms + dur),
-            paused: !self.playing() || self.buffering,
+            paused: !self.playing() || self.plays.buffering,
             jam: self.jam.code().map(crate::jam::share_link),
         })
     }
@@ -114,7 +114,7 @@ impl App {
     /// behind other windows (the mini player on show counts as seen). Not for the song
     /// picked in the app, nor the same song again (Repeat one).
     pub(super) fn sync_song_notification(&mut self, ctx: &egui::Context) {
-        if !self.song_notifications || !self.playing() || self.buffering || !crate::notify::available() {
+        if !self.song_notifications || !self.playing() || self.plays.buffering || !crate::notify::available() {
             return;
         }
         if self.notified.as_ref().is_some_and(|(g, _)| *g == self.plays.generation()) {
@@ -246,7 +246,7 @@ impl App {
             return;
         }
         // A song's music video picked on its switch is still that song.
-        let Some(t) = self.heard_song().filter(|_| self.playing() && !self.buffering) else { return };
+        let Some(t) = self.heard_song().filter(|_| self.playing() && !self.plays.buffering) else { return };
         let pos = self.audio.status.position();
         let dur = Duration::from_millis(self.audio.status.duration_ms.load(Ordering::Relaxed));
         let now = crate::unix_secs() as i64;
@@ -298,7 +298,7 @@ impl App {
     /// How long until the playing song has played enough to scrobble, while it hasn't yet:
     /// the hidden window wakes for it then (`sync_scrobbles`).
     pub(super) fn scrobble_wait(&self) -> Option<Duration> {
-        if (self.lastfm_user.is_none() && self.listenbrainz_user.is_none()) || !self.playing() || self.buffering {
+        if (self.lastfm_user.is_none() && self.listenbrainz_user.is_none()) || !self.playing() || self.plays.buffering {
             return None;
         }
         let (generation, done) = self.scrobble?;
@@ -564,7 +564,7 @@ impl App {
         }
         let shown = shown(self);
         // "Pause" while a song is starting too, as the media controls have it.
-        let playing = self.playing() || self.buffering;
+        let playing = self.playing() || self.plays.buffering;
         let song = self.current().map(|t| (t.title.clone(), t.artist_line()));
         if let Some(t) = &mut self.tray {
             t.set_shown(shown);

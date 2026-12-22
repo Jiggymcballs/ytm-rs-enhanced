@@ -125,7 +125,7 @@ impl App {
         if self.ab_loop.is_some() && (self.ab_loop().is_none() || self.jam.guest()) {
             self.ab_loop = None;
         }
-        if self.resume_at.is_some() || self.buffering || !self.playing() {
+        if self.plays.resume_at.is_some() || self.plays.buffering || !self.playing() {
             return;
         }
         // A seek takes a moment to show in the position: don't send it twice, but look again

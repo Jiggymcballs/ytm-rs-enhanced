@@ -6,5 +6,6 @@ pub mod plays;
 pub mod queue;
 pub mod shuffle;
 pub mod skip;
+pub mod start;
 
 pub use queue::Repeat;

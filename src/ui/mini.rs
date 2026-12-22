@@ -1791,8 +1791,8 @@ fn up_next_list(app: &mut App, ui: &mut Ui, area: Rect) {
 
 /// What's on the play button, `k` times the strip's size: play, pause or a spinner.
 fn play_glyph(app: &App, ui: &Ui, c: Pos2, k: f32, glyph: Color32, now: f64) {
-    let morph = theme::anim_bool(ui.ctx(), "mini-play-morph", app.playing() || app.buffering, 0.18);
-    if app.buffering {
+    let morph = theme::anim_bool(ui.ctx(), "mini-play-morph", app.playing() || app.plays.buffering, 0.18);
+    if app.plays.buffering {
         let a = now as f32 * 6.0;
         let pts = (0..20).map(|i| c + vec2((a + i as f32 * 0.22).cos(), (a + i as f32 * 0.22).sin()) * 7.0 * k).collect();
         ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(2.0, glyph))));
@@ -3049,7 +3049,7 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
     let canvas_warming = track.as_ref().is_some_and(|t| app.cover_clip.as_ref().is_some_and(|c| c.id == t.id && c.warming()));
     let live_tex = clip.as_ref().map(|(t, _, _)| t);
     let live_blur = clip.as_ref().and_then(|(_, b, _)| b.as_ref());
-    let allow_bleed = app.mini_art_transition && app.automix && app.last_change_automix;
+    let allow_bleed = app.mini_art_transition && app.automix && app.plays.last_change_automix;
     let active_bleed = track.as_ref().and_then(|t| {
         super::bleed::step(
             &ctx,

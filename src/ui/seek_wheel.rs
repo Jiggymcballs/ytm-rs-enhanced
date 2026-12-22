@@ -287,7 +287,7 @@ impl App {
     /// as it does from the wheel), and in a jam, only with the host's say-so.
     fn key_can_seek(&self, ctx: &egui::Context) -> bool {
         let down = ctx.input(|i| i.pointer.any_down());
-        let played_out = self.ended && self.resume_at.is_none();
+        let played_out = self.plays.ended && self.plays.resume_at.is_none();
         !(self.current().is_none() || played_out || down || self.jam.guest_without_control())
     }
 
