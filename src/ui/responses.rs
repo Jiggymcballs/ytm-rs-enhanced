@@ -70,11 +70,14 @@ impl App {
                 // Looping a stretch, `keep_looping` goes back at its end: a song whose music
                 // ends before its length asks for the next one before that end (and asks
                 // again after the seek back). Missed, `Finished` goes back.
-                AudioEvent::Ending { generation } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
-                AudioEvent::Ending { generation } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
+                AudioEvent::Ending { generation, .. } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
+                AudioEvent::Ending { generation, sought } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
                     self.handoff = true;
                     if self.repeats_one() {
-                        self.play_current();
+                        // Sought into the blend: the end plays out, and `Finished` starts it again.
+                        if !sought {
+                            self.play_current();
+                        }
                     } else {
                         self.next();
                     }

@@ -94,7 +94,8 @@ pub enum AudioEvent {
     Started { generation: u64 },
     Finished { generation: u64 },
     /// Close enough to the end that the next song should start, to crossfade into it.
-    Ending { generation: u64 },
+    /// `sought`: a seek (or a start partway) landed past that point, rather than playing up to it.
+    Ending { generation: u64, sought: bool },
     /// Close enough to the end that the next song's decoder should be staged for gapless handoff.
     PrepareNext { generation: u64 },
     /// The staged gapless track `generation` is now playing seamlessly after the previous one.
@@ -3189,24 +3190,24 @@ fn run(
                     }
                 });
             }
-            let ready_to_end = if let Some(start_at) = ai_trigger_at {
-                pos >= start_at
+            let trigger_at = if ai_trigger_at.is_some() {
+                ai_trigger_at
             } else {
                 music_end(length, tail_known(&tail))
                     .or(length)
-                    .is_some_and(|end| {
+                    .and_then(|end| {
                         let eff_cf = crossfade.min(end / 3);
-                        !eff_cf.is_zero() && pos + eff_cf >= end
+                        (!eff_cf.is_zero()).then(|| end.saturating_sub(eff_cf))
                     })
             };
             if !ending_sent
                 && fades
                 && !status.hushed.load(Ordering::Relaxed)
                 && !status.stop_at_end.load(Ordering::Relaxed)
-                && ready_to_end
+                && trigger_at.is_some_and(|t| pos >= t)
             {
                 ending_sent = true;
-                let _ = events.send(AudioEvent::Ending { generation: current });
+                let _ = events.send(AudioEvent::Ending { generation: current, sought: trigger_at.is_some_and(|t| position_start >= t) });
                 wake();
             }
             // Stage the next song's decoder ahead of the end so it chains sample-accurately.
