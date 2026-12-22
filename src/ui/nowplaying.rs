@@ -2211,6 +2211,12 @@ fn video_line_pill(app: &App, ui: &Ui, picture: Rect) {
     }
 }
 
+/// A decoded picture as egui's. The pixels are laid out alike, so the buffer is reused.
+fn color_image(image: crate::video::Image) -> egui::ColorImage {
+    let pixels = image.pixels.into_iter().map(|crate::video::Rgba([r, g, b, a])| Color32::from_rgba_premultiplied(r, g, b, a)).collect();
+    egui::ColorImage::new(image.size, pixels)
+}
+
 /// A new frame into a texture that's shown frame after frame. The same size, it's written
 /// into the texture's storage; `set` would have the GPU driver make that anew for every
 /// frame, which some keep the old storage of while frames in flight use it (#107, #324).
@@ -2385,15 +2391,15 @@ fn maybe_prewarm_next_clip(app: &mut App, ctx: &egui::Context, px: u32, now: f64
     let Some(player) = next.player.as_mut().filter(|p| !p.failed()) else { return };
     if let Some(f) = player.take_due(now, true) {
         if keep_blur {
-            let blur_img = crate::video::blur_frame(&f.image);
+            let blur_img = color_image(crate::video::blur_frame(&f.image));
             match &mut next.blurred {
                 Some(btex) => overwrite(btex, blur_img),
                 None => next.blurred = Some(ctx.load_texture("next-cover-clip-blur", blur_img, egui::TextureOptions::LINEAR)),
             }
         }
         match &mut next.frame {
-            Some((tex, _)) => overwrite(tex, f.image),
-            None => next.frame = Some((ctx.load_texture("next-cover-clip", f.image, egui::TextureOptions::LINEAR), now)),
+            Some((tex, _)) => overwrite(tex, color_image(f.image)),
+            None => next.frame = Some((ctx.load_texture("next-cover-clip", color_image(f.image), egui::TextureOptions::LINEAR), now)),
         }
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
@@ -2488,15 +2494,15 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
             recolour = app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id);
         }
         if keep_blur {
-            let blur_img = crate::video::blur_frame(&f.image);
+            let blur_img = color_image(crate::video::blur_frame(&f.image));
             match &mut c.blurred {
                 Some(btex) => overwrite(btex, blur_img),
                 None => c.blurred = Some(ctx.load_texture("cover-clip-blur", blur_img, egui::TextureOptions::LINEAR)),
             }
         }
         match &mut c.frame {
-            Some((tex, _)) => overwrite(tex, f.image),
-            None => c.frame = Some((ctx.load_texture("cover-clip", f.image, egui::TextureOptions::LINEAR), now)),
+            Some((tex, _)) => overwrite(tex, color_image(f.image)),
+            None => c.frame = Some((ctx.load_texture("cover-clip", color_image(f.image), egui::TextureOptions::LINEAR), now)),
         }
     }
     let shown = c.frame.as_ref().map_or(0.0, |(_, at)| ((now - at) / theme::secs(0.32)).clamp(0.0, 1.0)) as f32;
@@ -3509,13 +3515,14 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
         let now = ctx.input(|i| i.time);
         if app.video_fill && app.video_full && now - app.video_content_at > 0.5 {
             app.video_content_at = now;
-            if let Some(seen) = crate::video::content_uv(&frame.image) {
+            if let Some([left, top, right, bottom]) = crate::video::content_uv(&frame.image) {
+                let seen = Rect::from_min_max(pos2(left, top), pos2(right, bottom));
                 app.video_content = Some(app.video_content.map_or(seen, |c| c.union(seen)));
             }
         }
         match &mut app.video_frame {
-            Some(tex) => overwrite(tex, frame.image),
-            None => app.video_frame = Some(ctx.load_texture("music-video", frame.image, egui::TextureOptions::LINEAR)),
+            Some(tex) => overwrite(tex, color_image(frame.image)),
+            None => app.video_frame = Some(ctx.load_texture("music-video", color_image(frame.image), egui::TextureOptions::LINEAR)),
         }
     }
     if app.playing() {
@@ -4105,6 +4112,16 @@ fn mini_text(ui: &mut Ui, text: &str, on: bool, tip: &str) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_video_frame_becomes_eguis_without_a_copy() {
+        use crate::video::{Image, Rgba};
+        let pixels = vec![Rgba::rgb(1, 2, 3); 64];
+        let at = pixels.as_ptr().addr();
+        let image = super::color_image(Image { size: [8, 8], pixels });
+        assert_eq!((image.size, image.pixels[63]), ([8, 8], egui::Color32::from_rgb(1, 2, 3)));
+        assert_eq!(image.pixels.as_ptr().addr(), at);
+    }
+
     #[test]
     fn quality_pill_keeps_clear_of_the_song_video_switch() {
         use egui::{Rect, pos2, vec2};

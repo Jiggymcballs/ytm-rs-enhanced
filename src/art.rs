@@ -109,7 +109,7 @@ fn process_small(small: &image::RgbImage) -> Art {
 /// tint and blur), sampled bilinearly so it stays cheap. The clip is stretched
 /// to the square sleeve as it plays (`Image::paint_at` with no uv), so the colours are
 /// read stretched the same way, not centre-cropped.
-pub fn from_cover_frame(frame: &egui::ColorImage) -> Option<Art> {
+pub fn from_cover_frame(frame: &crate::video::Image) -> Option<Art> {
     let ([w, h], n) = (frame.size, SIZE as usize);
     if w == 0 || h == 0 {
         return None;
@@ -201,7 +201,7 @@ pub fn soften(art: &mut Art, passes: u32) {
 }
 
 /// A video frame as background art: sampled small and blurred, cheap enough a few times a second.
-pub fn from_frame(frame: &egui::ColorImage) -> Option<Art> {
+pub fn from_frame(frame: &crate::video::Image) -> Option<Art> {
     let ([w, h], n) = (frame.size, SIZE as usize);
     if w == 0 || h == 0 {
         return None;
@@ -598,11 +598,11 @@ mod tests {
     #[test]
     fn a_cover_frame_gives_a_still_covers_colours() {
         // Flat colour: sampling it small can't tell nearest from Triangle.
-        let frame = egui::ColorImage::new([300, 300], vec![egui::Color32::from_rgb(180, 60, 120); 300 * 300]);
+        let frame = crate::video::Image { size: [300, 300], pixels: vec![crate::video::Rgba::rgb(180, 60, 120); 300 * 300] };
         let still = process_rgb(&image::RgbImage::from_pixel(300, 300, image::Rgb([180, 60, 120])));
         let art = from_cover_frame(&frame).unwrap();
         assert_eq!((art.accent, art.rgba), (still.accent, still.rgba));
-        assert!(from_cover_frame(&egui::ColorImage::new([0, 0], vec![])).is_none());
+        assert!(from_cover_frame(&crate::video::Image { size: [0, 0], pixels: vec![] }).is_none());
     }
 
     #[test]

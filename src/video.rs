@@ -102,11 +102,11 @@ impl Colors {
 
 impl ToRgb {
     #[inline]
-    fn rgb(&self, y: i32, u: u8, v: u8) -> egui::Color32 {
+    fn rgb(&self, y: i32, u: u8, v: u8) -> Rgba {
         let l = (y - self.black) * self.y + 32768;
         let (u, v) = (u as i32 - 128, v as i32 - 128);
         let c = |x: i32| (x >> 16).clamp(0, 255) as u8;
-        egui::Color32::from_rgb(c(l + self.rv * v), c(l - self.gu * u - self.gv * v), c(l + self.bu * u))
+        Rgba::rgb(c(l + self.rv * v), c(l - self.gu * u - self.gv * v), c(l + self.bu * u))
     }
 }
 
@@ -550,16 +550,48 @@ fn annex_b(sample: &[u8], nal_len: usize) -> Vec<u8> {
 
 // ---------------------------------------------------------------------------- player
 
+/// One opaque pixel, red first. Aligned to 4 so the interface can take the buffer over
+/// as its own without copying it.
+#[repr(align(4))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba(pub [u8; 4]);
+
+impl Rgba {
+    pub const BLACK: Self = Self::rgb(0, 0, 0);
+
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self([r, g, b, 255])
+    }
+
+    pub fn r(self) -> u8 {
+        self.0[0]
+    }
+
+    pub fn g(self) -> u8 {
+        self.0[1]
+    }
+
+    pub fn b(self) -> u8 {
+        self.0[2]
+    }
+}
+
+/// A picture, row by row from the top: `size` is width and height.
+pub struct Image {
+    pub size: [usize; 2],
+    pub pixels: Vec<Rgba>,
+}
+
 pub struct Frame {
     pub pts: f64,
-    pub image: egui::ColorImage,
+    pub image: Image,
 }
 
 /// The glow's size: stretched across the window it's soft on its own.
 pub const GLOW_SIZE: [usize; 2] = [32, 18];
 
 /// The frame's colours at [`GLOW_SIZE`], as averages of a few pixels from each block.
-pub fn glow_colors(frame: &egui::ColorImage) -> Vec<[f32; 3]> {
+pub fn glow_colors(frame: &Image) -> Vec<[f32; 3]> {
     let ([w, h], [gw, gh]) = (frame.size, GLOW_SIZE);
     let mut out = Vec::with_capacity(gw * gh);
     if w == 0 || h == 0 {
@@ -584,13 +616,13 @@ pub fn glow_colors(frame: &egui::ColorImage) -> Vec<[f32; 3]> {
 /// The part of a frame inside black bars that came with the video (a 4:3 video sent as 16:9,
 /// a film letterboxed in it), as a fraction of the frame. `None` when the frame is too dark
 /// at its edges to tell. Bars count only as wide on both sides, so a dark scene at one edge
-/// doesn't crop the picture.
-pub fn content_uv(frame: &egui::ColorImage) -> Option<egui::Rect> {
+/// doesn't crop the picture. Left, top, right, bottom.
+pub fn content_uv(frame: &Image) -> Option<[f32; 4]> {
     let [w, h] = frame.size;
     if w < 32 || h < 32 || frame.pixels.len() < w * h {
         return None;
     }
-    let dark = |c: egui::Color32| c.r().max(c.g()).max(c.b()) < 28;
+    let dark = |c: Rgba| c.r().max(c.g()).max(c.b()) < 28;
     let col = |x: usize| (0..h).step_by((h / 48).max(1)).all(|y| dark(frame.pixels[y * w + x]));
     let row = |y: usize| (0..w).step_by((w / 64).max(1)).all(|x| dark(frame.pixels[y * w + x]));
     let (cap_x, cap_y) = (w / 4, h / 4);
@@ -608,10 +640,8 @@ pub fn content_uv(frame: &egui::ColorImage) -> Option<egui::Rect> {
         n => (n + 2).min(size / 4),
     };
     let (x, y) = (bar(left, right, w), bar(top, bottom, h));
-    Some(egui::Rect::from_min_max(
-        egui::pos2(x as f32 / w as f32, y as f32 / h as f32),
-        egui::pos2(1.0 - x as f32 / w as f32, 1.0 - y as f32 / h as f32),
-    ))
+    let (x, y) = (x as f32 / w as f32, y as f32 / h as f32);
+    Some([x, y, 1.0 - x, 1.0 - y])
 }
 
 #[derive(Default)]
@@ -739,7 +769,7 @@ impl Ord for Pts {
 
 /// The picture in `colors`. Not openh264's own `write_rgba8`, which takes every stream for
 /// full range and BT.601: on YouTube's that lifts black to grey.
-fn to_image(yuv: &openh264::decoder::DecodedYUV, colors: Colors) -> egui::ColorImage {
+fn to_image(yuv: &openh264::decoder::DecodedYUV, colors: Colors) -> Image {
     let (w, h) = yuv.dimensions();
     let (ys, us, vs) = yuv.strides();
     let (y, u, v) = (yuv.y(), yuv.u(), yuv.v());
@@ -749,7 +779,7 @@ fn to_image(yuv: &openh264::decoder::DecodedYUV, colors: Colors) -> egui::ColorI
         let (yr, ur, vr) = (&y[row * ys..], &u[row / 2 * us..], &v[row / 2 * vs..]);
         pixels.extend((0..w).map(|x| m.rgb(yr[x] as i32, ur[x / 2], vr[x / 2])));
     }
-    egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels }
+    Image { size: [w, h], pixels }
 }
 
 fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, shared: &Shared) -> anyhow::Result<()> {
@@ -956,7 +986,7 @@ const LOOP_READY: usize = 5;
 /// `yuv` at 1/`step` of its size, as [`to_image`] has its colours. Smaller in the
 /// conversion itself: it costs as much as decoding at full size, and the cover shows no
 /// more than its own size. Each pixel's light is the average of the 2×2 it starts.
-fn scaled_image(yuv: &openh264::decoder::DecodedYUV, step: usize, colors: Colors) -> egui::ColorImage {
+fn scaled_image(yuv: &openh264::decoder::DecodedYUV, step: usize, colors: Colors) -> Image {
     let (w, h) = yuv.dimensions();
     let step = step.max(1);
     let m = colors.to_rgb();
@@ -978,12 +1008,12 @@ fn scaled_image(yuv: &openh264::decoder::DecodedYUV, step: usize, colors: Colors
                 let bu = m.bu * u_off;
                 let y0 = (yr[px * 2] as i32 - m.black) * m.y + 32768;
                 let y1 = (yr[px * 2 + 1] as i32 - m.black) * m.y + 32768;
-                pixels.push(egui::Color32::from_rgb(
+                pixels.push(Rgba::rgb(
                     ((y0 + rv) >> 16).clamp(0, 255) as u8,
                     ((y0 - g_uv) >> 16).clamp(0, 255) as u8,
                     ((y0 + bu) >> 16).clamp(0, 255) as u8,
                 ));
-                pixels.push(egui::Color32::from_rgb(
+                pixels.push(Rgba::rgb(
                     ((y1 + rv) >> 16).clamp(0, 255) as u8,
                     ((y1 - g_uv) >> 16).clamp(0, 255) as u8,
                     ((y1 + bu) >> 16).clamp(0, 255) as u8,
@@ -1007,15 +1037,15 @@ fn scaled_image(yuv: &openh264::decoder::DecodedYUV, step: usize, colors: Colors
             }
         }
     }
-    egui::ColorImage { size: [ow, oh], source_size: egui::vec2(ow as f32, oh as f32), pixels }
+    Image { size: [ow, oh], pixels }
 }
 
 /// Fast downsampled, box-blurred copy of a Canvas frame for painting live blurred video
 /// behind focused lyrics with negligible CPU/GPU cost.
-pub fn blur_frame(frame: &egui::ColorImage) -> egui::ColorImage {
+pub fn blur_frame(frame: &Image) -> Image {
     let [sw, sh] = frame.size;
     if sw == 0 || sh == 0 || frame.pixels.is_empty() {
-        return egui::ColorImage::filled([2, 2], egui::Color32::BLACK);
+        return Image { size: [2, 2], pixels: vec![Rgba::BLACK; 4] };
     }
     let max_side = 112usize;
     let (dw, dh) = if sw >= sh {
@@ -1065,8 +1095,8 @@ pub fn blur_frame(frame: &egui::ColorImage) -> egui::ColorImage {
             }
         }
     }
-    let pixels = buf.into_iter().map(|p| egui::Color32::from_rgb(p[0] as u8, p[1] as u8, p[2] as u8)).collect();
-    egui::ColorImage { size: [dw, dh], source_size: egui::vec2(dw as f32, dh as f32), pixels }
+    let pixels = buf.into_iter().map(|p| Rgba::rgb(p[0] as u8, p[1] as u8, p[2] as u8)).collect();
+    Image { size: [dw, dh], pixels }
 }
 
 /// Where a [`Loop`] fetches its H.264 clip from.
@@ -1290,7 +1320,7 @@ mod tests {
     }
 
     fn blank(pts: f64) -> Frame {
-        Frame { pts, image: egui::ColorImage::filled([1, 1], egui::Color32::BLACK) }
+        Frame { pts, image: Image { size: [1, 1], pixels: vec![Rgba::BLACK] } }
     }
 
     /// A thread waiting for room with a long timeout, as the decoder does, reporting each
@@ -1379,8 +1409,8 @@ mod tests {
     #[test]
     fn the_glow_follows_the_colours_where_they_are() {
         let (w, h) = (64, 36);
-        let pixels = (0..w * h).map(|i| if i % w < w / 2 { egui::Color32::from_rgb(200, 0, 0) } else { egui::Color32::from_rgb(0, 0, 200) }).collect();
-        let glow = glow_colors(&egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels });
+        let pixels = (0..w * h).map(|i| if i % w < w / 2 { Rgba::rgb(200, 0, 0) } else { Rgba::rgb(0, 0, 200) }).collect();
+        let glow = glow_colors(&Image { size: [w, h], pixels });
         assert_eq!(glow.len(), GLOW_SIZE[0] * GLOW_SIZE[1]);
         assert_eq!(glow[0], [200.0, 0.0, 0.0]);
         assert_eq!(glow[GLOW_SIZE[0] - 1], [0.0, 0.0, 200.0]);
@@ -1529,7 +1559,7 @@ mod tests {
         let half = scaled_image(&frame, 2, Colors::default());
         assert_eq!(half.size, [w / 2, h / 2]);
         assert_eq!(scaled_image(&frame, 1, Colors::default()).size, [w, h]);
-        let near = |a: egui::Color32, b: egui::Color32| a.to_array().iter().zip(b.to_array()).all(|(x, y)| (*x as i32 - y as i32).abs() <= 4);
+        let near = |a: Rgba, b: Rgba| a.0.iter().zip(b.0).all(|(x, y)| (*x as i32 - y as i32).abs() <= 4);
         for (x, y) in [(4, 4), (28, 10), (40, 12), (60, 28)] {
             assert!(near(half.pixels[(y / 2) * (w / 2) + x / 2], full.pixels[y * w + x]), "at {x},{y}");
         }
@@ -1557,16 +1587,16 @@ mod tests {
     #[test]
     fn tv_range_black_and_white_are_black_and_white() {
         let tv = Colors::default().to_rgb();
-        assert_eq!(tv.rgb(16, 128, 128), egui::Color32::BLACK);
-        assert_eq!(tv.rgb(235, 128, 128), egui::Color32::WHITE);
-        assert_eq!(tv.rgb(126, 128, 128), egui::Color32::from_gray(128));
+        assert_eq!(tv.rgb(16, 128, 128), Rgba::BLACK);
+        assert_eq!(tv.rgb(235, 128, 128), Rgba::rgb(255, 255, 255));
+        assert_eq!(tv.rgb(126, 128, 128), Rgba::rgb(128, 128, 128));
         // BT.709's pure red: Y 63, U 102, V 240.
-        let [r, g, b, _] = tv.rgb(63, 102, 240).to_array();
+        let [r, g, b, _] = tv.rgb(63, 102, 240).0;
         assert!(r >= 253 && g <= 2 && b <= 2, "{r} {g} {b}");
         // Full range is as it was.
         let full = Colors { full_range: true, bt601: true }.to_rgb();
-        assert_eq!(full.rgb(0, 128, 128), egui::Color32::BLACK);
-        assert_eq!(full.rgb(255, 128, 128), egui::Color32::WHITE);
+        assert_eq!(full.rgb(0, 128, 128), Rgba::BLACK);
+        assert_eq!(full.rgb(255, 128, 128), Rgba::rgb(255, 255, 255));
     }
 
     #[test]
@@ -1649,27 +1679,27 @@ mod tests {
     }
 
     /// A 160×90 frame, grey inside `inner` (in pixels) and black around it.
-    fn framed(inner: egui::Rect) -> egui::ColorImage {
+    fn framed([left, top, right, bottom]: [usize; 4]) -> Image {
         let (w, h) = (160, 90);
-        let pixels = (0..w * h).map(|i| if inner.contains(egui::pos2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5)) { egui::Color32::from_gray(120) } else { egui::Color32::BLACK }).collect();
-        egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels }
+        let pixels = (0..w * h).map(|i| if (left..right).contains(&(i % w)) && (top..bottom).contains(&(i / w)) { Rgba::rgb(120, 120, 120) } else { Rgba::BLACK }).collect();
+        Image { size: [w, h], pixels }
     }
 
     #[test]
     fn a_4_3_video_sent_as_16_9_has_its_side_bars_found() {
         // 120 of 160 wide: 20 px bars each side, plus 2 for their edge.
-        let uv = content_uv(&framed(egui::Rect::from_min_max(egui::pos2(20.0, 0.0), egui::pos2(140.0, 90.0)))).unwrap();
-        assert!((uv.left() - 22.0 / 160.0).abs() < 1e-4 && (uv.right() - 138.0 / 160.0).abs() < 1e-4, "{uv:?}");
-        assert_eq!((uv.top(), uv.bottom()), (0.0, 1.0));
+        let uv = content_uv(&framed([20, 0, 140, 90])).unwrap();
+        assert!((uv[0] - 22.0 / 160.0).abs() < 1e-4 && (uv[2] - 138.0 / 160.0).abs() < 1e-4, "{uv:?}");
+        assert_eq!((uv[1], uv[3]), (0.0, 1.0));
     }
 
     #[test]
     fn darkness_at_one_edge_or_all_over_isnt_bars() {
         // Dark down the left only: a dark scene, so nothing is cut.
-        let uv = content_uv(&framed(egui::Rect::from_min_max(egui::pos2(30.0, 0.0), egui::pos2(160.0, 90.0)))).unwrap();
-        assert_eq!(uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+        let uv = content_uv(&framed([30, 0, 160, 90])).unwrap();
+        assert_eq!(uv, [0.0, 0.0, 1.0, 1.0]);
         // All black: can't tell.
-        assert_eq!(content_uv(&framed(egui::Rect::NOTHING)), None);
+        assert_eq!(content_uv(&framed([0; 4])), None);
     }
 
     #[test]
@@ -1711,13 +1741,13 @@ mod tests {
 
     #[test]
     fn blur_frame_downscales_and_handles_empty_frames() {
-        let portrait = egui::ColorImage::filled([720, 1280], egui::Color32::from_rgb(40, 120, 200));
+        let portrait = Image { size: [720, 1280], pixels: vec![Rgba::rgb(40, 120, 200); 720 * 1280] };
         let blurred = blur_frame(&portrait);
         assert_eq!(blurred.size[1], 112);
         assert_eq!(blurred.size[0], 63);
-        assert_eq!(blurred.pixels[0], egui::Color32::from_rgb(40, 120, 200));
+        assert_eq!(blurred.pixels[0], Rgba::rgb(40, 120, 200));
 
-        let empty = egui::ColorImage { size: [0, 0], source_size: egui::Vec2::ZERO, pixels: Vec::new() };
+        let empty = Image { size: [0, 0], pixels: Vec::new() };
         assert_eq!(blur_frame(&empty).size, [2, 2]);
     }
 }
