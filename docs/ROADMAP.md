@@ -1,6 +1,6 @@
 # Roadmap to v1.0
 
-New standalone app, new name, built from the core of ytm-rs-enhanced.
+**Ember**: a new standalone app, built from the core of ytm-rs-enhanced.
 No fixed release date. Each stage ends when its "Done when" line is true.
 
 ## 0. Bridge release
@@ -16,10 +16,11 @@ v0.4.6 on `feat/coal-ui`. Frozen: only fix what stops the app from being usable.
 **Chosen: Tauri 2.**
 
 ## 3. New repo with a plain player
-- Pick the name.
+- Name: Ember. Repo: `ember-player`, private to start.
+- Steps: [new-repo-plan.md](new-repo-plan.md).
 - Carry over the core, GPL-3.0 license and copyright notices; note what was changed and when.
 - Own data folder and keyring name.
-- Sign in, search, queue, play. Media keys / Windows controls.
+- Sign in, search, library and playlists, queue, play. Media keys / Windows controls.
 **Done when:** I can use it for a full day of listening.
 
 ## 4. Clean UI
