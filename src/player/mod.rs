@@ -1,6 +1,7 @@
 //! The playback state the interface drives. Nothing in here refers to the UI toolkit.
 
 pub mod automix;
+pub mod plays;
 pub mod queue;
 pub mod shuffle;
 

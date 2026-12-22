@@ -138,7 +138,7 @@ impl App {
         let Some(pending) = &self.offline_play_pending else { return };
         if self.page != Page::Library(LibTab::Downloads)
             || self.offline_playlist_scope != self.backend.playlist_cache_scope()
-            || pending.generation != self.generation
+            || pending.generation != self.plays.generation()
             || pending.allow_song != self.allows_song_versions()
             || pending.clean != self.hide_explicit
             || pending.guest != self.jam.guest()
@@ -252,7 +252,7 @@ pub(super) fn draw(app: &mut App, ui: &mut Ui, rows: &Rows) -> bool {
         let tracks = tracks.into_iter().cloned().collect();
         app.drop_pending_play();
         let ready = app.backend.check_offline_playlist(tracks, picked, allow_song, clean);
-        app.offline_play_pending = Some(PendingPlay { generation: app.generation, allow_song, clean, guest: app.jam.guest(), ready });
+        app.offline_play_pending = Some(PendingPlay { generation: app.plays.generation(), allow_song, clean, guest: app.jam.guest(), ready });
     }
     true
 }

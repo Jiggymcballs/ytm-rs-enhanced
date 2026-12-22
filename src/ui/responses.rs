@@ -32,28 +32,28 @@ impl App {
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
                 AudioEvent::Started { generation } => self.queue.confirm_playback(generation),
-                AudioEvent::Finished { generation } if generation == self.generation && self.jam.guest() => {}
-                AudioEvent::Finished { generation } if generation == self.generation && self.sleep == Some(Sleep::SongEnd) => {
+                AudioEvent::Finished { generation } if generation == self.plays.generation() && self.jam.guest() => {}
+                AudioEvent::Finished { generation } if generation == self.plays.generation() && self.sleep == Some(Sleep::SongEnd) => {
                     self.left_at_end();
                     self.sleep_at_song_end();
                 }
                 // A-B repeat comes before the next song: a song that ran out (or began
                 // fading out) inside its loop goes back to the loop's start.
-                AudioEvent::Finished { generation } if generation == self.generation && self.ab_stretch().is_some() => {
+                AudioEvent::Finished { generation } if generation == self.plays.generation() && self.ab_stretch().is_some() => {
                     if let Some((start, _)) = self.ab_stretch() {
                         self.loop_sought = Some(std::time::Instant::now());
                         self.play_current_at(Duration::from_secs_f64(start), false);
                     }
                 }
-                AudioEvent::Finished { generation } if generation == self.generation => {
+                AudioEvent::Finished { generation } if generation == self.plays.generation() => {
                     self.left_at_end();
                     if self.repeats_one() {
                         self.play_current();
                     } else {
-                        let before = self.generation;
+                        let before = self.plays.generation();
                         self.next();
                         // Nothing started (the last song, or only hidden ones after it).
-                        if self.generation == before {
+                        if self.plays.generation() == before {
                             self.park_at_start();
                         }
                         // The last song ran out: radio's next songs carry on when they come.
@@ -70,8 +70,8 @@ impl App {
                 // Looping a stretch, `keep_looping` goes back at its end: a song whose music
                 // ends before its length asks for the next one before that end (and asks
                 // again after the seek back). Missed, `Finished` goes back.
-                AudioEvent::Ending { generation, .. } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
-                AudioEvent::Ending { generation, sought } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
+                AudioEvent::Ending { generation, .. } if generation == self.plays.generation() && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
+                AudioEvent::Ending { generation, sought } if generation == self.plays.generation() && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
                     self.handoff = true;
                     if self.repeats_one() {
                         // Sought into the blend: the end plays out, and `Finished` starts it again.
@@ -86,7 +86,7 @@ impl App {
                 AudioEvent::Ending { .. } => {}
                 AudioEvent::PrepareNext { generation } => self.stage_next(generation),
                 AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
-                AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),
+                AudioEvent::Interrupted { generation, at, failure } if generation == self.plays.generation() => self.recover(at, failure),
                 AudioEvent::Interrupted { .. } => {}
                 AudioEvent::Error(e) => self.toast(e),
             }
@@ -140,15 +140,15 @@ impl App {
             self.on_remote(cmd);
         }
         // Playing here (not at a jam host's position): where it's left is noted.
-        if self.left_from.is_none() && !self.jam.guest() && self.audio.status.started(self.generation) {
+        if self.left_from.is_none() && !self.jam.guest() && self.audio.status.started(self.plays.generation()) {
             self.left_from = self.current().map(|t| t.id.clone());
         }
-        if self.buffering && self.audio.status.started(self.generation) {
+        if self.buffering && self.audio.status.started(self.plays.generation()) {
             self.buffering = false;
             self.skip_streak = 0;
             self.prefetch_next();
             // Dev hook: YTM_SEEK=<secs> jumps into the first track once it starts.
-            if self.generation == 1 {
+            if self.plays.generation() == 1 {
                 if let Some(s) = std::env::var("YTM_SEEK").ok().and_then(|v| v.parse::<f32>().ok()) {
                     self.audio.send(AudioCmd::Seek(Duration::from_secs_f32(s)));
                 }
@@ -755,7 +755,7 @@ impl App {
                     }
                     let rated = Some(video_id.as_str());
                     if self.rating_settings.skip_disliked
-                        && skip_generation == Some(self.generation)
+                        && skip_generation == Some(self.plays.generation())
                         && (self.current_id() == rated || self.playing_id() == rated)
                     {
                         self.skip_disliked();
@@ -967,7 +967,7 @@ impl App {
             }
             Resp::PlayingAs { generation, listed, song } => {
                 // For the track it was looked up for: joining a jam swaps the queue without a new play.
-                if generation == self.generation
+                if generation == self.plays.generation()
                     && self.current_id() == Some(listed.as_str())
                     && let Some(track) = self.current().cloned()
                 {
@@ -993,14 +993,7 @@ impl App {
                     }
                 }
             }
-            Resp::StagedSong { generation, listed, song } => {
-                if let Some(staged) = &mut self.staged
-                    && staged.generation == generation
-                    && staged.track.id == listed
-                {
-                    staged.song = Some(song);
-                }
-            }
+            Resp::StagedSong { generation, listed, song } => self.plays.found_song(generation, &listed, song),
             Resp::MusicVideo { song, video } => {
                 self.music_videos.insert(song, video);
             }
@@ -1300,7 +1293,7 @@ impl App {
 
     /// A song couldn't play: skip it, or stop when skipping can't help.
     fn on_play_error(&mut self, generation: u64, msg: String, offer_backup_at: Option<Duration>, without_premium: bool) {
-        if generation == self.generation {
+        if generation == self.plays.generation() {
             if offer_backup_at.is_some_and(|at| self.offer_backup_stream(at)) {
                 return;
             }

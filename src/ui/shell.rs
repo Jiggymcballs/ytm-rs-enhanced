@@ -3326,7 +3326,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         }
         // Folded away in a very narrow window: a right click on the song has both.
         if fold < 5 {
-            let lresp = ui.interact(lr, ui.scope_id().with(("like", &t.id, app.generation)), Sense::click());
+            let lresp = ui.interact(lr, ui.scope_id().with(("like", &t.id, app.plays.generation())), Sense::click());
             let like_name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") };
             let lresp = named(lresp, like_name).on_hover_cursor(egui::CursorIcon::PointingHand);
             let gesture = super::ratings::like_gesture(ui, &lresp, (), liked, None);

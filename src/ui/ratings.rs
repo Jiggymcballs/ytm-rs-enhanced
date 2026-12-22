@@ -488,9 +488,9 @@ impl App {
         let mut wanted = Vec::new();
         let playing = self.playing_id().filter(|id| self.logged_in && !id.is_empty()).map(str::to_owned);
         let listed = self.current_id().filter(|id| self.logged_in && !id.is_empty() && Some(*id) != playing.as_deref()).map(str::to_owned);
-        let changed = playing.as_deref().map(|id| (id, self.generation)) != self.ratings.playing.as_ref().map(|(id, g)| (id.as_str(), *g));
+        let changed = playing.as_deref().map(|id| (id, self.plays.generation())) != self.ratings.playing.as_ref().map(|(id, g)| (id.as_str(), *g));
         if changed {
-            self.ratings.playing = playing.clone().map(|id| (id, self.generation));
+            self.ratings.playing = playing.clone().map(|id| (id, self.plays.generation()));
             for id in [&playing, &listed].into_iter().flatten() {
                 if !matches!(self.ratings.entries.get(id), Some(Entry::Confirmed(_))) {
                     self.ratings.entries.remove(id);

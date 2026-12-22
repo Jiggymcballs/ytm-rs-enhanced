@@ -559,7 +559,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     }
     let all = entries(app);
     let protect_unlike = app.heard_liked() && app.rating_settings.confirm_unlike;
-    let unlike_target = egui::Id::unique((app.playing_id(), app.generation));
+    let unlike_target = egui::Id::unique((app.playing_id(), app.plays.generation()));
     let p = &mut app.palette;
     let (up, down, enter, esc, enter_started) = std::mem::take(&mut p.keys);
     let screen = ctx.content_rect();

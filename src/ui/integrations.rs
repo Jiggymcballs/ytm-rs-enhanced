@@ -117,12 +117,12 @@ impl App {
         if !self.song_notifications || !self.playing() || self.buffering || !crate::notify::available() {
             return;
         }
-        if self.notified.as_ref().is_some_and(|(g, _)| *g == self.generation) {
+        if self.notified.as_ref().is_some_and(|(g, _)| *g == self.plays.generation()) {
             return;
         }
         let Some(t) = self.current().cloned() else { return };
         let again = self.notified.as_ref().is_some_and(|(_, id)| *id == t.id);
-        self.notified = Some((self.generation, t.id.clone()));
+        self.notified = Some((self.plays.generation(), t.id.clone()));
         let focused = ctx.input(|i| i.viewport().focused) != Some(false);
         let seen = !self.window_hidden && (focused || self.mini.showing());
         if again || seen {
@@ -137,7 +137,7 @@ impl App {
             artist: t.artist_line(),
             cover: None,
         };
-        let (art, id, generation) = (backend::art_url(&t), t.id, self.generation);
+        let (art, id, generation) = (backend::art_url(&t), t.id, self.plays.generation());
         n.expect(generation);
         let dir = self.backend.data_dir().join("notification-cover");
         let http = self.backend.http();
@@ -272,10 +272,10 @@ impl App {
         };
         let http = self.backend.http();
         let due = dur >= Duration::from_secs(30) && pos >= (dur / 2).min(Duration::from_secs(240));
-        if self.scrobble.is_none_or(|(g, _)| g != self.generation) {
+        if self.scrobble.is_none_or(|(g, _)| g != self.plays.generation()) {
             // A play that starts past the mark (last session's song picked up, a long track
             // where it was left) was counted when it got there before.
-            self.scrobble = Some((self.generation, due));
+            self.scrobble = Some((self.plays.generation(), due));
             if lastfm {
                 self.backend.spawn(crate::lastfm::now_playing(&http, &play));
             }
@@ -285,7 +285,7 @@ impl App {
             return;
         }
         if due && self.scrobble.is_some_and(|(_, done)| !done) {
-            self.scrobble = Some((self.generation, true));
+            self.scrobble = Some((self.plays.generation(), true));
             if lastfm {
                 self.backend.spawn(crate::lastfm::scrobble(&http, play));
             }
@@ -302,7 +302,7 @@ impl App {
             return None;
         }
         let (generation, done) = self.scrobble?;
-        if generation != self.generation || done {
+        if generation != self.plays.generation() || done {
             return None;
         }
         let dur = Duration::from_millis(self.audio.status.duration_ms.load(Ordering::Relaxed));

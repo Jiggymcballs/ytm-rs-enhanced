@@ -46,7 +46,7 @@ pub(super) fn paint_seek_zone(app: &App, ui: &Ui, line: Rect, total: f32, radius
     if !app.automix || app.queue.upcoming().is_none() || total <= 16.0 {
         return;
     }
-    let (start_s, end_s) = match app.audio.status.active_plan(app.generation) {
+    let (start_s, end_s) = match app.audio.status.active_plan(app.plays.generation()) {
         Some(plan) if plan.fade_secs > 0.0 => (plan.transition_start, (plan.transition_start + plan.fade_secs).min(total)),
         Some(_) => return,
         None => {
@@ -94,7 +94,7 @@ fn card_body(app: &mut App, ui: &mut Ui) {
         .or_else(|| current.as_ref().and_then(|t| t.duration).map(|d| d as f32))
         .unwrap_or(0.0);
     let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
-    let snapshot = status.mix_snapshot().filter(|s| s.generation == app.generation);
+    let snapshot = status.mix_snapshot().filter(|s| s.generation == app.plays.generation());
     let model_st = automix_models::status();
 
     let (start_secs, blend_secs) = match &snapshot {

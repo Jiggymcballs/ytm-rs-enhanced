@@ -15,7 +15,7 @@ use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, 
 
 impl App {
     pub(super) fn heard_like_action(&self, like: bool) -> Option<Action> {
-        Some(Action::LikeHeard { like, video_id: self.playing_id()?.to_owned(), generation: self.generation })
+        Some(Action::LikeHeard { like, video_id: self.playing_id()?.to_owned(), generation: self.plays.generation() })
     }
 
     fn request_unlike(&mut self, unlike: Unlike) {
@@ -310,7 +310,7 @@ impl App {
             // The heart of what's playing stands for both a music video and the song version
             // standing in for it: taking it away takes both likes, whichever are there.
             Action::LikeHeard { like, video_id, generation } => {
-                if generation != self.generation || self.playing_id() != Some(video_id.as_str()) {
+                if generation != self.plays.generation() || self.playing_id() != Some(video_id.as_str()) {
                     return;
                 }
                 let Some(heard) = self.playing_track().cloned() else { return };
@@ -330,7 +330,7 @@ impl App {
             Action::Dislike(t) => {
                 if !self.logged_in { self.toast(crate::tr!("status-sign-in-rate")); return; }
                 let id = Some(t.id.as_str());
-                let skip_generation = (!self.jam.guest() && (self.current_id() == id || self.playing_id() == id)).then_some(self.generation);
+                let skip_generation = (!self.jam.guest() && (self.current_id() == id || self.playing_id() == id)).then_some(self.plays.generation());
                 self.rating(|id| id == t.id);
                 self.ratings.confirm(&t.id, crate::ytm::SongRating::Dislike);
                 self.set_liked(std::slice::from_ref(&t), false);
@@ -474,7 +474,7 @@ impl App {
             Action::SongInfo(mut t) => {
                 // Some home feed songs have no length until they play: then the stream's.
                 if t.duration.is_none() && self.playing_id() == Some(t.id.as_str()) {
-                    t.duration = self.audio.status.stream_duration(self.generation).map(|d| d.as_secs() as u32);
+                    t.duration = self.audio.status.stream_duration(self.plays.generation()).map(|d| d.as_secs() as u32);
                 }
                 // Uploads have none to ask for.
                 let credits = if crate::ytm::upload_entity(&t.id).is_none() {

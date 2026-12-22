@@ -407,7 +407,7 @@ fn host_tick(app: &App) -> (std::ops::Range<usize>, Tick, u64) {
     app.jam.plays_now().hash(&mut h);
     vid.hash(&mut h);
     playing.hash(&mut h);
-    app.generation.hash(&mut h);
+    app.plays.generation().hash(&mut h);
     app.jam.guest_waiting.hash(&mut h);
     (from..to, Tick { vid, pos: pos.as_millis() as u64, playing }, h.finish() | 1)
 }

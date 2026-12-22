@@ -10,9 +10,10 @@ use crate::backend::{self, Req};
 use crate::link::Link;
 use crate::lyrics::Lyrics;
 use crate::model::Track;
+use crate::player::plays::Now;
 
 use super::queue::{Entry, QueueFill};
-use super::{App, PlayingAs, Repeat, Session, Sleep, StagedNext, VideoChoice, jam, lyric_prefs, widgets};
+use super::{App, PlayingAs, Repeat, Session, Sleep, VideoChoice, jam, lyric_prefs, widgets};
 
 /// How long a SponsorBlock skip takes to show in the position: no second one meanwhile.
 const SKIP_SETTLE: Duration = Duration::from_millis(1500);
@@ -186,7 +187,7 @@ impl App {
     /// standing in for the current song. Only for the play it came with: a new play, or a
     /// queue that changed under it, leaves it behind.
     pub(super) fn playing_as(&self) -> Option<&Track> {
-        self.playing_as.as_ref().filter(|p| p.generation == self.generation && self.current_id() == Some(p.listed.as_str())).map(|p| &p.song)
+        self.playing_as.as_ref().filter(|p| p.generation == self.plays.generation() && self.current_id() == Some(p.listed.as_str())).map(|p| &p.song)
     }
 
     /// What actually plays: the current track, or the song version standing in for it.
@@ -211,7 +212,7 @@ impl App {
     /// has started; for `id` only when that's the song playing (as listed, or standing in).
     pub(super) fn stream_info_for(&self, id: &str) -> Option<crate::quality::StreamInfo> {
         let playing = [self.current_id(), self.playing_id()].contains(&Some(id));
-        playing.then(|| shown_stream_info(self.audio.status.stream_info(self.generation), &self.destination, self.jam.guest())).flatten()
+        playing.then(|| shown_stream_info(self.audio.status.stream_info(self.plays.generation()), &self.destination, self.jam.guest())).flatten()
     }
 
     /// The ids a song's row or card lights up for, and a click on it pauses rather than
@@ -241,7 +242,7 @@ impl App {
             return;
         }
         self.prefetch_next();
-        if !reopens_for_jam(self.buffering, self.audio.status.stream_info(self.generation).as_ref()) {
+        if !reopens_for_jam(self.buffering, self.audio.status.stream_info(self.plays.generation()).as_ref()) {
             return;
         }
         let at = self.current_at();
@@ -479,7 +480,7 @@ impl App {
         self.played_title = self.queue_source.clone().zip(s.source_title);
         self.queue.restore_mixed(s.mixed);
         let shown = s.playing_as.clone().unwrap_or_else(|| track.clone());
-        self.playing_as = s.playing_as.map(|song| PlayingAs { generation: self.generation, listed: track.id.clone(), song });
+        self.playing_as = s.playing_as.map(|song| PlayingAs { generation: self.plays.generation(), listed: track.id.clone(), song });
         let dur = shown.duration.map_or(s.duration_ms, |d| d as u64 * 1000);
         self.audio.status.duration_ms.store(dur, Ordering::Relaxed);
         self.audio.status.position_ms.store(s.position_ms, Ordering::Relaxed);
@@ -586,8 +587,7 @@ impl App {
                 // start once it came. Call it off, to wait where it was for Play.
                 if self.buffering {
                     let at = self.audio.status.position();
-                    self.generation += 1;
-                    self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
+                    self.plays.begin(&self.audio.status);
                     self.audio.send(AudioCmd::Stop);
                     self.seek_drag = None;
                     self.resume_counts = at.is_zero();
@@ -763,7 +763,7 @@ impl App {
         let Some(listed) = self.current_id().map(str::to_owned) else { return };
         self.choose_video(true);
         let at = shifted(self.current_at(), found.offset_ms);
-        self.playing_as = Some(PlayingAs { generation: self.generation, listed, song: found.video });
+        self.playing_as = Some(PlayingAs { generation: self.plays.generation(), listed, song: found.video });
         if self.playing() || self.buffering {
             self.start_current(at, false, Start::Swap);
         } else {
@@ -811,18 +811,17 @@ impl App {
         self.resume_at = None;
         self.resume_counts = false;
         self.ended = false;
-        let before = self.generation;
-        self.generation = self.alloc_generation();
-        self.queue.expect_playback(self.generation);
+        let before = self.plays.generation();
+        self.plays.begin(&self.audio.status);
+        self.queue.expect_playback(self.plays.generation());
         // The same play going on (a download that broke off, a video swapped for its song):
         // Last.fm and ListenBrainz have heard of it, and it may have been scrobbled.
         if !report
             && let Some((g, _)) = &mut self.scrobble
             && *g == before
         {
-            *g = self.generation;
+            *g = self.plays.generation();
         }
-        self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         let shown = carried.clone().unwrap_or_else(|| track.clone());
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
         // A song running into the next crossfades (so does Next, when that's switched
@@ -836,9 +835,9 @@ impl App {
         // A carried song version goes with its music video, which plays if the song won't.
         // A kept row uses the current preference even when its play starts partway in.
         let song_of = if carried.is_none() && (at.is_zero() || swap || kept) { self.song_of_current(&track) } else { None };
-        self.playing_as = carried.clone().map(|song| PlayingAs { generation: self.generation, listed: track.id.clone(), song });
-        self.song_lookup = song_of.is_some().then_some(self.generation);
-        self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at: from, report, song_of, song: carried.map(Box::new), ask: asked_of_sources(&track, self.jam.active()) });
+        self.playing_as = carried.clone().map(|song| PlayingAs { generation: self.plays.generation(), listed: track.id.clone(), song });
+        self.song_lookup = song_of.is_some().then_some(self.plays.generation());
+        self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.plays.generation(), at: from, report, song_of, song: carried.map(Box::new), ask: asked_of_sources(&track, self.jam.active()) });
         self.show_in_media(&shown);
         if let Some(m) = &mut self.media {
             m.start(from);
@@ -1031,7 +1030,7 @@ impl App {
         let now = crate::player::automix::Now {
             on: self.automix,
             perf: self.automix_perf,
-            generation: self.generation,
+            generation: self.plays.generation(),
             queue: &self.queue,
             hidden: &self.hidden_tracks,
             playing_id: playing_id.as_deref(),
@@ -1046,40 +1045,32 @@ impl App {
         self.audio.set_gapless(self.gapless);
     }
 
-    fn alloc_generation(&mut self) -> u64 {
-        self.gen_counter += 1;
-        self.gen_counter
-    }
-
-    /// What track gapless handoff should stage after the current song (`Queue::gapless_next`).
-    fn gapless_next(&self, repeat_one: bool) -> Option<&Track> {
-        self.queue.gapless_next(repeat_one, &self.hidden_tracks)
-    }
-
     /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
     pub(super) fn stage_next(&mut self, after: u64) {
-        if after != self.generation || !self.gapless || self.crossfade || self.automix || self.jam.guest() || !self.audio.status.started(after) {
-            return;
-        }
         // A-B repeat goes back before the end: no next song to fetch on every pass.
-        if self.ab_stretch().is_some() {
+        if !self.audio.status.started(after) || self.ab_stretch().is_some() {
             return;
         }
-        let repeat_one = self.repeats_one();
-        let Some(track) = self.gapless_next(repeat_one).cloned() else { return };
-        let song_of = self.song_of(&track);
-        let generation = self.alloc_generation();
-        let fallback_duration_ms = track.duration.map_or(0, |d| d as u64 * 1000);
-        self.audio.status.staged_gen.store(generation, Ordering::Release);
-        self.staged = Some(StagedNext { after, generation, repeat_one, want_song: song_of.is_some(), track: track.clone(), song: None });
-        let ask = asked_of_sources(&track, self.jam.active());
-        self.backend.request(Req::StageNext { video_id: track.id, after, generation, song_of, fallback_duration_ms, ask });
+        let now = Now { on: self.gapless_allowed(), song_versions: self.allows_song_versions(), queue: &self.queue, hidden: &self.hidden_tracks };
+        let Some(staged) = self.plays.stage(after, &now, &self.audio.status) else { return };
+        let track = &staged.track;
+        self.backend.request(Req::StageNext {
+            video_id: track.id.clone(),
+            after,
+            generation: staged.generation,
+            song_of: staged.want_song.then(|| track.clone()),
+            fallback_duration_ms: track.duration.map_or(0, |d| d as u64 * 1000),
+            ask: asked_of_sources(track, self.jam.active()),
+        });
+    }
+
+    fn gapless_allowed(&self) -> bool {
+        self.gapless && !self.crossfade && !self.automix && !self.jam.guest()
     }
 
     /// Drop any staged gapless next track (when the queue, repeat/shuffle, or settings change).
     pub(super) fn clear_staged(&mut self) {
-        if self.staged.take().is_some() {
-            self.audio.status.staged_gen.store(0, Ordering::Release);
+        if self.plays.clear_staged(&self.audio.status) {
             self.audio.send(AudioCmd::ClearNext);
         }
     }
@@ -1087,25 +1078,15 @@ impl App {
     /// Every frame: if what plays next no longer matches the staged gapless track, drop it so
     /// the audio engine won't play the wrong one.
     pub(super) fn sync_staged(&mut self) {
-        let Some(staged) = &self.staged else { return };
-        let repeat_one = self.repeats_one();
-        let expected = self.gapless_next(repeat_one);
-        let matches = self.gapless
-            && !self.crossfade
-            && !self.automix
-            && !self.jam.guest()
-            && staged.after == self.generation
-            && staged.repeat_one == repeat_one
-            && expected.is_some_and(|t| t.id == staged.track.id && self.wants_song_version(t) == staged.want_song);
-        if !matches {
+        let now = Now { on: self.gapless_allowed(), song_versions: self.allows_song_versions(), queue: &self.queue, hidden: &self.hidden_tracks };
+        if self.plays.staged_outdated(&now) {
             self.clear_staged();
         }
     }
 
     /// Stop an already-started gapless track that has no queue slot to advance into.
     fn stop_untracked_gapless(&mut self) {
-        self.generation = self.alloc_generation();
-        self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
+        self.plays.begin(&self.audio.status);
         self.audio.send(AudioCmd::Stop);
         if !self.jam.guest() {
             self.park_at_start();
@@ -1120,13 +1101,13 @@ impl App {
     /// advance the queue and refresh UI/media/lyrics without touching the audio player.
     pub(super) fn on_gapless_advanced(&mut self, generation: u64) {
         self.sync_staged();
-        let Some(staged) = self.staged.take().filter(|s| s.generation == generation) else {
+        let Some(staged) = self.plays.take_staged(generation) else {
             // `clear_staged` raced with the audio thread's gate: the engine already switched
             // to `generation` by itself (`wanted_gen == generation`). Catch up as if the
             // previous song had finished so UI and engine stay on the same generation.
             if self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation {
                 self.left_at_end();
-                let before = self.generation;
+                let before = self.plays.generation();
                 if !self.jam.guest() {
                     if self.repeats_one() {
                         self.play_current();
@@ -1134,7 +1115,7 @@ impl App {
                         self.next();
                     }
                 }
-                if self.generation == before {
+                if self.plays.generation() == before {
                     self.stop_untracked_gapless();
                 }
             }
@@ -1151,7 +1132,7 @@ impl App {
         self.queue.confirm_playback(generation);
         self.left_at_end();
         self.left_from = self.current().map(|t| t.id.clone());
-        self.generation = generation;
+        self.plays.went_on_to(generation);
         // The next song starts from the setting, not the switch's choice of the one before.
         self.video_choice = None;
         self.recoveries = 0;
@@ -1305,7 +1286,7 @@ impl App {
 
     /// This play's music video is still being looked up as a song.
     fn song_lookup(&self) -> bool {
-        self.song_lookup == Some(self.generation)
+        self.song_lookup == Some(self.plays.generation())
     }
 
     /// Ask SponsorBlock about the playing video, when that's switched on.
@@ -1444,7 +1425,7 @@ impl App {
     /// Fetch whatever plays after the current track so skipping is instant.
     pub(super) fn prefetch_next(&self) {
         if let Some(t) = self.queue.upcoming()
-            && self.staged.as_ref().is_none_or(|s| s.track.id != t.id)
+            && self.plays.staged().is_none_or(|s| s.track.id != t.id)
         {
             self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(t), ask: asked_of_sources(t, self.jam.active()) });
         }
@@ -1472,19 +1453,18 @@ impl App {
         if self.jam.guest() {
             return;
         }
-        let generation = self.generation;
+        let generation = self.plays.generation();
         // With just this track in the queue, Repeat all would play it again.
         if self.queue.repeat != Repeat::All || self.queue.entries.len() > 1 || self.queue.fill.is_some() {
             self.next();
         }
-        if self.generation == generation {
+        if self.plays.generation() == generation {
             // Nothing to advance to yet. Cancel a buffered play too, and carry on
             // if more of the playlist or an autoplay queue arrives.
             self.note_where_left();
             self.left_from = None;
             self.clear_staged();
-            self.generation = self.alloc_generation();
-            self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
+            self.plays.begin(&self.audio.status);
             self.audio.send(AudioCmd::Stop);
             self.buffering = false;
             self.seek_drag = None;

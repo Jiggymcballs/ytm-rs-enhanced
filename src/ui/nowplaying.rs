@@ -2357,7 +2357,7 @@ fn maybe_prewarm_next_clip(app: &mut App, ctx: &egui::Context, px: u32, now: f64
         let target = if app.automix {
             app.audio
                 .status
-                .active_plan(app.generation)
+                .active_plan(app.plays.generation())
                 .filter(|p| p.fade_secs > 0.0 && p.transition_start > 1.0)
                 .map_or(dur - 10.0, |p| p.transition_start)
         } else {

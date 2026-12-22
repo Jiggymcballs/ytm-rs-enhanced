@@ -764,11 +764,7 @@ pub struct App {
     /// does a long one pick up where it was left.
     picked: bool,
     queue: Queue,
-    generation: u64,
-    /// Monotonic counter for assigning play and staged-gapless generation numbers without collisions.
-    gen_counter: u64,
-    /// Next song staged into the audio engine ahead of the current track's end for gapless playback.
-    staged: Option<StagedNext>,
+    plays: crate::player::plays::Plays,
     buffering: bool,
     /// Unplayable songs skipped in a row; a run of them stops playback instead of
     /// racing through the queue.
@@ -1536,9 +1532,7 @@ impl App {
                 Some("one") => Repeat::One,
                 _ => Repeat::Off,
             }),
-            generation: 0,
-            gen_counter: 0,
-            staged: None,
+            plays: Default::default(),
             buffering: false,
             skip_streak: 0,
             recoveries: 0,
@@ -2605,7 +2599,7 @@ impl eframe::App for App {
             m.set_direct(self.queue.index.is_some() && self.resume_at.is_none() && !self.jam.guest());
             // Not for a song shown without loading, while the last one may still be stopping.
             if self.resume_at.is_none() {
-                m.sync_length(self.audio.status.stream_duration(self.generation));
+                m.sync_length(self.audio.status.stream_duration(self.plays.generation()));
             }
             // A song not loaded yet is at its start point; the player may still be stopping.
             m.sync(playing, self.buffering, self.resume_at.unwrap_or_else(|| self.audio.status.position()));
@@ -3775,16 +3769,6 @@ struct PlayingAs {
 struct VideoChoice {
     listed: String,
     video: bool,
-}
-
-/// The next track staged into the audio engine for gapless handoff behind `after`.
-struct StagedNext {
-    after: u64,
-    generation: u64,
-    repeat_one: bool,
-    want_song: bool,
-    track: Track,
-    song: Option<Track>,
 }
 
 /// A restored window size can exceed the monitor (e.g. saved after maximizing),
