@@ -49,6 +49,26 @@ pub(super) struct SeekWheel {
     now: f64,
 }
 
+/// The song on when a mouse button went down. A seek bar dragged since is that song's: let
+/// go once another has started (a blend makes it the current one at once), it seeks nothing.
+#[derive(Default)]
+pub(super) struct SeekPress(Option<String>);
+
+impl SeekPress {
+    /// Before the frame, and before another song can start in it.
+    pub(super) fn note(&mut self, ctx: &egui::Context, song: Option<&str>) {
+        // Let go last frame, its seek is still to be applied in this one.
+        if !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) && self.0.as_deref() != song {
+            self.0 = song.map(str::to_owned);
+        }
+    }
+
+    /// Whether another song than `song` was on.
+    pub(super) fn outdated(&self, song: Option<&str>) -> bool {
+        self.0.as_deref() != song
+    }
+}
+
 impl Default for SeekWheel {
     fn default() -> Self {
         Self { over: None, drawn: Vec::new(), secs: 0.0, target: None, song: None, sent: None, last: f64::NEG_INFINITY, notched: f64::NEG_INFINITY, now: 0.0 }
@@ -494,6 +514,41 @@ mod tests {
         assert!(w.stale(Some(30.0), Some("a")));
         assert!(w.stale(None, Some("a")));
         assert!(w.stale(Some(65.0), Some("b")));
+    }
+
+    #[test]
+    fn a_drag_let_go_after_the_song_changed_is_the_last_songs() {
+        // Each frame: the button going down or up, and the song on once it's under way.
+        // Returns whether the seek let go of is dropped, applied a frame later as in the app.
+        let dropped = |frames: &[(Option<bool>, &str)]| {
+            let (ctx, mut press) = (egui::Context::default(), SeekPress::default());
+            let (mut song, mut seek, mut dropped) = ("a", false, None);
+            for &(button, now) in frames {
+                press.note(&ctx, Some(song));
+                song = now;
+                if std::mem::take(&mut seek) {
+                    dropped = Some(press.outdated(Some(song)));
+                }
+                let pos = pos2(50.0, 5.0);
+                let mut events = vec![Event::PointerMoved(pos)];
+                events.extend(button.map(|pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
+                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    let bar = ui.interact(BAR, egui::Id::unique("bar"), egui::Sense::click_and_drag());
+                    seek = bar.drag_stopped() || bar.clicked();
+                }).textures_delta.clear();
+            }
+            dropped
+        };
+        let (down, up) = (Some(true), Some(false));
+        // Within one song, and in the next one after the change.
+        assert_eq!(dropped(&[(None, "a"), (down, "a"), (None, "a"), (up, "a"), (None, "a")]), Some(false));
+        assert_eq!(dropped(&[(None, "a"), (None, "b"), (None, "b"), (down, "b"), (None, "b"), (up, "b"), (None, "b")]), Some(false));
+        // The blend began while it was held, as it was pressed, or just as it was let go.
+        assert_eq!(dropped(&[(None, "a"), (down, "a"), (None, "b"), (None, "b"), (up, "b"), (None, "b")]), Some(true));
+        assert_eq!(dropped(&[(None, "a"), (down, "b"), (None, "b"), (up, "b"), (None, "b")]), Some(true));
+        assert_eq!(dropped(&[(None, "a"), (down, "a"), (None, "a"), (up, "a"), (None, "b")]), Some(true));
+        // And the next seek, in the new song, goes.
+        assert_eq!(dropped(&[(None, "a"), (down, "a"), (None, "b"), (up, "b"), (None, "b"), (None, "b"), (down, "b"), (up, "b"), (None, "b")]), Some(false));
     }
 
     #[test]

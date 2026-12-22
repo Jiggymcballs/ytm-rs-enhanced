@@ -3200,7 +3200,12 @@ fn run(
                         (!eff_cf.is_zero()).then(|| end.saturating_sub(eff_cf))
                     })
             };
+            // The old spot plays on until a seek's new decoder is in: its end isn't the
+            // song's then, or the next one would start and the seek be dropped. (Built, the
+            // decoder is among the commands waiting before `seek_busy` clears.)
+            let seek_coming = seek_busy.load(Ordering::Acquire) || !rx.is_empty();
             if !ending_sent
+                && !seek_coming
                 && fades
                 && !status.hushed.load(Ordering::Relaxed)
                 && !status.stop_at_end.load(Ordering::Relaxed)
@@ -3213,6 +3218,7 @@ fn run(
             // Stage the next song's decoder ahead of the end so it chains sample-accurately.
             let stage_before = GAPLESS_STAGE_BEFORE.mul_f32(status.speed());
             if !prepare_sent
+                && !seek_coming
                 && queued.is_none()
                 && crossfade.is_zero()
                 && status.gapless.load(Ordering::Relaxed)
@@ -3233,7 +3239,7 @@ fn run(
             if status.skip_silence.load(Ordering::Relaxed)
                 && !status.hushed.load(Ordering::Relaxed)
                 && !next_started
-                && !seek_busy.load(Ordering::Acquire)
+                && !seek_coming
                 && silent_tail(&mut quiet_from, status.level(), pos, length)
             {
                 if queued.is_some() {
@@ -3250,7 +3256,7 @@ fn run(
             }
             // Paused just before the end, the song's over only once it's played again:
             // the next one mustn't start playing.
-            if player.empty() && !status.hushed.load(Ordering::Relaxed) {
+            if player.empty() && !seek_coming && !status.hushed.load(Ordering::Relaxed) {
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 // A failed download ends the decoder early: that's not the song ending.
                 let event = match shared.as_ref().and_then(|s| s.failure()) {
@@ -4266,5 +4272,65 @@ mod tests {
         assert_eq!(status.active_dsp_params(), (automix_plan::PlanStyle::EchoOut, 0.44, 0.375));
         status.set_live_dsp(None);
         assert_eq!(status.active_dsp_params(), (automix_plan::PlanStyle::DjBlend, 0.50, 0.375));
+    }
+
+    /// A seek back asked for just before the end, its spot not downloaded for another 3 s
+    /// (the end is 2 s away, a crossfade 0.3 s): what the engine said meanwhile, and whether
+    /// it then went on from there.
+    fn seek_back_held_up(crossfade: u32, gapless: bool) -> (Vec<&'static str>, bool) {
+        const RATE: u32 = 48_000;
+        let data = vec![0u8; RATE as usize * 4 * 10];
+        let mut wav = Vec::new();
+        for part in [&b"RIFF"[..], &(36 + data.len() as u32).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &RATE.to_le_bytes(), &(RATE * 4).to_le_bytes(), &4u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(data.len() as u32).to_le_bytes(), &data] {
+            wav.extend_from_slice(part);
+        }
+        let shared = Shared::source(wav.len() as u64, false, false);
+        shared.set_length(10_000);
+        // The buffer's blocks: 64 KiB, then 256 KiB each (1.4 s). The third has 2 s in.
+        let (first, rest) = wav.split_at(64 * 1024);
+        let blocks: Vec<&[u8]> = std::iter::once(first).chain(rest.chunks(256 * 1024)).collect();
+        let put = |i: usize| shared.put_for_test(i, bytes::Bytes::copy_from_slice(blocks[i]));
+        (0..blocks.len()).filter(|&i| i != 2).for_each(put);
+
+        let (events_tx, events) = crossbeam_channel::unbounded();
+        let audio = spawn(0.0, false, Destination::default(), events_tx, || {});
+        audio.status.crossfade_ms.store(crossfade, Ordering::Relaxed);
+        audio.set_gapless(gapless);
+        audio.status.wanted_gen.store(1, Ordering::Relaxed);
+        let at = Duration::from_millis(7000);
+        let mut decoder = stream::decoder(shared.clone(), true).unwrap();
+        rodio::Source::try_seek(&mut decoder, at).unwrap();
+        audio.send(AudioCmd::Start { generation: 1, decoder, shared: shared.clone(), at });
+        let until = |ms: u64| {
+            let t = Instant::now();
+            while audio.status.position() < Duration::from_millis(ms) {
+                assert!(t.elapsed() < Duration::from_secs(10), "stuck at {:?}", audio.status.position());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(8000);
+        while events.try_recv().is_ok() {}
+        audio.send(AudioCmd::Seek(Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_secs(3));
+        let said = events.try_iter().map(|e| match e {
+            AudioEvent::Ending { .. } => "ending",
+            AudioEvent::PrepareNext { .. } => "prepare next",
+            AudioEvent::Finished { .. } => "finished",
+            _ => "other",
+        }).collect();
+        put(2);
+        std::thread::sleep(Duration::from_millis(700));
+        let pos = audio.status.position();
+        (said, audio.status.playing.load(Ordering::Relaxed) && pos > Duration::from_secs(2) && pos < Duration::from_secs(4))
+    }
+
+    #[test]
+    #[ignore = "plays (silently) on the real output"]
+    fn a_seek_back_that_takes_a_while_isnt_overtaken_by_the_end() {
+        std::thread::scope(|s| {
+            let runs = [("crossfade", 1700, false), ("gapless", 0, true), ("neither", 0, false)].map(|(name, crossfade, gapless)| (name, s.spawn(move || seek_back_held_up(crossfade, gapless))));
+            let got = runs.map(|(name, run)| (name, run.join().unwrap()));
+            assert_eq!(got, ["crossfade", "gapless", "neither"].map(|name| (name, (vec![], true))));
+        });
     }
 }

@@ -888,6 +888,8 @@ pub struct App {
     shuffle_unplayed_albums: bool,
     smart_seed: Option<String>,
     seek_drag: Option<f32>,
+    /// The song a seek bar's drag began on.
+    seek_press: seek_wheel::SeekPress,
     /// The mouse wheel over a seek bar: where it's seeking to until it rests.
     seek_wheel: seek_wheel::SeekWheel,
     /// The mouse wheel over a cover, which sets the volume.
@@ -1649,6 +1651,7 @@ impl App {
             shuffle_unplayed_albums: get("shuffle_unplayed_albums").is_some_and(|v| v == "1"),
             smart_seed: None,
             seek_drag: None,
+            seek_press: seek_wheel::SeekPress::default(),
             seek_wheel: seek_wheel::SeekWheel::default(),
             volume_wheel: volume_wheel::VolumeWheel::default(),
             art_key: None,
@@ -2626,8 +2629,15 @@ impl eframe::App for App {
             self.bring_back(ctx, wayland);
             self.actions.push(Action::OpenLink(link, false));
         }
+        // A seek bar held or let go as the song changed under it: the last song's.
+        let late = self.seek_press.outdated(self.current_id());
+        if late {
+            self.seek_drag = None;
+        }
         for a in std::mem::take(&mut self.actions) {
-            self.apply(a);
+            if !(late && matches!(a, Action::Seek(_))) {
+                self.apply(a);
+            }
         }
         if std::mem::take(&mut self.resume_on_open_pending) {
             self.resume_on_open();
@@ -3281,6 +3291,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.zoom = ctx.zoom_factor();
         dev::dev_script(ctx, raw);
+        self.seek_press.note(ctx, self.queue.current().map(|t| t.id.as_str()));
         if self.focus_mini_active
             && raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }))
         {
