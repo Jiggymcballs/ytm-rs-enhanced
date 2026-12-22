@@ -1049,13 +1049,16 @@ impl App {
         }
         let Some(cur_track) = self.current().cloned() else { return };
         let playing_id = self.playing_id().map(str::to_owned);
-        let next_track = self.queue.upcoming().cloned();
+        // On Repeat one the song blends into itself, so it's its own next song.
+        let repeat_one = self.repeats_one();
+        let next_track = if repeat_one { Some(cur_track.clone()) } else { self.queue.upcoming().cloned() };
         let [cur_slot, next_slot] = self.backend.automix_streams();
         let Some((_, cur_shared)) = cur_slot.filter(|(id, s)| {
             (*id == cur_track.id || playing_id.as_deref() == Some(id.as_str())) && s.is_complete() && !s.feed
         }) else {
             return;
         };
+        let next_slot = if repeat_one { Some((cur_track.id.clone(), cur_shared.clone())) } else { next_slot };
         // Prefetched streams start in `head_only` mode (~10s buffered until a reader opens
         // them). Opening a non-seekable decoder for the incoming intro wakes the stream
         // download automatically, so we do NOT wait for `is_complete()` on `next_slot`!
