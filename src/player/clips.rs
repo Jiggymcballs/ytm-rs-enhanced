@@ -93,6 +93,8 @@ pub struct Now<'a> {
     pub ahead: usize,
     pub asking: Asking,
     pub queue: &'a Queue,
+    /// The cover on screen's lookup, if one is: the song before's until the new one is drawn.
+    pub current: Option<&'a Lookup>,
 }
 
 /// What becomes of the next song's lookup.
@@ -124,6 +126,11 @@ impl Prefetch {
             return self.stop();
         }
         if now.window_hidden {
+            return Then { next: NextUp::Keep, ask: None };
+        }
+        // The song just changed: its cover, loaded early, is left for the drawing to take over
+        // first. With no cover on screen, nothing would.
+        if now.current.is_some() && now.queue.current().is_some_and(|t| wanted(now.current, next, &t.id, now.asking) == Want::Next) {
             return Then { next: NextUp::Keep, ask: None };
         }
         let upcoming = now.queue.upcoming_tracks(now.ahead);
@@ -238,7 +245,7 @@ mod tests {
     }
 
     fn now(queue: &Queue) -> Now<'_> {
-        Now { on: true, window_hidden: false, ahead: 2, asking: SPOTIFY, queue }
+        Now { on: true, window_hidden: false, ahead: 2, asking: SPOTIFY, queue, current: None }
     }
 
     fn lookup(id: &str) -> Lookup {
@@ -316,6 +323,22 @@ mod tests {
         let then = p.tick(&now(&q), Some(&b));
         assert_eq!(asked(&then), Some(vec!["x", "c"]));
         assert_eq!(then.next, NextUp::Replace(lookup("x")));
+    }
+
+    #[test]
+    fn the_song_now_starting_keeps_the_cover_loaded_early_for_it() {
+        let (a, b) = (answered("a"), answered("b"));
+        // With a song after it, and as the queue's last.
+        for (ids, after) in [(&["a", "b", "c"][..], vec!["c"]), (&["a", "b"][..], vec![])] {
+            let (mut p, mut q) = (Prefetch::default(), queue(ids));
+            p.tick(&Now { current: Some(&a), ..now(&q) }, Some(&b));
+            assert!(q.advance());
+            // Before it's drawn: the cover on screen is still "a"'s.
+            assert_eq!(p.tick(&Now { current: Some(&a), ..now(&q) }, Some(&b)), Then { next: NextUp::Keep, ask: None });
+            assert_eq!(wanted(Some(&a), Some(&b), "b", SPOTIFY), Want::Next);
+            // Drawn, "b"'s is the current one: the songs after it are looked up.
+            assert_eq!(asked(&p.tick(&Now { current: Some(&b), ..now(&q) }, None)), Some(after));
+        }
     }
 
     #[test]

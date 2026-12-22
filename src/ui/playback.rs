@@ -1340,6 +1340,7 @@ impl App {
             ahead: self.canvas_prefetch_ahead as usize,
             asking,
             queue: &self.queue,
+            current: self.cover_clip.as_ref().map(|c| &c.lookup),
         };
         let then = self.clip_prefetch.tick(&now, self.next_cover_clip.as_ref().map(|c| &c.lookup));
         match then.next {

@@ -62,6 +62,8 @@ These predate the refactor and change behavior, so each gets its own commit:
 - **Covers dissolve late after the window comes back.** Nothing is drawn while it's minimized, so
   a blend that happened meanwhile starts its cover dissolve on restoring, and rushes through it
   once the audio blend is over. Show the new cover straight away instead (`src/ui/bleed.rs`).
+- **Optional: seek back to the previous song mid-blend.** Once a blend begins, the next song is
+  the current one, so there's no seeking back into the one fading out.
 
 ## Done when
 
