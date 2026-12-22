@@ -12,13 +12,8 @@ v0.4.6 on `feat/coal-ui`. Frozen: only fix what stops the app from being usable.
 - Stop video decoding from producing egui image types.
 **Done when:** `cargo test --locked` passes and playback, AutoMix and covers still work.
 
-## 2. Framework spike (throwaway code)
-Try Tauri 2 first; Slint as the backup. Build one screen that has:
-- an audio track playing
-- one animated cover / Canvas video
-- full-screen, word-synced lyrics with 3 different effects
-**Done when:** it stays smooth and in sync on the PC in fullscreen, and memory use is acceptable to me.
-Then write down the framework choice and why.
+## 2. Framework
+**Chosen: Tauri 2.**
 
 ## 3. New repo with a plain player
 - Pick the name.
@@ -27,19 +22,30 @@ Then write down the framework choice and why.
 - Sign in, search, queue, play. Media keys / Windows controls.
 **Done when:** I can use it for a full day of listening.
 
-## 4. Visuals
-- Spotify Canvas / animated covers, then AutoMix.
-- Full-screen lyrics, top anchored.
-- One file per effect behind a shared interface.
-- Preview mode: play any effect on demand, with sliders and 0.25x speed.
-- Port effects a few at a time, favorites first. Not all 50 are required for v1.0.
-- Keep only reliable lyric providers.
-**Done when:** my 10 favorite effects look as good as or better than in v0.4.6.
+## 4. Clean UI
+- Tidy the player's screens before adding visuals.
+**Done when:** I am happy with how the plain player looks and works.
 
-## 5. Onboarding and release
+## 5. Covers and AutoMix
+- Spotify Canvas / animated covers, then AutoMix.
+**Done when:** covers and AutoMix work as well as in v0.4.6.
+
+## 6. Plain synced lyrics
+- Full-screen lyrics, top anchored, no effects yet.
+- Keep only reliable lyric providers.
+**Done when:** lyrics stay in sync in fullscreen.
+
+## 7. Onboarding
 - First-run setup.
 - Test on a clean Windows user account.
-- v1.0.
+**Done when:** a clean account gets from first launch to music playing.
+
+## 8. Effects, then v1.0
+The last step before v1.0.
+- One file per effect behind a shared interface.
+- Preview mode: play any effect on demand, with sliders and 0.25x speed.
+- Port a few favorites. Not all 50 are required for v1.0.
+**Done when:** my favorite effects look as good as or better than in v0.4.6. Then release v1.0.
 
 ## After v1.0
 Bug fixes, more effects, themes. Then, if wanted: offline downloads, Discord Rich Presence, Linux and macOS.
