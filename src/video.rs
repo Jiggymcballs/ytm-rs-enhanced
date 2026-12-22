@@ -786,7 +786,7 @@ fn run(stream: &VideoStream, http: &reqwest::Client, status: &AudioStatus, share
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     // One for all of the video's requests: once on the second host, each goes there.
     let url = RefCell::new(stream.url.clone());
-    let download = |from: u64, to: u64| Download { rt: &rt, http, url: &url, from, to, resp: None, tries: 0 };
+    let download = |from: u64, to: u64| Download { rt: &rt, http, url: &url, user_agent: stream.user_agent, from, to, resp: None, tries: 0 };
     // The header and the index after it, in one request.
     let start = download(0, stream.index.1).all()?;
     let head = start.get(..=stream.init_end as usize).ok_or_else(|| anyhow::anyhow!("short header"))?;
@@ -918,6 +918,7 @@ struct Download<'a> {
     rt: &'a tokio::runtime::Runtime,
     http: &'a reqwest::Client,
     url: &'a RefCell<String>,
+    user_agent: &'static str,
     from: u64,
     to: u64,
     resp: Option<reqwest::Response>,
@@ -935,7 +936,7 @@ impl Download<'_> {
             let got = self.rt.block_on(async {
                 if self.resp.is_none() {
                     let url = format!("{}&range={at}-{}", self.url.borrow(), self.to);
-                    self.resp = Some(self.http.get(&url).header("User-Agent", crate::innertube::UA).timeout(Duration::from_secs(30)).send().await?.error_for_status()?);
+                    self.resp = Some(self.http.get(&url).header("User-Agent", self.user_agent).timeout(Duration::from_secs(30)).send().await?.error_for_status()?);
                 }
                 anyhow::Ok(self.resp.as_mut().expect("just set").chunk().await?)
             });
@@ -1396,7 +1397,7 @@ mod tests {
             .build()
             .unwrap();
         let url = RefCell::new(format!("http://rr4---sn-first.googlevideo.com:{port}/videoplayback?mn=sn-first,sn-second&fvip=2"));
-        let download = || Download { rt: &rt, http: &http, url: &url, from: 0, to: 2, resp: None, tries: 0 };
+        let download = || Download { rt: &rt, http: &http, url: &url, user_agent: crate::innertube::UA, from: 0, to: 2, resp: None, tries: 0 };
         assert_eq!(download().all().unwrap(), b"abc");
         assert!(url.borrow().contains("//rr2---sn-second.googlevideo.com:"));
         assert_eq!(download().all().unwrap(), b"abc");

@@ -14,9 +14,9 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
-use crate::innertube::{Stream, Want};
+use crate::innertube::{Stream, VideoStream, Want};
 use crate::locale::ENGLISH;
-use crate::jsc::Solver;
+use crate::jsc::{Player as PlayerScript, Solver};
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const VERSION: &str = "1.20260707.12.00";
@@ -426,7 +426,26 @@ impl Session {
         let duration_ms = f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0);
         let loudness_db = crate::innertube::loudness(&resp, f);
 
-        // Either a plain URL, or `signatureCipher` = s=<challenge>&sp=<param>&url=<url>.
+        let url = solved_url(solver, &player, f).await?;
+        let (itag, bitrate) = (f["itag"].as_u64().unwrap_or(0) as u32, crate::innertube::bitrate(f));
+        Ok(Audio::YouTube(Stream { url, size, duration_ms, loudness_db, opus: is_opus(f), itag, bitrate }))
+    }
+
+    /// The video's picture alone, at most `max_height` tall. For Premium: the visionOS
+    /// player's video addresses are refused about a minute in where YouTube wants a PO token.
+    pub async fn video_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str, max_height: u64) -> anyhow::Result<VideoStream> {
+        let player = solver.player(http).await?;
+        let resp = self.player(http, video_id, player.sts).await?;
+        let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let f = crate::innertube::pick_video(formats, max_height).ok_or_else(|| anyhow::anyhow!("no H.264 video in web player response"))?;
+        let url = solved_url(solver, &player, f).await?;
+        crate::innertube::video_of(f, url, UA).ok_or_else(|| anyhow::anyhow!("web player video without an index"))
+    }
+}
+
+/// A format's address with its challenges solved: a plain URL, or `signatureCipher` =
+/// s=<challenge>&sp=<param>&url=<url>.
+async fn solved_url(solver: &Solver, player: &PlayerScript, f: &Value) -> anyhow::Result<String> {
         let (raw, cipher) = match f["url"].as_str() {
             Some(u) => (u.to_owned(), None),
             None => {
@@ -441,7 +460,7 @@ impl Session {
         let mut url = Url::parse(&raw)?;
         let mut pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         let n = pairs.iter().find(|(k, _)| k == "n").map(|(_, v)| v.clone());
-        let (n_out, sig_out) = solver.solve(&player, n, cipher.as_ref().map(|(s, _)| s.clone())).await?;
+        let (n_out, sig_out) = solver.solve(player, n, cipher.as_ref().map(|(s, _)| s.clone())).await?;
         if let Some(n) = n_out {
             pairs.iter_mut().filter(|(k, _)| k == "n").for_each(|(_, v)| *v = n.clone());
         }
@@ -449,9 +468,7 @@ impl Session {
             pairs.push((sp, sig));
         }
         url.query_pairs_mut().clear().extend_pairs(pairs);
-        let (itag, bitrate) = (f["itag"].as_u64().unwrap_or(0) as u32, crate::innertube::bitrate(f));
-        Ok(Audio::YouTube(Stream { url: url.into(), size, duration_ms, loudness_db, opus: is_opus(f), itag, bitrate }))
-    }
+        Ok(url.into())
 }
 
 pub enum Audio {

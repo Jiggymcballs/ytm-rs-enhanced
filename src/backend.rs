@@ -2163,7 +2163,7 @@ impl Backend {
                     }
                 },
                 Req::VideoStream { video_id, max_height } => {
-                    let found = async { innertube::video_stream(&self.http(), &video_id, &api.visitor_data(false).await?, max_height.into()).await }.await;
+                    let found = self.video_stream(&video_id, max_height.into()).await;
                     if let Err(e) = &found {
                         log::warn!("video of {video_id}: {e:#}");
                     }
@@ -4287,6 +4287,20 @@ impl Backend {
                 innertube::hls_audio(&self.http(), video_id, &vd).await
             }
         }
+    }
+
+    /// Premium's from the signed-in web player, whose addresses need no PO token; else,
+    /// or should that fail, visionOS's.
+    async fn video_stream(&self, video_id: &str, max_height: u64) -> anyhow::Result<innertube::VideoStream> {
+        if let Some(session) = self.api.account()
+            && self.is_premium(&session).await
+        {
+            match session.video_stream(&self.http(), &self.jsc, video_id, max_height).await {
+                Ok(s) => return Ok(s),
+                Err(e) => log::warn!("web music video of {video_id}: {e:#}; asking visionOS"),
+            }
+        }
+        innertube::video_stream(&self.http(), video_id, &self.api.visitor_data(false).await?, max_height).await
     }
 
     async fn visionos_stream(&self, video_id: &str, want: Want) -> anyhow::Result<innertube::Stream> {
