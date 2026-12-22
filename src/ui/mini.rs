@@ -3046,7 +3046,7 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
     let drawn = (r.height() * ctx.pixels_per_point()).clamp(300.0, 960.0) as u32;
     let clip = track.as_ref().and_then(|t| super::nowplaying::cover_clip(app, &ctx, t, drawn, now, true));
     let has_canvas = clip.is_some();
-    let canvas_warming = track.as_ref().is_some_and(|t| app.cover_clip.as_ref().is_some_and(|c| c.id == t.id && c.warming()));
+    let canvas_warming = track.as_ref().is_some_and(|t| app.cover_clip.as_ref().is_some_and(|c| c.lookup.id == t.id && c.warming()));
     let live_tex = clip.as_ref().map(|(t, _, _)| t);
     let live_blur = clip.as_ref().and_then(|(_, b, _)| b.as_ref());
     let allow_bleed = app.mini_art_transition && app.automix && app.plays.last_change_automix;

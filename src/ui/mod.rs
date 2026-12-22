@@ -814,8 +814,8 @@ pub struct App {
     animated_covers_source: crate::canvas::Source,
     /// Number of upcoming tracks to pre-cache animated covers for (`0..=3`, default `1`).
     canvas_prefetch_ahead: u8,
-    /// Upcoming `(video_ids, source, spotify_signed_in)` already queued for Canvas pre-caching.
-    prefetched_canvas: Option<(Vec<String>, crate::canvas::Source, bool)>,
+    /// Which upcoming songs' animated covers are looked up ahead.
+    clip_prefetch: crate::player::clips::Prefetch,
     /// The song's animated cover: looked up, then playing.
     cover_clip: Option<nowplaying::CoverClip>,
     /// Pre-cached (and just-in-time pre-warmed) Canvas for the upcoming track so Canvas-to-Canvas
@@ -1554,7 +1554,7 @@ impl App {
             animated_covers: std::env::var_os("YTM_CANVAS").is_some() || std::env::var_os("YTM_SPOTIFY_CANVAS").is_some() || get("animated_covers").is_some_and(|v| v == "1"),
             animated_covers_source: get("animated_covers_source").map(|s| crate::canvas::Source::parse(&s)).unwrap_or_default(),
             canvas_prefetch_ahead: get("canvas_prefetch_ahead").and_then(|v| v.parse::<u8>().ok()).map(|n| n.min(3)).unwrap_or(1),
-            prefetched_canvas: None,
+            clip_prefetch: Default::default(),
             cover_clip: None,
             next_cover_clip: None,
             prefetched_lyrics: None,
@@ -2292,7 +2292,7 @@ impl App {
         let id = self.current_id()?;
         self.cover_clip
             .as_ref()
-            .filter(|c| c.id == id && c.uses_clip_colours())
+            .filter(|c| c.lookup.id == id && c.uses_clip_colours())
             .and(self.clip_art.as_ref())
             .filter(|(clip, _)| clip == id)
             .map(|(_, art)| art)
@@ -2316,7 +2316,7 @@ impl App {
         if let Some(next) = &mut self.next_cover_clip {
             next.release_decoder();
         }
-        if self.cover_clip.take().is_some_and(|c| c.showing() && self.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id)) {
+        if self.cover_clip.take().is_some_and(|c| c.showing() && self.clip_art.as_ref().is_some_and(|(id, _)| *id == c.lookup.id)) {
             self.show_cover_colours(now);
         }
     }

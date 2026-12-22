@@ -10,6 +10,7 @@ use crate::backend::{self, Req};
 use crate::link::Link;
 use crate::lyrics::Lyrics;
 use crate::model::Track;
+use crate::player::clips::{self, Asking, NextUp};
 use crate::player::plays::Now;
 use crate::player::skip;
 use crate::player::start::{self, Start};
@@ -1332,44 +1333,28 @@ impl App {
     /// Pre-caches upcoming tracks' Spotify/Apple Canvas metadata and `.mp4` on disk
     /// (zero decoded video RAM) sequentially so transitions are ready immediately.
     pub(super) fn tick_prefetch_canvas(&mut self) {
-        if !self.animated_covers || self.window_hidden || self.canvas_prefetch_ahead == 0 {
-            if !self.animated_covers || self.canvas_prefetch_ahead == 0 {
-                self.next_cover_clip = None;
-                if self.prefetched_canvas.take().is_some() {
-                    self.backend.request(Req::PrefetchCanvas { tracks: Vec::new(), source: self.animated_covers_source });
-                }
-            }
-            return;
-        }
-        let upcoming = self.queue.upcoming_tracks(self.canvas_prefetch_ahead as usize);
-        let Some(first) = upcoming.first() else {
-            self.next_cover_clip = None;
-            if self.prefetched_canvas.take().is_some() {
-                self.backend.request(Req::PrefetchCanvas { tracks: Vec::new(), source: self.animated_covers_source });
-            }
-            return;
+        let asking = self.covers_asking();
+        let now = clips::Now {
+            on: self.animated_covers,
+            window_hidden: self.window_hidden,
+            ahead: self.canvas_prefetch_ahead as usize,
+            asking,
+            queue: &self.queue,
         };
-        let source = self.animated_covers_source;
-        let spotify_signed_in = self.transfer.has_spotify_session();
-        let next_matches = self.next_cover_clip.as_ref().is_some_and(|c| {
-            c.id == first.id
-                && c.source == source
-                && (!source.uses_spotify() || c.spotify_signed_in == spotify_signed_in)
-        });
-        if !next_matches {
-            self.next_cover_clip = Some(super::nowplaying::CoverClip::pending(
-                first.id.clone(),
-                source,
-                spotify_signed_in,
-                720,
-            ));
+        let then = self.clip_prefetch.tick(&now, self.next_cover_clip.as_ref().map(|c| &c.lookup));
+        match then.next {
+            NextUp::Keep => {}
+            NextUp::Drop => self.next_cover_clip = None,
+            NextUp::Replace(lookup) => self.next_cover_clip = Some(super::nowplaying::CoverClip::pending(lookup, 720)),
         }
-        let ids: Vec<String> = upcoming.iter().map(|t| t.id.clone()).collect();
-        let key = (ids, source, spotify_signed_in);
-        if self.prefetched_canvas.as_ref() != Some(&key) {
-            self.prefetched_canvas = Some(key);
-            self.backend.request(Req::PrefetchCanvas { tracks: upcoming, source });
+        if let Some(tracks) = then.ask {
+            self.backend.request(Req::PrefetchCanvas { tracks, source: asking.source });
         }
+    }
+
+    /// How animated covers are asked for now.
+    pub(super) fn covers_asking(&self) -> Asking {
+        Asking { source: self.animated_covers_source, spotify_signed_in: self.transfer.has_spotify_session() }
     }
 
     /// Silently pre-caches the next `lyrics_prefetch_ahead` upcoming tracks' lyrics sequentially

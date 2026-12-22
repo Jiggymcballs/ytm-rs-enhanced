@@ -9,6 +9,7 @@ use crate::audio::{AudioCmd, AudioEvent};
 use crate::backend::{LinkTo, LinkUse, PlaylistChange, Req, Resp, SearchSection};
 use crate::link::Link;
 use crate::model::{ShelfKind, Target, Track};
+use crate::player::clips::{self, Slot};
 use crate::player::ending::{self, Then};
 use crate::ytm::{HomePage, Scope};
 
@@ -26,6 +27,13 @@ impl App {
             loop_start: self.ab_stretch().map(|(start, _)| start),
             repeats_one: self.repeats_one(),
         }
+    }
+
+    /// The current song's cover lookup is back: its clip plays, if it has one.
+    fn play_cover_clip(&mut self, clip: Option<crate::canvas::Found>) {
+        let Some(c) = &mut self.cover_clip else { return };
+        c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, self.backend.data_dir()), self.backend.http(), c.px));
+        c.lookup.answer(clip);
     }
 
     pub(super) fn pump(&mut self, ctx: &egui::Context, now: f64) {
@@ -305,24 +313,22 @@ impl App {
                 }
             }
             Resp::Canvas { video_id, source, clip } => {
-                if let Some(c) = self.cover_clip.as_mut().filter(|c| c.id == video_id && c.source == source) {
-                    let data_dir = self.backend.data_dir();
-                    c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, data_dir), self.backend.http(), c.px));
-                    c.clip = clip;
-                    c.resolved = true;
+                if self.cover_clip.as_ref().is_some_and(|c| c.lookup.awaits(&video_id, source)) {
+                    self.play_cover_clip(clip);
                 }
             }
             Resp::PrefetchedCanvas { video_id, source, clip } => {
-                if let Some(c) = self.cover_clip.as_mut().filter(|c| c.id == video_id && c.source == source && !c.resolved) {
-                    let data_dir = self.backend.data_dir();
-                    c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, data_dir), self.backend.http(), c.px));
-                    c.clip = clip;
-                    c.resolved = true;
-                } else if let Some(c) = self.next_cover_clip.as_mut().filter(|c| c.id == video_id && c.source == source) {
+                let next = self.next_cover_clip.as_mut().map(|c| &mut c.lookup);
+                match clips::prefetched_for(self.cover_clip.as_ref().map(|c| &c.lookup), next.as_deref(), &video_id, source) {
+                    Some(Slot::Current) => self.play_cover_clip(clip),
                     // Store only the resolved file path/URL for now; the H.264 decoder is
                     // pre-warmed just before the transition to keep RAM low.
-                    c.clip = clip;
-                    c.resolved = true;
+                    Some(Slot::Next) => {
+                        if let Some(next) = next {
+                            next.answer(clip);
+                        }
+                    }
+                    None => {}
                 }
             }
             Resp::SongAlbum { video_id, album } => {
@@ -332,7 +338,7 @@ impl App {
                     if let Some(shown) = self.playing_track().cloned() {
                         self.show_in_media(&shown);
                     }
-                    self.cover_clip.take_if(|c| c.id == video_id && c.clip.is_none());
+                    self.cover_clip.take_if(|c| c.lookup.id == video_id && c.lookup.clip.is_none());
                 }
             }
             Resp::Search(r) => {

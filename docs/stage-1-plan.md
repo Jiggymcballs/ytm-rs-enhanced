@@ -21,7 +21,9 @@ and one commit, made after approval.
 | 5b. Next and Previous | Move the rules in `next`, `prev` and `skip_disliked`, including whether a skip blends or cuts. `App::next` and `App::prev` stay as thin wrappers | Tests for hidden songs, the 3-second Previous rule, blend or cut; skipping during a blend | Opus 5.6 |
 | 5c. Starting a song | Move the playback half of `start_current` and the state resets it shares with `on_gapless_advanced`. Art, lyrics, media controls and toasts stay in the interface | Tests for a fresh start, resuming partway, video/song swap, blend or cut; restarting the app mid-song | Opus 5.6 |
 | 5d. Seek-back fix | Fix the seek-back problem (below). The only behavior change in step 5 | A test for each cause confirmed; seeking back before and during a blend | Opus 5.6 |
-| 6. Cover clips | Move lookup, prefetch and prewarm timing; textures stay in the interface | Transitions, seeking back, resizing, hiding the window | Opus 5.6 |
+| 6a. Cover lookup and prefetch | Move which song's cover is looked up, which are fetched ahead, and which answers are taken. The cover flash stays as it is | Tests for skips, queue changes, switching source, Spotify sign-in and late answers; both cover sources, quick skips | Opus 5.6 |
+| 6b. Clip timing | Move when the next clip is loaded early, let go of after seeking back, and restarted after a resize. Textures stay in the interface | Tests for AutoMix on and off, seeking back, short songs, resizing; transitions, hiding the window | Opus 5.6 |
+| 6c. Cover flash | Fix the flash of the still cover (below). The only behavior change in step 6 | A test that fails without the fix; AutoMix transitions between two animated covers | Opus 5.6 |
 
 Every step also has to pass `cargo clippy --locked --all-targets -- -D warnings`
 and `cargo test --locked`, then run the app against
@@ -38,9 +40,18 @@ likely causes, from reading the code. Reproduce them before fixing:
 2. While a seek back is being prepared, the old position keeps running. If it
    reaches the blend point first, the next song starts and the seek is dropped.
 
+## The cover flash (6c)
+
+On an AutoMix transition the still cover flashes before the next animated one. Likely cause,
+from reading the code. Confirm it in the app before fixing:
+
+When the song changes, `tick_prefetch_canvas` runs before anything is drawn and points the
+next-cover slot at the song after. That drops the clip loaded early for the song now starting,
+so its cover is looked up and loaded again, with the still cover up meanwhile.
+
 ## Later fixes
 
-Both predate the refactor and change behavior, so each gets its own commit after step 5:
+These predate the refactor and change behavior, so each gets its own commit:
 
 - **Skipping during a blend is abrupt.** With "when skipping" off, Next stops the blend and
   both songs at once, then starts the next song. Use the short fade that skipping mid-blend
@@ -48,6 +59,9 @@ Both predate the refactor and change behavior, so each gets its own commit after
 - **Repeat one doesn't blend after seeking close to the end.** Seeking past the point where the
   blend would begin (the last 4 seconds of an 8-second crossfade, say) plays the song out and
   restarts it. Blend over what's left instead.
+- **Covers dissolve late after the window comes back.** Nothing is drawn while it's minimized, so
+  a blend that happened meanwhile starts its cover dissolve on restoring, and rushes through it
+  once the audio blend is over. Show the new cover straight away instead (`src/ui/bleed.rs`).
 
 ## Done when
 

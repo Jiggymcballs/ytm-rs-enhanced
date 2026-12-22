@@ -10,6 +10,7 @@ use egui::{Color32, Rect, Sense, Ui, Vec2, pos2, vec2};
 use super::widgets::{self, icon_button, menu_divider, named, text_at};
 use super::{Action, App, NpTab, Sleep, karaoke};
 use crate::lyrics::{Lyrics, Sync, SyncKind};
+use crate::player::clips::{self, Lookup, Want};
 use crate::shader::Params;
 use crate::theme::{self, icon};
 
@@ -2287,17 +2288,9 @@ pub(super) fn loop_source(clip: &crate::canvas::Found, data_dir: &std::path::Pat
 
 /// A song's animated cover: asked for, then playing once found.
 pub(super) struct CoverClip {
-    pub id: String,
-    /// Which source priority this lookup was issued with.
-    pub source: crate::canvas::Source,
-    /// Whether Spotify was signed in when this lookup was issued.
-    pub spotify_signed_in: bool,
+    pub lookup: Lookup,
     /// The cover's size the clip plays at, which picks its rendition.
     pub px: u32,
-    /// Whether the backend Canvas lookup has returned (distinguishes "none found" from "in flight").
-    pub resolved: bool,
-    /// The clip, once found.
-    pub clip: Option<crate::canvas::Found>,
     pub player: Option<crate::video::Loop>,
     frame: Option<(egui::TextureHandle, f64)>,
     /// Low-res blurred frame for painting live blurred video behind focused lyrics.
@@ -2307,25 +2300,15 @@ pub(super) struct CoverClip {
 }
 
 impl CoverClip {
-    pub fn pending(id: String, source: crate::canvas::Source, spotify_signed_in: bool, px: u32) -> Self {
+    pub fn pending(lookup: Lookup, px: u32) -> Self {
         Self {
-            id,
-            source,
-            spotify_signed_in,
+            lookup,
             px: px.max(1),
-            resolved: false,
-            clip: None,
             player: None,
             frame: None,
             blurred: None,
             resized: None,
         }
-    }
-
-    /// Whether this prefetched lookup can stand for `id`'s own. Not one still under way:
-    /// the prefetch for the songs after `id` cancels it, and it'd never be answered.
-    fn ready_for(&self, id: &str, source: crate::canvas::Source, spotify_signed_in: bool) -> bool {
-        self.resolved && self.id == id && self.source == source && (!source.uses_spotify() || self.spotify_signed_in == spotify_signed_in)
     }
 
     /// Releases any pre-warmed decoder/textures while keeping the cached disk clip metadata.
@@ -2342,12 +2325,12 @@ impl CoverClip {
 
     /// Known to have a Canvas (cached locally) and currently decoding frame #0.
     pub fn warming(&self) -> bool {
-        self.clip.is_some() && !self.showing() && self.player.as_ref().is_none_or(|p| !p.failed())
+        self.lookup.clip.is_some() && !self.showing() && self.player.as_ref().is_none_or(|p| !p.failed())
     }
 
     /// Whether this clip's first frame drives Now playing's background/accent colours.
     pub fn uses_clip_colours(&self) -> bool {
-        self.showing() && matches!(self.clip, Some(crate::canvas::Found::Apple(_)))
+        self.showing() && matches!(self.lookup.clip, Some(crate::canvas::Found::Apple(_)))
     }
 }
 
@@ -2386,7 +2369,7 @@ fn maybe_prewarm_next_clip(app: &mut App, ctx: &egui::Context, px: u32, now: f64
     let http = app.backend.http();
     let data_dir = app.backend.data_dir().to_path_buf();
     let Some(next) = app.next_cover_clip.as_mut() else { return };
-    let Some(clip) = next.clip.as_ref() else { return };
+    let Some(clip) = next.lookup.clip.as_ref() else { return };
     if next.frame.is_some() && (!keep_blur || next.blurred.is_some()) {
         return;
     }
@@ -2420,23 +2403,14 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
         app.drop_cover_clip(now);
         return None;
     }
-    let source = app.animated_covers_source;
-    let spotify_signed_in = app.transfer.has_spotify_session();
-    let needs_lookup = app.cover_clip.as_ref().is_none_or(|c| {
-        c.id != track.id
-            || c.source != source
-            || (source.uses_spotify() && c.spotify_signed_in != spotify_signed_in)
-    });
-    if needs_lookup {
-        let promoted = app
-            .next_cover_clip
-            .as_ref()
-            .is_some_and(|n| n.ready_for(&track.id, source, spotify_signed_in))
-            .then(|| app.next_cover_clip.take())
-            .flatten();
+    let asking = app.covers_asking();
+    let next = app.next_cover_clip.as_ref().map(|c| &c.lookup);
+    let want = clips::wanted(app.cover_clip.as_ref().map(|c| &c.lookup), next, &track.id, asking);
+    if want != Want::Kept {
+        let promoted = if want == Want::Next { app.next_cover_clip.take() } else { None };
 
         // Drop only the old active clip (preserve `promoted` which we just took out).
-        if app.cover_clip.take().is_some_and(|c| c.showing() && app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id)) {
+        if app.cover_clip.take().is_some_and(|c| c.showing() && app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.lookup.id)) {
             app.show_cover_colours(now);
         }
         if let Some(mut next) = promoted {
@@ -2446,7 +2420,7 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
                 *at = now - 10.0;
             }
             if next.player.is_none()
-                && let Some(clip) = next.clip.as_ref()
+                && let Some(clip) = next.lookup.clip.as_ref()
             {
                 next.px = px.max(1);
                 let data_dir = app.backend.data_dir().to_path_buf();
@@ -2454,8 +2428,8 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
             }
             app.cover_clip = Some(next);
         } else {
-            app.cover_clip = Some(CoverClip::pending(track.id.clone(), source, spotify_signed_in, px));
-            app.backend.request(crate::backend::Req::Canvas { track: track.clone(), source });
+            app.cover_clip = Some(CoverClip::pending(Lookup::new(track.id.clone(), asking), px));
+            app.backend.request(crate::backend::Req::Canvas { track: track.clone(), source: asking.source });
         }
     }
     maybe_prewarm_next_clip(app, ctx, px, now, keep_blur);
@@ -2466,10 +2440,10 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
     // The window resized or went full screen: the clip again at the new size once it has
     // stayed there a moment (a resize passes through many), the last frame up meanwhile.
     let off = px.max(1) as f32 / c.px as f32;
-    if c.clip.is_some() && !(0.8..=1.25).contains(&off) {
+    if c.lookup.clip.is_some() && !(0.8..=1.25).contains(&off) {
         match c.resized {
             Some((seen, since)) if seen.abs_diff(px) * 10 <= seen => {
-                if now - since > 0.5 && let Some(clip) = c.clip.as_ref() {
+                if now - since > 0.5 && let Some(clip) = c.lookup.clip.as_ref() {
                     c.px = px.max(1);
                     c.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, c.px));
                     c.resized = None;
@@ -2485,15 +2459,15 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
     let player = c.player.as_mut().filter(|p| !p.failed())?;
     // Apple Music clips are animated album covers whose first frame sets the colours;
     // Spotify Canvases are stylized video loops, so they keep the album art's colours.
-    let from_apple = matches!(c.clip, Some(crate::canvas::Found::Apple(_)));
+    let from_apple = matches!(c.lookup.clip, Some(crate::canvas::Found::Apple(_)));
     let mut recolour = false;
     if let Some(f) = player.take_due(now, playing) {
-        if from_apple && app.clip_art.as_ref().is_none_or(|(id, _)| *id != c.id) {
+        if from_apple && app.clip_art.as_ref().is_none_or(|(id, _)| *id != c.lookup.id) {
             if let Some(mut art) = crate::art::from_cover_frame(&f.image) {
                 crate::art::soften(&mut art, crate::preset::active().background.blur_passes.saturating_sub(6));
-                app.clip_art = Some((c.id.clone(), art));
+                app.clip_art = Some((c.lookup.id.clone(), art));
             }
-            recolour = app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.id);
+            recolour = app.clip_art.as_ref().is_some_and(|(id, _)| *id == c.lookup.id);
         }
         if keep_blur {
             let blur_img = color_image(crate::video::blur_frame(&f.image));
@@ -2650,7 +2624,7 @@ fn canvas_stage_backdrop(app: &mut App, ui: &mut Ui, sheet: Rect, clip: Rect, no
         allow_bleed,
         now,
     );
-    let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.warming());
+    let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.lookup.id == track.id && c.warming());
 
     let blur_luma = (175.0 - 35.0 * glide_clamped) as u8;
     // Outgoing Canvas / blurred backdrop underneath while bleeding into the next song.
@@ -3057,7 +3031,7 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
     let glide_clamped = glide.clamp(0.0, 1.0);
     let sheet = ui.ctx().content_rect();
     let split_wide = canvas_stage_is_wide(sheet);
-    let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.showing());
+    let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.lookup.id == track.id && c.showing());
     let tex_size = app.cover_clip.as_ref().and_then(|c| c.frame.as_ref()).map_or(vec2(720.0, 1280.0), |(tex, _)| tex.size_vec2());
     let (placed_stage, _, _) = canvas_stage_placed(sheet, tex_size, glide);
 
@@ -3107,8 +3081,8 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
         let stage_left = if split_wide { (placed_stage.left() - 12.0).max(content.left()) } else { content.left() };
         let stage_right = if split_wide { (placed_stage.right() + 12.0).min(content.right()) } else { content.right() };
         let upper = Rect::from_min_max(pos2(stage_left, content.top()), pos2(stage_right, stack_top));
-        let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.showing());
-        let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.id == track.id && c.warming());
+        let has_canvas = app.cover_clip.as_ref().is_some_and(|c| c.lookup.id == track.id && c.showing());
+        let canvas_warming = app.cover_clip.as_ref().is_some_and(|c| c.lookup.id == track.id && c.warming());
         let active_bleed = (app.art_transition && app.automix && app.plays.last_change_automix)
             .then(|| super::bleed::peek(sui.ctx(), "np-stage-bleed"))
             .flatten();
@@ -4255,20 +4229,6 @@ mod tests {
         assert!(lyrics_panel_wanted(None, true, true));
         assert!(lyrics_panel_wanted(Some(false), false, true));
         assert!(!lyrics_panel_wanted(Some(false), true, true));
-    }
-
-    #[test]
-    fn a_prefetched_cover_stands_in_only_once_its_lookup_is_back() {
-        use crate::canvas::Source;
-        let mut c = super::CoverClip::pending("a".into(), Source::SpotifyFirst, true, 720);
-        // Skipped to before the lookup came back (quick skips): it's asked for again.
-        assert!(!c.ready_for("a", Source::SpotifyFirst, true));
-        // Back, with a clip or without one.
-        c.resolved = true;
-        assert!(c.ready_for("a", Source::SpotifyFirst, true));
-        assert!(!c.ready_for("b", Source::SpotifyFirst, true));
-        assert!(!c.ready_for("a", Source::AppleOnly, true));
-        assert!(!c.ready_for("a", Source::SpotifyFirst, false));
     }
 
     #[test]
