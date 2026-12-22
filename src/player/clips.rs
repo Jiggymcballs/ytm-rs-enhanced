@@ -1,4 +1,5 @@
-//! Which songs' animated covers are looked up, and which answers are taken.
+//! Which songs' animated covers are looked up, which answers are taken, and when the clips
+//! are loaded.
 
 use crate::canvas::{Found, Source};
 use crate::model::Track;
@@ -143,6 +144,84 @@ impl Prefetch {
     }
 }
 
+/// How long before the song changes the next one's clip is loaded (s).
+const LOADS_AHEAD: f32 = 6.0;
+
+/// How far along the current song is, in seconds.
+#[derive(Clone, Copy)]
+pub struct Playhead {
+    /// It's blending into the next song.
+    pub blending: bool,
+    pub position: f32,
+    pub duration: Option<f32>,
+    pub automix: bool,
+    /// Where AutoMix's plan for it, once there is one, has the blend begin, and how long that is.
+    pub planned: Option<(f32, f32)>,
+}
+
+impl Playhead {
+    /// Whether the next song's clip is to be loaded by now. If not, one that is (the listener
+    /// sought back) is let go of.
+    pub fn nears_next(&self) -> bool {
+        if self.blending {
+            return true;
+        }
+        let Some(duration) = self.duration.filter(|d| *d > 10.0) else { return false };
+        let changes_at = if self.automix {
+            self.planned.filter(|(start, fade)| *fade > 0.0 && *start > 1.0).map_or(duration - 10.0, |(start, _)| start)
+        } else {
+            duration
+        };
+        self.position + LOADS_AHEAD >= changes_at
+    }
+}
+
+/// The cover's size a clip plays at, which picks its rendition.
+pub struct Size {
+    pub px: u32,
+    /// Another size the cover has kept since (s), to play at once it has settled.
+    resized: Option<(u32, f64)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Resize {
+    Nothing,
+    /// It may have settled in a moment.
+    CheckAgain,
+    /// The clip starts again, at the new size.
+    Restart,
+}
+
+impl Size {
+    pub fn new(px: u32) -> Self {
+        Self { px: px.max(1), resized: None }
+    }
+
+    /// The cover is drawn at `px`. A resize passes through many sizes, so the clip only follows
+    /// once the cover has stayed at one a moment.
+    pub fn drawn_at(&mut self, px: u32, now: f64) -> Resize {
+        let off = px.max(1) as f32 / self.px as f32;
+        if (0.8..=1.25).contains(&off) {
+            self.resized = None;
+            return Resize::Nothing;
+        }
+        match self.resized {
+            Some((seen, since)) if seen.abs_diff(px) * 10 <= seen => {
+                if now - since > 0.5 {
+                    *self = Self::new(px);
+                    Resize::Restart
+                } else {
+                    Resize::CheckAgain
+                }
+            }
+            _ => {
+                self.resized = Some((px, now));
+                Resize::Nothing
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +348,72 @@ mod tests {
         assert_eq!(p.tick(&Now { window_hidden: true, ..now(&q) }, Some(&b)), Then { next: NextUp::Keep, ask: None });
         // Shown again, it catches up.
         assert_eq!(asked(&p.tick(&now(&q), Some(&b))), Some(vec!["c"]));
+    }
+
+    const PLAIN: Playhead = Playhead { blending: false, position: 0.0, duration: Some(200.0), automix: false, planned: None };
+    const AUTOMIX: Playhead = Playhead { automix: true, planned: Some((170.0, 8.0)), ..PLAIN };
+
+    /// Whether the next clip is loaded at `position`, but not just before it.
+    fn loads_from(song: Playhead, position: f32) -> bool {
+        Playhead { position, ..song }.nears_next() && !Playhead { position: position - 0.5, ..song }.nears_next()
+    }
+
+    #[test]
+    fn the_next_clip_loads_shortly_before_the_song_changes() {
+        assert!(loads_from(PLAIN, 194.0));
+        assert!(loads_from(AUTOMIX, 164.0));
+        // AutoMix off: a plan left over counts for nothing.
+        assert!(loads_from(Playhead { automix: false, ..AUTOMIX }, 194.0));
+        // No plan yet, or one that doesn't blend.
+        for planned in [None, Some((170.0, 0.0)), Some((1.0, 8.0))] {
+            assert!(loads_from(Playhead { planned, ..AUTOMIX }, 184.0));
+        }
+    }
+
+    #[test]
+    fn seeking_back_lets_go_of_the_next_clip_except_during_a_blend() {
+        for song in [PLAIN, AUTOMIX] {
+            assert!(Playhead { position: 195.0, ..song }.nears_next());
+            assert!(!Playhead { position: 60.0, ..song }.nears_next());
+            assert!(Playhead { position: 60.0, blending: true, ..song }.nears_next());
+        }
+    }
+
+    #[test]
+    fn a_short_song_or_one_of_unknown_length_loads_the_next_clip_only_in_a_blend() {
+        for song in [PLAIN, AUTOMIX] {
+            for duration in [None, Some(10.0)] {
+                let song = Playhead { position: 9.0, duration, ..song };
+                assert!(!song.nears_next());
+                assert!(Playhead { blending: true, ..song }.nears_next());
+            }
+        }
+        // Barely longer, it's loaded from the start.
+        assert!(Playhead { duration: Some(11.0), planned: None, ..AUTOMIX }.nears_next());
+    }
+
+    #[test]
+    fn a_clip_restarts_once_its_cover_has_settled_at_another_size() {
+        let mut size = Size::new(400);
+        // Close enough to play on as it is.
+        assert_eq!(size.drawn_at(500, 0.0), Resize::Nothing);
+        assert_eq!(size.drawn_at(320, 9.0), Resize::Nothing);
+        // Still being dragged: each size starts the wait again.
+        assert_eq!(size.drawn_at(600, 10.0), Resize::Nothing);
+        assert_eq!(size.drawn_at(800, 10.4), Resize::Nothing);
+        assert_eq!(size.drawn_at(800, 10.8), Resize::CheckAgain);
+        // Settled, give or take a little.
+        assert_eq!(size.drawn_at(810, 11.0), Resize::Restart);
+        assert_eq!((size.px, size.drawn_at(810, 12.0)), (810, Resize::Nothing));
+    }
+
+    #[test]
+    fn a_cover_back_at_its_size_in_time_keeps_its_clip() {
+        let mut size = Size::new(400);
+        assert_eq!(size.drawn_at(800, 0.0), Resize::Nothing);
+        assert_eq!(size.drawn_at(400, 0.3), Resize::Nothing);
+        // The wait starts over.
+        assert_eq!(size.drawn_at(800, 0.6), Resize::Nothing);
+        assert_eq!(size.drawn_at(800, 0.9), Resize::CheckAgain);
     }
 }

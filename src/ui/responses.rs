@@ -32,7 +32,7 @@ impl App {
     /// The current song's cover lookup is back: its clip plays, if it has one.
     fn play_cover_clip(&mut self, clip: Option<crate::canvas::Found>) {
         let Some(c) = &mut self.cover_clip else { return };
-        c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, self.backend.data_dir()), self.backend.http(), c.px));
+        c.player = clip.as_ref().map(|found| crate::video::Loop::start(super::nowplaying::loop_source(found, self.backend.data_dir()), self.backend.http(), c.size.px));
         c.lookup.answer(clip);
     }
 

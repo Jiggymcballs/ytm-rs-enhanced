@@ -10,7 +10,7 @@ use egui::{Color32, Rect, Sense, Ui, Vec2, pos2, vec2};
 use super::widgets::{self, icon_button, menu_divider, named, text_at};
 use super::{Action, App, NpTab, Sleep, karaoke};
 use crate::lyrics::{Lyrics, Sync, SyncKind};
-use crate::player::clips::{self, Lookup, Want};
+use crate::player::clips::{self, Lookup, Playhead, Resize, Size, Want};
 use crate::shader::Params;
 use crate::theme::{self, icon};
 
@@ -2289,25 +2289,21 @@ pub(super) fn loop_source(clip: &crate::canvas::Found, data_dir: &std::path::Pat
 /// A song's animated cover: asked for, then playing once found.
 pub(super) struct CoverClip {
     pub lookup: Lookup,
-    /// The cover's size the clip plays at, which picks its rendition.
-    pub px: u32,
+    pub size: Size,
     pub player: Option<crate::video::Loop>,
     frame: Option<(egui::TextureHandle, f64)>,
     /// Low-res blurred frame for painting live blurred video behind focused lyrics.
     blurred: Option<egui::TextureHandle>,
-    /// Another size the cover has kept since (s), to play at once it has settled.
-    resized: Option<(u32, f64)>,
 }
 
 impl CoverClip {
     pub fn pending(lookup: Lookup, px: u32) -> Self {
         Self {
             lookup,
-            px: px.max(1),
+            size: Size::new(px),
             player: None,
             frame: None,
             blurred: None,
-            resized: None,
         }
     }
 
@@ -2337,26 +2333,15 @@ impl CoverClip {
 /// Pre-warms frame #0 (and optional blur texture) of the pre-cached upcoming Canvas right
 /// before a track transition so AutoMix bleeds Canvas -> Canvas with zero 1x1 cover flash.
 fn maybe_prewarm_next_clip(app: &mut App, ctx: &egui::Context, px: u32, now: f64, keep_blur: bool) {
-    let near_transition = if app.audio.status.mix_progress().is_some() {
-        true
-    } else if let Some(dur) = app.audio.status.duration().map(|d| d.as_secs_f32())
-        && dur > 10.0
-    {
-        let pos = app.audio.status.position_smooth().as_secs_f32();
-        let target = if app.automix {
-            app.audio
-                .status
-                .active_plan(app.plays.generation())
-                .filter(|p| p.fade_secs > 0.0 && p.transition_start > 1.0)
-                .map_or(dur - 10.0, |p| p.transition_start)
-        } else {
-            dur
-        };
-        pos + 6.0 >= target
-    } else {
-        false
+    let status = &app.audio.status;
+    let playhead = Playhead {
+        blending: status.mix_progress().is_some(),
+        position: status.position_smooth().as_secs_f32(),
+        duration: status.duration().map(|d| d.as_secs_f32()),
+        automix: app.automix,
+        planned: status.active_plan(app.plays.generation()).map(|p| (p.transition_start, p.fade_secs)),
     };
-    if !near_transition {
+    if !playhead.nears_next() {
         // User sought backward away from the transition: release any pre-warmed decoder/GPU
         // textures immediately while keeping the cached disk path for when playback returns.
         if let Some(next) = app.next_cover_clip.as_mut()
@@ -2374,8 +2359,8 @@ fn maybe_prewarm_next_clip(app: &mut App, ctx: &egui::Context, px: u32, now: f64
         return;
     }
     if next.player.is_none() {
-        next.px = px.max(1);
-        next.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, next.px));
+        next.size = Size::new(px);
+        next.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, next.size.px));
     }
     let Some(player) = next.player.as_mut().filter(|p| !p.failed()) else { return };
     if let Some(f) = player.take_due(now, true) {
@@ -2422,9 +2407,9 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
             if next.player.is_none()
                 && let Some(clip) = next.lookup.clip.as_ref()
             {
-                next.px = px.max(1);
+                next.size = Size::new(px);
                 let data_dir = app.backend.data_dir().to_path_buf();
-                next.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), app.backend.http(), next.px));
+                next.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), app.backend.http(), next.size.px));
             }
             app.cover_clip = Some(next);
         } else {
@@ -2437,24 +2422,13 @@ pub(super) fn cover_clip(app: &mut App, ctx: &egui::Context, track: &crate::mode
     let http = app.backend.http();
     let data_dir = app.backend.data_dir().to_path_buf();
     let c = app.cover_clip.as_mut()?;
-    // The window resized or went full screen: the clip again at the new size once it has
-    // stayed there a moment (a resize passes through many), the last frame up meanwhile.
-    let off = px.max(1) as f32 / c.px as f32;
-    if c.lookup.clip.is_some() && !(0.8..=1.25).contains(&off) {
-        match c.resized {
-            Some((seen, since)) if seen.abs_diff(px) * 10 <= seen => {
-                if now - since > 0.5 && let Some(clip) = c.lookup.clip.as_ref() {
-                    c.px = px.max(1);
-                    c.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, c.px));
-                    c.resized = None;
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                }
-            }
-            _ => c.resized = Some((px, now)),
+    // The window resized or went full screen: the last frame stays up until the clip is back.
+    if let Some(clip) = c.lookup.clip.as_ref() {
+        match c.size.drawn_at(px, now) {
+            Resize::Nothing => {}
+            Resize::CheckAgain => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            Resize::Restart => c.player = Some(crate::video::Loop::start(loop_source(clip, &data_dir), http, c.size.px)),
         }
-    } else {
-        c.resized = None;
     }
     let player = c.player.as_mut().filter(|p| !p.failed())?;
     // Apple Music clips are animated album covers whose first frame sets the colours;
