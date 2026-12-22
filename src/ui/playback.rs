@@ -11,6 +11,7 @@ use crate::link::Link;
 use crate::lyrics::Lyrics;
 use crate::model::Track;
 use crate::player::plays::Now;
+use crate::player::skip;
 
 use super::queue::{Entry, QueueFill};
 use super::{App, PlayingAs, Repeat, Session, Sleep, VideoChoice, jam, lyric_prefs, widgets};
@@ -1436,55 +1437,57 @@ impl App {
         self.queue.advance_past(&self.hidden_tracks)
     }
 
+    fn skipping(&self) -> skip::Now {
+        skip::Now {
+            jam_guest: self.jam.guest(),
+            ending: self.handoff,
+            automix: self.automix,
+            automix_skips: self.automix_skips,
+            crossfade_skips: self.crossfade_skips,
+        }
+    }
+
     pub(super) fn next(&mut self) {
-        if self.jam.guest() {
-            return jam::request(self, crate::jam::Cmd::Skip);
-        }
-        if !self.advance_skipping_hidden() {
-            return;
-        }
-        let ending = self.handoff;
-        self.handoff = ending || if self.automix { self.automix_skips } else { self.crossfade_skips };
-        self.play_current();
-        self.handoff = ending;
+        let then = self.skipping().next(&mut self.queue, &self.hidden_tracks);
+        self.skip(then, crate::jam::Cmd::Skip);
     }
 
     pub(super) fn skip_disliked(&mut self) {
-        if self.jam.guest() {
-            return;
-        }
-        let generation = self.plays.generation();
-        // With just this track in the queue, Repeat all would play it again.
-        if self.queue.repeat != Repeat::All || self.queue.entries.len() > 1 || self.queue.fill.is_some() {
-            self.next();
-        }
-        if self.plays.generation() == generation {
-            // Nothing to advance to yet. Cancel a buffered play too, and carry on
-            // if more of the playlist or an autoplay queue arrives.
-            self.note_where_left();
-            self.left_from = None;
-            self.clear_staged();
-            self.plays.begin(&self.audio.status);
-            self.audio.send(AudioCmd::Stop);
-            self.buffering = false;
-            self.seek_drag = None;
-            self.resume_at = Some(Duration::ZERO);
-            self.resume_counts = true;
-            self.ended = true;
-            self.top_up();
-        }
+        let then = self.skipping().disliked(&mut self.queue, &self.hidden_tracks);
+        self.skip(then, crate::jam::Cmd::Skip);
     }
 
     pub(super) fn prev(&mut self) {
-        if self.jam.guest() {
-            return jam::request(self, crate::jam::Cmd::Prev);
-        }
-        if self.audio.status.position() > Duration::from_secs(3) {
-            self.seek_to(Duration::ZERO);
-            return;
-        }
-        if self.queue.back_past(&self.hidden_tracks) {
-            self.play_current();
+        let then = self.skipping().prev(&mut self.queue, &self.hidden_tracks, self.audio.status.position());
+        self.skip(then, crate::jam::Cmd::Prev);
+    }
+
+    /// Carries out a skip; `ask` is what a jam's guest asks the host for.
+    fn skip(&mut self, then: skip::Then, ask: crate::jam::Cmd) {
+        match then {
+            skip::Then::Nothing => {}
+            skip::Then::AskHost => jam::request(self, ask),
+            skip::Then::StartOver => self.seek_to(Duration::ZERO),
+            skip::Then::Play { blend } => {
+                let was = std::mem::replace(&mut self.handoff, blend);
+                self.play_current();
+                self.handoff = was;
+            }
+            skip::Then::Wait => {
+                // Nothing to advance to yet. Cancel a buffered play too, and carry on
+                // if more of the playlist or an autoplay queue arrives.
+                self.note_where_left();
+                self.left_from = None;
+                self.clear_staged();
+                self.plays.begin(&self.audio.status);
+                self.audio.send(AudioCmd::Stop);
+                self.buffering = false;
+                self.seek_drag = None;
+                self.resume_at = Some(Duration::ZERO);
+                self.resume_counts = true;
+                self.ended = true;
+                self.top_up();
+            }
         }
     }
 
