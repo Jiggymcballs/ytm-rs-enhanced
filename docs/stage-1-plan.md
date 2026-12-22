@@ -1,6 +1,6 @@
 # Stage 1 plan: untangle the core
 
-Approved. Implements stage 1 of [ROADMAP.md](ROADMAP.md), using
+Done, 2026-12-22. Implements stage 1 of [ROADMAP.md](ROADMAP.md), using
 [rewrite-map.md](rewrite-map.md).
 
 Playback, AutoMix and cover state moves a piece at a time into a new
@@ -66,6 +66,8 @@ These predate the refactor and change behavior, so each gets its own commit:
   the current one, so there's no seeking back into the one fading out.
 
 ## Done when
+
+All met on 2026-12-22.
 
 - Tests pass.
 - Nothing in `src/player/` or `video.rs` refers to egui.
