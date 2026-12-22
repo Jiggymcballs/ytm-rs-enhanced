@@ -110,6 +110,19 @@ pub(super) struct ActiveBleed {
     pub seed: (f32, f32),
 }
 
+impl ActiveBleed {
+    /// How much of the square still covers sit in is there, its shadow included: it comes or
+    /// goes with the blend when the other cover is animated. `to_clip`: the new one is.
+    pub(super) fn square(&self, to_clip: bool) -> f32 {
+        match (self.prev.canvas.is_some(), to_clip) {
+            (true, true) => 0.0,
+            (true, false) => self.progress,
+            (false, true) => 1.0 - self.progress,
+            (false, false) => 1.0,
+        }
+    }
+}
+
 /// Tracks the outgoing -> incoming transition for a given UI surface (`key`).
 /// Starts a bleed ONLY when `allow_bleed` is true (active AutoMix transition), so manual
 /// skips and non-AutoMix playback switch cleanly without bleeding covers together.
@@ -228,7 +241,19 @@ pub(super) fn peek(ctx: &egui::Context, key: &'static str) -> Option<ActiveBleed
     })
 }
 
-/// Resolves a track's album cover thumbnail into an `egui::TextureId` and square UV rect.
+/// Where a still cover is drawn: at `art`, or while it gives way to an animated one, where it was
+/// last. The lyrics bar coming and going would resize it.
+pub(super) fn still_place(ctx: &egui::Context, key: &'static str, art: Rect, to_clip: bool) -> Rect {
+    let id = egui::Id::unique(key);
+    if to_clip {
+        return ctx.data(|d| d.get_temp(id)).unwrap_or(art);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, art));
+    art
+}
+
+/// Resolves a track's album cover thumbnail into an `egui::TextureId` and square UV rect. None
+/// while it loads: the outgoing cover stays up meanwhile, rather than a placeholder over it.
 pub(super) fn cover_texture(ctx: &egui::Context, thumbs: &[Thumb], size: egui::Vec2, px: u32) -> Option<(TextureId, Rect)> {
     let pick = [180u32, 360, 544, 720, 960, 1200].into_iter().find(|&s| s >= px).unwrap_or(1200);
     let t = crate::model::pick_thumb(thumbs, pick)?;
@@ -338,6 +363,20 @@ mod tests {
                 prev = cur;
             }
         }
+    }
+
+    #[test]
+    fn a_still_covers_square_comes_and_goes_with_the_blend_beside_an_animated_one() {
+        let ctx = egui::Context::default();
+        let clip = ctx.load_texture("clip", egui::ColorImage::filled([1, 1], Color32::WHITE), Default::default());
+        let square = |canvas: Option<&TextureHandle>, to_clip| {
+            let prev = Outgoing { thumbs: Vec::new(), canvas: canvas.cloned(), blur: None };
+            ActiveBleed { prev, progress: 0.25, seed: (0.0, 0.0) }.square(to_clip)
+        };
+        assert_eq!(square(Some(&clip), false), 0.25);
+        assert_eq!(square(None, true), 0.75);
+        assert_eq!(square(None, false), 1.0);
+        assert_eq!(square(Some(&clip), true), 0.0);
     }
 
     #[test]

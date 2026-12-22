@@ -3048,7 +3048,9 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
     let has_canvas = clip.is_some();
     let canvas_warming = track.as_ref().is_some_and(|t| app.cover_clip.as_ref().is_some_and(|c| c.lookup.id == t.id && c.warming()));
     let live_tex = clip.as_ref().map(|(t, _, _)| t);
-    let live_blur = clip.as_ref().and_then(|(_, b, _)| b.as_ref());
+    // A still cover's backdrop too, which the next song's art would otherwise replace mid-blend.
+    let still_blur = app.mini.cover_tex.as_ref().filter(|(id, _)| track.as_ref().is_some_and(|t| t.id == *id)).map(|(_, tex)| tex.clone());
+    let live_blur = if has_canvas { clip.as_ref().and_then(|(_, b, _)| b.as_ref()) } else { still_blur.as_ref() };
     let allow_bleed = app.mini_art_transition && app.automix && app.plays.last_change_automix;
     let active_bleed = track.as_ref().and_then(|t| {
         super::bleed::step(
@@ -3065,6 +3067,7 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
     });
 
     let blur_luma = (175.0 - 45.0 * lyrics_t) as u8;
+    let still_luma = (155.0 - 40.0 * lyrics_t) as u8;
     // Outgoing Canvas/blur underneath while bleeding into the incoming song.
     if let Some(bleed) = &active_bleed {
         let fade_out = 1.0 - bleed.progress;
@@ -3072,7 +3075,8 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
         if let Some(prev_blur) = bleed.prev.blur.as_ref().or(bleed.prev.canvas.as_ref()) {
             let uv = super::nowplaying::center_crop_uv(prev_blur.size_vec2(), r.size());
             let keep = if hold_outgoing { 1.0 } else { fade_out };
-            ui.painter().image(prev_blur.id(), r, uv, Color32::from_gray(blur_luma).gamma_multiply(keep));
+            let luma = if bleed.prev.canvas.is_some() { blur_luma } else { still_luma };
+            ui.painter().image(prev_blur.id(), r, uv, Color32::from_gray(luma).gamma_multiply(keep));
         }
         if let Some(prev_canvas) = &bleed.prev.canvas {
             let uv = super::nowplaying::center_crop_uv(prev_canvas.size_vec2(), r.size());
@@ -3129,14 +3133,15 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
         }
         if let Some((_, tex)) = &app.mini.cover_tex {
             let uv = super::nowplaying::center_crop_uv(tex.size_vec2(), r.size());
-            let luma = (155.0 - 40.0 * lyrics_t) as u8;
             if let Some(bleed) = &active_bleed {
-                super::bleed::paint_bleed_mesh(ui.painter(), r, tex.id(), uv, bleed.progress, bleed.seed, Color32::from_gray(luma), 0.0, false);
+                super::bleed::paint_bleed_mesh(ui.painter(), r, tex.id(), uv, bleed.progress, bleed.seed, Color32::from_gray(still_luma), 0.0, false);
             } else {
-                ui.painter().image(tex.id(), r, uv, Color32::from_gray(luma));
+                ui.painter().image(tex.id(), r, uv, Color32::from_gray(still_luma));
             }
         } else {
-            ui.painter().rect_filled(r, 0.0, theme::lerp_color(Color32::from_rgb(14, 14, 20), app.accent_color(), 0.22));
+            // Not over an outgoing animated cover: that's still up.
+            let shown = active_bleed.as_ref().map_or(1.0, |b| b.square(false));
+            ui.painter().rect_filled(r, 0.0, theme::lerp_color(Color32::from_rgb(14, 14, 20), app.accent_color(), 0.22).gamma_multiply(shown));
         }
     } else {
         icon_at(ui, r.center(), icon::MUSIC, 34.0, theme::text_faint());
@@ -3182,18 +3187,26 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
         let art_pad = (pad * 0.55).clamp(8.0, 12.0);
         let upper = Rect::from_min_max(pos2(r.left() + art_pad, r.top() + 16.0), pos2(r.right() - art_pad, stack_top - 8.0));
         let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
-        if !has_canvas && !hold_canvas_bleed && let Some(t) = &track {
+        let to_clip = has_canvas || hold_canvas_bleed;
+        let square = active_bleed.as_ref().map_or(if to_clip { 0.0 } else { 1.0 }, |b| b.square(to_clip));
+        if square > 0.0 && let Some(t) = &track {
             let side = upper.width().min(upper.height()).clamp(112.0, 380.0);
             if upper.height() >= 80.0 {
                 let art = Rect::from_center_size(upper.center(), Vec2::splat(side));
+                let art = super::bleed::still_place(&ctx, "mini-stage-still", art, to_clip);
+                let side = art.width();
                 let radius = (app.look().cover.radius + 2.0).min(side * 0.2);
-                widgets::soft_shadow(&sui, art, radius, 44.0, 0.56 * stage_vis);
+                widgets::soft_shadow(&sui, art, radius, 44.0, 0.56 * stage_vis * square);
                 let px = (side * ctx.pixels_per_point()) as u32;
                 if let Some(bleed) = &active_bleed {
                     if !bleed.prev.thumbs.is_empty() && bleed.prev.canvas.is_none() {
+                        // An animated cover is already drawn below it, so it fades off that.
+                        let opacity = sui.opacity();
+                        sui.multiply_opacity(square);
                         widgets::paint_cover_px(&sui, art, &bleed.prev.thumbs, radius, 1.0, px);
+                        sui.set_opacity(opacity);
                     }
-                    if let Some((tex_id, uv)) = super::bleed::cover_texture(&ctx, &t.thumbs, art.size(), px) {
+                    if !to_clip && let Some((tex_id, uv)) = super::bleed::cover_texture(&ctx, &t.thumbs, art.size(), px) {
                         super::bleed::paint_bleed_mesh(
                             sui.painter(),
                             art,
@@ -3205,8 +3218,6 @@ pub fn canvas_stage(app: &mut App, ui: &mut Ui, now: f64) {
                             radius,
                             false,
                         );
-                    } else {
-                        widgets::paint_cover_px(&sui, art, &t.thumbs, radius, bleed.progress, px);
                     }
                 } else {
                     widgets::paint_cover_px(&sui, art, &t.thumbs, radius, 1.0, px);

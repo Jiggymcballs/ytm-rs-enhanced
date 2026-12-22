@@ -1555,8 +1555,6 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             }
             if let Some((tex_id, uv)) = super::bleed::cover_texture(ui.ctx(), &track.thumbs, art.size(), px) {
                 super::bleed::paint_bleed_mesh(ui.painter(), art, tex_id, uv, bleed.progress, bleed.seed, Color32::WHITE, radius, false);
-            } else {
-                widgets::paint_cover_px(ui, art, &track.thumbs, radius, bleed.progress, px);
             }
         } else if top_only {
             widgets::paint_cover_corners(ui, art, track, cr, px);
@@ -3061,7 +3059,9 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             .then(|| super::bleed::peek(sui.ctx(), "np-stage-bleed"))
             .flatten();
         let hold_canvas_bleed = canvas_warming && active_bleed.as_ref().is_some_and(|b| b.prev.canvas.is_some());
-        if !has_canvas && !hold_canvas_bleed {
+        let to_clip = has_canvas || hold_canvas_bleed;
+        let square = active_bleed.as_ref().map_or(if to_clip { 0.0 } else { 1.0 }, |b| b.square(to_clip));
+        if square > 0.0 {
             let max_hero = if app.fullscreen { 640.0 } else { 560.0 };
             let avail_h = (upper.height() - 20.0).max(80.0);
             let hero_side = avail_h.min(content.width() * 0.68).min(max_hero);
@@ -3083,14 +3083,20 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
             };
             let side = base_side * bloom * (1.0 + 0.016 * hover_spring);
             let art = Rect::from_center_size(pos2(art_cx, upper.center().y), Vec2::splat(side));
+            let art = super::bleed::still_place(sui.ctx(), "np-stage-still", art, to_clip);
+            let side = art.width();
             let radius = (app.look().cover.radius).min(12.0).min(side * 0.12);
-            widgets::soft_shadow(&sui, art, radius, 58.0, 0.58 * stage_vis);
+            widgets::soft_shadow(&sui, art, radius, 58.0, 0.58 * stage_vis * square);
             let px = (side * sui.ctx().pixels_per_point()) as u32;
             if let Some(bleed) = active_bleed {
                 if !bleed.prev.thumbs.is_empty() && bleed.prev.canvas.is_none() {
+                    // An animated cover is already drawn below it, so it fades off that.
+                    let opacity = sui.opacity();
+                    sui.multiply_opacity(square);
                     widgets::paint_cover_px(&sui, art, &bleed.prev.thumbs, radius, 1.0, px);
+                    sui.set_opacity(opacity);
                 }
-                if let Some((tex_id, uv)) = super::bleed::cover_texture(sui.ctx(), &track.thumbs, art.size(), px) {
+                if !to_clip && let Some((tex_id, uv)) = super::bleed::cover_texture(sui.ctx(), &track.thumbs, art.size(), px) {
                     super::bleed::paint_bleed_mesh(
                         sui.painter(),
                         art,
@@ -3102,8 +3108,6 @@ fn canvas_stage_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate
                         radius,
                         false,
                     );
-                } else {
-                    widgets::paint_cover_px(&sui, art, &track.thumbs, radius, bleed.progress, px);
                 }
             } else {
                 widgets::paint_cover_px(&sui, art, &track.thumbs, radius, 1.0, px);
